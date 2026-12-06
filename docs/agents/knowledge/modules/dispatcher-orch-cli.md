@@ -1,6 +1,6 @@
 # dispatcher-orch-cli（编排计划助手：orch 族／apply／briefing 全弧知识）
 
-> Last updated: 2026-12-05
+> Last updated: 2026-12-06
 > 归档（Req: F251，ag-9f9642）：F242–F250 九单（2026-12-04/05）——编排单数据面与 lint（F242）、CAS 写入（F243）、plan 推演（F244）、apply 落账（F245）、briefing（F246）、status --why 与 review（F247）、计时测试加固（F248）、真实账本实测缺陷修复（F249）、残留收口（F250）。素材真源＝设计文档 `docs/superpowers/specs/2026-12-04-dispatcher-orch-cli-design.md`（文末「实现后修订」小节即本次对齐）、需求条目 `docs/reqs/entries/F242–F250.md`、`./agora`（单文件约 2500 行）、`./tests/test_agora_orch.py`。
 - Key files: ./agora、./tests/test_agora_orch.py、./docs/superpowers/specs/2026-12-04-dispatcher-orch-cli-design.md
 - See also: [installer](installer.md)（部署＝重跑 install.sh 的机制面）
@@ -30,6 +30,7 @@
 4. **计时测试把门体真实耗时当成环境前提**：测试依赖「真实门体在 0.5s 内跑完」，同机另有全量测试在跑时负载一高、看门狗正当触发，误报——修法＝门体桩立返＋性质直接用 `time.monotonic` 表达，去掉裸 sleep 猜时长。（F248）
 5. **worker 报 done 后继续改代码，评审锚落后，被门打回**：锚门双件（`.review-loop/.last-reviewed`==HEAD＋`.review-base` 链根）在 done 受理与合并前重验两处无条件校验，锚缺失／落后／偷提交即拒（`done_rejected`／reopened 计连败）——报 done 之后不要再改；改了就重跑评审环再报一次。（F111，`docs/review-loop.md` §1）
 6. **终审并行跑全量套件挤占资源，导致验收误报**：验收门的 verify 与其他全量测试同机并行时计时类断言先红——排查误报先看同机负载；计时测试不应依赖墙钟内的真实耗时。（F248 背景）
+7. **测试桩的服务线程泄漏让整套测试慢了五倍（Req: F253 修复）**：`tests/test_agora_orch.py` 的 `WikiStub` 用后台线程起 `http.server` 服务，测试收尾只调 `server_close()` 关监听端口、从未调 `shutdown()`。服务循环继续运行，在已关闭的端口上立刻得到事件、接受连接立刻失败、立刻重试，变成空转。泄漏的是 daemon 线程，不阻止进程退出，累积到 24 个，与后续测试争用 CPU 与 GIL：全量测试由约 9 分钟涨到约 46 分钟；一个审批测试单独跑 0.66 秒，接在该文件后面跑约 50 秒。验收门每单跑两遍，单任务在门内由约 22 分钟涨到约 93 分钟（门端 artifact：F252 的 verify 45 分 31 秒、integration_verify 47 分 19 秒；F253 修复后 11 分 28 秒、10 分 13 秒）。引入点是编排单写入任务的评审修正 5ec3e61（2026-12-04，意图是「监听 socket 用毕即释」），此后每个任务新增的桩都沿用了它，七次独立评审均未发现。修法见提交 f722129：`WikiStub.close()` 固定三步，先 `shutdown()`，再 `server_close()`，再等线程退出（超时必须报出、不得静默），可重复调用；全部只关端口的收尾换成它。守卫两条：`test_wikistub_close_stops_serve_thread`（关闭后线程 5 秒内退出、空闲 2 秒 CPU 增长小于 0.2 秒）与模块级 autouse fixture（进模块记线程集合，出模块断言无新增存活线程）。教训四条：①关闭端口不等于停止服务，`socketserver` 的服务循环必须先 `shutdown()` 再 `server_close()`。②新增带后台线程的测试桩，必须同时提供关停方法，并用守卫断言「跑完后线程数回到基线」。③独立评审与改坏检查只验证功能，不覆盖资源释放，也不覆盖测试之间的相互影响。④定位路径：耗时统计；最慢的测试单独跑一次，区分本身慢与被拖慢；拼接实验找出拖慢的文件；探针看跑完后的线程数与空闲 CPU；独立小程序复现机制。
 
 ## 运维要点
 

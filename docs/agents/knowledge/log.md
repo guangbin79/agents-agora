@@ -53,3 +53,6 @@
 ## [2026-12-05] ingest | dispatcher-orch-cli
 - 编排计划助手九单归档（Req: F251，ag-9f9642）：modules/dispatcher-orch-cli.md 新页——机制（orch 族零写账本／apply 顶层唯一建单入口＋after 回读核对／briefing 只读／关系三值失败语义／幂等键＋after 建后不可补／输出预算 60 行 6000 字节）、架构决策（路线 A＋设计 §10＋实现后修订）、失败经验六条（F249/F250/F248/F111 出处）、运维要点（部署重跑 install.sh／apply 仓解析／模型提醒依据 doctor.models）；index 架构决策登记一行；设计文档同步实现后对齐（状态行＋§5.2/5.3/5.5/5.6/5.7/5.9/5.13 标注＋文末「实现后修订（F249–F250）」小节）
 - Types: Decision/Bug/Module Info
+## [2026-12-06] ingest | dispatcher-orch-cli
+- 测试桩线程泄漏（Req: F254 补记，修复见 Req: F253 提交 f722129）：`WikiStub` 只调 `server_close` 不调 `shutdown`，服务循环在已关闭端口上空转，全量测试由约 9 分钟涨到约 46 分钟；修法为 `close()` 三步加两道守卫；四条教训落 modules/dispatcher-orch-cli.md 失败经验第 7 条
+- Types: Bug Experience
