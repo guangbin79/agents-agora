@@ -20,7 +20,11 @@ F231 确认死快道：宿主级证据（oc 世代失配/dsh·pi 容器 exited�
 梯子——退避窗内零产出→_zombie_scan 机械兜底）→ delivery_watch（external
 handoff 超龄 external-stale；managed delivered 未出版 unpublished——出版
 投影经 gitx Protocol，退避同口径）→ _infra_backstop_scan（F130 宽限
-到点且派发方失效零动作→撤计时＋落标记＋投门队列恰一次）。
+到点且派发方失效零动作→撤计时＋落标记＋投门队列恰一次）→ 账本 gc
+探针（Req: F255——松散对象超阈后台 git gc 一轮，单实例防重入）。
+zombie 梯自动重派前置祖先·内容比对（Req: F256）：交付锚已是目标支
+tip 祖先＝内容已并入，不重派留痕拍派发方；判据不可得 fail-open 照旧
+重派（宁可重派不可误收口）。
 
 escalate：正文服务权威合成；任务/worker 供给文本拍平进「不可信原文」段
 （≤500 字符，防伪造服务行）；沿 dispatcher_sid 上行至根任务，拍根任务
@@ -242,7 +246,8 @@ class HealthService:
 
     def tick(self):
         """wait_scan 先行（解析后恢复活性口径）→ 探活（Req: F231 确认死
-        快道：宿主级证据判死直落死会话处理，免静默边）→ 判僵 → 交付观测。"""
+        快道：宿主级证据判死直落死会话处理，免静默边）→ 判僵 → 交付观测
+        → 账本 gc 探针（Req: F255 超阈后台单实例）。"""
         self._wait_scan()
         tasks = {t.id: t for t in self._store.tasks_all()}
         oc_down = False
@@ -286,6 +291,24 @@ class HealthService:
             self._stale_scan(tasks, busy)
         self._delivery_watch(tasks)  # 与 oc 活性无关
         self._infra_backstop_scan(tasks)  # Req: F130 宽限兜底（同 v2 尾位）
+        self._journal_gc_scan()  # Req: F255 账本 gc 探缝（尾位最廉价）
+
+    # ---- Req: F255 journal 定期 gc ----
+
+    def _journal_gc_scan(self):
+        """账本仓松散对象超阈→触发一轮后台 git gc（单实例防重入；阈值与
+        探针成本依据在 gitstore 探针单源）。gc 面经 getattr 探测（测试桩/
+        异构存储缺席＝零行为）；探针/触发故障吞掉不毒 tick（F54 尽力而为
+        口径）。"""
+        probe = getattr(self._store, "journal_gc_pending", None)
+        trigger = getattr(self._store, "journal_gc", None)
+        if not callable(probe) or not callable(trigger):
+            return  # gc 面缺席：免判零行为
+        try:
+            if probe():
+                trigger()
+        except Exception:
+            pass  # gc 面故障不废整轮 tick
 
     # ---- F124 受控等待解析 ----
 
@@ -536,13 +559,46 @@ class HealthService:
                 + "；".join(f"{head_sha[:7]}：{s.replace('；', '，')}"
                            for s in (subjects or ())[:3]) + "）——可捞回")[:_RAW_MAX]
 
+    def _delivery_merged(self, t):
+        """Req: F256 重派前祖先·内容比对单点（ag-0e6ca3 空转事故）。返回
+        (True, 证据串)＝交付锚已是目标支 tip 祖先（内容已并入）；
+        (False, None)＝未并入（照常重派）；(False, 原因串)＝判据不可得
+        fail-open 照旧重派（宁可重派不可误收口）。锚序：delivery.commit
+        （既往交付轮在案 sha）→ env 探针 head（salvage_probe 同族，F239
+        base..HEAD 有前进才取）；目标支 tip＝local_branch_sha（重派定基
+        local_base 同源）。全程异常内部收敛，不外抛毒 tick。"""
+        if self._gitx is None:
+            return False, "no gitx face"
+        d = t.delivery
+        anchor = d.commit if d is not None else None
+        if not anchor:
+            try:
+                probed = self._gitx.salvage_probe(t.env_dir, t.env_base)
+                if probed and probed[0] > 0 and probed[1]:
+                    anchor = probed[1]
+            except Exception:
+                pass  # 探针病/坏形状＝无锚（fail-open 照旧重派）
+        if not anchor:
+            return False, "no_anchor（无在案交付 commit 且 env 无未并提交）"
+        if not t.project_dir or not t.target_branch:
+            return False, f"no_target_branch（anchor={str(anchor)[:12]}）"
+        try:
+            tip = self._gitx.local_branch_sha(t.project_dir, t.target_branch)
+            if self._gitx.is_ancestor(t.project_dir, anchor, tip):
+                return True, f"anchor={str(anchor)[:12]} tip={tip[:12]}"
+            return False, None
+        except Exception as e:
+            return False, f"error: {e}"
+
     def _auto_redispatch(self, tid, t, window_ms, age_s):
-        """机械重派单点：连败达限/状态无重派边先判（只升级），重派经
-        tasksvc.redispatch_stalled daemon 权威面（角色闸旁路同 v2
-        recover.reinject 口径）。成功即 fail_streak＋1（梯子爬升记账）＋
-        auto_redispatch 审计＋dispatcher 通知＋邮件；失败拒因随 zombie
-        升级 raw 上行（auto_redispatch_rejected 审计留痕）。返回 None＝
-        已重派/无需升级，否则＝升级 raw。"""
+        """机械重派单点：连败达限/状态无重派边先判（只升级），重派前经
+        _delivery_merged 祖先·内容比对（F256——交付内容已并入目标支即不
+        重派，留痕拍派发方收口）；重派经 tasksvc.redispatch_stalled daemon
+        权威面（角色闸旁路同 v2 recover.reinject 口径）。成功即
+        fail_streak＋1（梯子爬升记账）＋auto_redispatch 审计＋dispatcher
+        通知＋邮件；失败拒因随 zombie 升级 raw 上行（auto_redispatch_
+        rejected 审计留痕）。返回 None＝已重派/已并入跳过/无需升级，
+        否则＝升级 raw。"""
         window_s = int(window_ms // 1000)
         note = f"zero_output window_s={window_s} last_seen_age_s={age_s}"
         # 预检用新鲜行（评审环 R2 B 册）：布防窗可达数小时，快照行可被门侧
@@ -557,6 +613,41 @@ class HealthService:
             return f"{note} fail_streak={n} 达限——停止自动重开"
         if t.state != "running":
             return f"{note} state={t.state} 无自动重派边（仅 running stalled）"
+        # Req: F256 重派前祖先·内容比对（ag-0e6ca3 空转事故：内容已并入
+        # 目标支的任务被反复重派空转）——已并入不重派，判据不可得 fail-open
+        merged, mc = self._delivery_merged(t)
+        if merged:
+            why = (f"{note} 交付内容已并入 {t.target_branch}（{mc}）"
+                   "——不再自动重派")
+            try:
+                with self._store.uow():
+                    self._store.append_event(self._ev(
+                        self._now(), "health",
+                        "auto_redispatch_skipped_merged", tid,
+                        {"note": why[:200]}))
+            except Exception:
+                pass
+            # 同重派路丢边沿记忆：stalled 边重臂（退避账仍在）——收口前
+            # 周期性再拍再比，可观测不静默
+            self._stale_seen.discard(tid)
+            try:  # 拍派发方尽力而为（F54）：留痕已落
+                if t.dispatcher_sid:
+                    self._msg.post(
+                        "health", t.dispatcher_sid, tid, "process",
+                        f"僵死梯子重派跳过：任务 {tid} 交付内容已并入 "
+                        f"{t.target_branch}（{mc}）——请人工收口（合并/关闭），"
+                        "不再自动重派")
+            except Exception:
+                pass
+            return None
+        if mc:  # 比对失败/锚不可得：fail-open 照旧重派＋审计留痕
+            try:
+                with self._store.uow():
+                    self._store.append_event(self._ev(
+                        self._now(), "health", "auto_redispatch_merged_open",
+                        tid, {"note": str(mc)[:200]}))
+            except Exception:
+                pass
         ts = self._tasks
         if ts is None or not hasattr(ts, "redispatch_stalled"):
             return f"{note} no redispatch face wired"

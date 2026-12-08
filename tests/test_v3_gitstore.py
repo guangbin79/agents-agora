@@ -184,6 +184,90 @@ class TestInitConfig(_Base):  # 断言1
         self.assertEqual(list(self.home.state.glob("*.db")), [])  # 零 SQLite 件
 
 
+class TestJournalGc(_Base):  # Req: F255——journal 定期 gc 探缝
+    def _junk(self, n, tag="ab"):
+        objdir = self.home.state / "journal.git" / "objects" / tag
+        objdir.mkdir(parents=True, exist_ok=True)
+        for i in range(n):  # 探针只数 dirent 条目，无需合法对象体
+            (objdir / ("f" * 37 + str(i))).write_bytes(b"x")
+
+    def test_probe_threshold_sides_and_early_exit(self):
+        st = self.store()
+        orig = gitstore.JOURNAL_GC_LOOSE_THRESHOLD
+        self.addCleanup(setattr, gitstore, "JOURNAL_GC_LOOSE_THRESHOLD", orig)
+        self.assertFalse(st.journal_gc_pending())  # 空 journal：低于阈值
+        gitstore.JOURNAL_GC_LOOSE_THRESHOLD = 3
+        self._junk(2)
+        self.assertFalse(st.journal_gc_pending())  # 低于阈值不触发
+        self._junk(1, tag="cd")  # 另一 fan-out 桶（同名会覆写不增数）
+        self.assertTrue(st.journal_gc_pending())  # 达阈即 True（早退）
+
+    def test_gc_packs_and_prunes_real_objects(self):
+        st = self.store()
+        with st.uow():  # 在案提交（gc 有可达对象可 pack）
+            st.append_event(Event(seq=0, ts_ms=1, actor="a",
+                                  event="gc-seed"))
+        for i in range(3):  # 真松散对象（hash-object 落 fan-out；不可达—
+            _plumb(self.home.state, "hash-object", "-w", "--stdin",
+                   input_bytes=f"gc-loose-{i}".encode())  # —grace 期内留散）
+        r = _plumb(self.home.state, "count-objects", "-v")
+        self.assertIn(b"in-pack: 0", r.stdout)  # 零 pack 基线
+        orig = gitstore.JOURNAL_GC_LOOSE_THRESHOLD
+        self.addCleanup(setattr, gitstore, "JOURNAL_GC_LOOSE_THRESHOLD", orig)
+        gitstore.JOURNAL_GC_LOOSE_THRESHOLD = 1
+        self.assertTrue(st.journal_gc_pending())
+        self.assertTrue(st.journal_gc())  # 触发真 gc（后台）
+        deadline = time.time() + 30
+        while st._gc_proc.poll() is None:  # 等后台收尾（仅测试侧等待面）
+            self.assertLess(time.time(), deadline, "gc 未按时收尾")
+            time.sleep(0.1)
+        r = _plumb(self.home.state, "count-objects", "-v")
+        self.assertNotIn(b"in-pack: 0", r.stdout)  # 可达面对已 pack
+        self.assertEqual(r.returncode, 0)
+
+    def test_gc_single_instance_while_inflight(self):
+        st = self.store()
+        spawned = []
+
+        class _Stub:
+            def poll(self):
+                return None  # 恒在飞
+
+        def fake(*args, **kwargs):
+            spawned.append(args)
+            return _Stub()
+
+        orig = gitstore._Popen
+        self.addCleanup(setattr, gitstore, "_Popen", orig)
+        gitstore._Popen = fake
+        self.assertTrue(st.journal_gc())  # 首触
+        self.assertFalse(st.journal_gc())  # 在飞拒重入（并发 tick 单实例）
+        self.assertEqual(len(spawned), 1)
+        self.assertEqual(spawned[0][0], ["git", "gc", "--quiet"])
+
+    def test_gc_env_and_no_wait_contract(self):
+        st = self.store()
+        rec = {}
+
+        class _Stub:
+            def __init__(self, args, env=None, **kw):
+                rec["args"], rec["env"], rec["kw"] = args, env, kw
+
+            def poll(self):
+                return 0  # 已收尾（放行下一轮）
+
+        orig = gitstore._Popen
+        self.addCleanup(setattr, gitstore, "_Popen", orig)
+        gitstore._Popen = _Stub
+        self.assertTrue(st.journal_gc())
+        self.assertEqual(rec["args"], ["git", "gc", "--quiet"])
+        self.assertEqual(rec["env"]["GIT_DIR"],
+                         str(self.home.state / "journal.git"))
+        self.assertTrue(rec["kw"].get("start_new_session"))
+        self.assertEqual(rec["kw"].get("stdin"), subprocess.DEVNULL)
+        self.assertTrue(st.journal_gc())  # 上轮已收尾：放行新一轮
+
+
 class TestForeignLedger(_Base):  # 断言2
     def test_agora_db_home_refused_before_init(self):
         (self.home.state / "agora.db").write_bytes(b"legacy")

@@ -30,7 +30,7 @@ import stat
 import unittest
 from unittest import mock
 
-from agorad import compose, domain
+from agorad import compose, domain, gitstore
 from agorad.authsvc import TASK_DOMAIN, AuthService, _TASK_ROW_OPTIONAL
 from agorad.contracts import CATALOG, ContractError
 from agorad.domain import (Credential, DeliveryState, GateState, VerifySpec,
@@ -100,6 +100,20 @@ class PubGitxStub:
         self.salvage = None  # F239：salvage_probe 预置 (count, sha, subjects)；None＝探针病
         self.salvage_raises = False
         self.rescues = []  # F239 rescue_ref 调用记录 [(project_dir, sha, tid, sub)]
+        # Req: F256 重派前祖先·内容比对预置
+        self.local_tips = {}   # branch -> 40 位 sha（local_branch_sha 预置；缺席＝缺支 RuntimeError）
+        self.ancestors = set() # {(base, commit)}——is_ancestor 真值对（缺席＝False）
+        self.anc_raises = False
+
+    def local_branch_sha(self, repo_dir, branch):
+        if branch not in self.local_tips:
+            raise RuntimeError(f"本地目标分支不存在: refs/heads/{branch}")
+        return self.local_tips[branch]
+
+    def is_ancestor(self, repo_dir, base, commit):
+        if self.anc_raises:
+            raise RuntimeError("merge-base sick")
+        return (base, commit) in self.ancestors
 
     def publication(self, repo_dir, branch=None):
         if self.raises:
@@ -1814,6 +1828,165 @@ class TestZombieLadder(_Base):  # Req: F205 断言13（F160 梯后半语义段�
                if e.event == "dispatched"]
         self.assertEqual(len(evs), 1)  # 不双派
         self.assertIn("stalled_redispatch", evs[0].detail["note"])
+
+    # ---- Req: F256 重派前祖先·内容比对（ag-0e6ca3 空转事故） ----
+
+    def test_merged_delivery_skips_redispatch_with_audit_and_notice(self):
+        """交付 commit 已是目标支 tip 祖先（内容已并入）→不重派＋留痕事件
+        ＋拍派发方收口；fail_streak 不爬、zombie 不升级。"""
+        stub = self._zombie(tid="ag-zm", delivery=DeliveryState(
+            mode="managed", status="delivered", commit="a" * 40))
+        self.gitx.local_tips["v3-runtime"] = "b" * 40
+        self.gitx.ancestors.add(("a" * 40, "b" * 40))  # anchor→tip 祖先对
+        self._arm_and_travel("ag-zm")
+        self.health.tick()
+        self.assertEqual(stub.calls, [])  # 不重派
+        self.assertEqual(
+            self.events("ag-zm", "auto_redispatch_skipped_merged"),
+            ["auto_redispatch_skipped_merged"])  # 留痕恰一次
+        self.assertEqual(self.storage.get_task("ag-zm").fail_streak, 0)
+        self.assertEqual(self.zombie_bodies(), [])  # 不升级
+        self.assertTrue(any(k == "process" and "已并入" in b
+                            for k, b in self.bodies(DISPATCHER)))  # 拍派发方
+        self.assertNotIn("ag-zm", self.health._nudged)  # 梯级消费即销账
+
+    def _backdated_env(self, name):
+        """真盘 env 目录＋旧 mtime：假钟（1e12 ms 时代）下不构成结构活、
+        在盘不触发 env-gone——让 fixture 走到 stalled 边（nudge 可布防）。"""
+        p = self.home.path / name
+        os.makedirs(p, exist_ok=True)
+        os.utime(p, (500_000_000, 500_000_000))
+        return str(p)
+
+    def test_env_head_anchor_merged_skips_redispatch(self):
+        """无 delivery 投影的路：env 探针 head（salvage 同族）已并入目标支
+        →同款跳过＋留痕。"""
+        stub = self._zombie(tid="ag-zh", env_dir=self._backdated_env("env-zh"),
+                            env_base="c" * 40)
+        self.gitx.salvage = (2, "a" * 40, ["s"])  # env head 锚
+        self.gitx.local_tips["v3-runtime"] = "b" * 40
+        self.gitx.ancestors.add(("a" * 40, "b" * 40))
+        self._arm_and_travel("ag-zh")
+        self.health.tick()
+        self.assertEqual(stub.calls, [])
+        self.assertEqual(
+            self.events("ag-zh", "auto_redispatch_skipped_merged"),
+            ["auto_redispatch_skipped_merged"])
+
+    def test_not_ancestor_redispatches_as_before(self):
+        """非祖先（内容未并入）→照常重派，零跳过留痕（现有路径逐字不动）。"""
+        stub = self._zombie(tid="ag-zn", delivery=DeliveryState(
+            mode="managed", status="delivered", commit="a" * 40))
+        self.gitx.local_tips["v3-runtime"] = "b" * 40  # 祖先对缺席＝False
+        self._arm_and_travel("ag-zn")
+        self.health.tick()
+        self.assertEqual(stub.calls, ["ag-zn"])  # 照常重派
+        self.assertEqual(
+            self.events("ag-zn", "auto_redispatch_skipped_merged"), [])
+        self.assertEqual(self.storage.get_task("ag-zn").fail_streak, 1)  # 照爬
+
+    def test_compare_error_fail_open_redispatch_with_audit(self):
+        """比对异常（merge-base 病）→fail-open 照旧重派＋merged_open 审计
+        留痕（宁可重派不可误收口）。"""
+        stub = self._zombie(tid="ag-ze", delivery=DeliveryState(
+            mode="managed", status="delivered", commit="a" * 40))
+        self.gitx.local_tips["v3-runtime"] = "b" * 40
+        self.gitx.anc_raises = True
+        self._arm_and_travel("ag-ze")
+        self.health.tick()
+        self.assertEqual(stub.calls, ["ag-ze"])  # 照旧重派
+        self.assertEqual(
+            self.events("ag-ze", "auto_redispatch_merged_open"),
+            ["auto_redispatch_merged_open"])  # 审计留痕
+
+    def test_no_anchor_fail_open_redispatch_with_audit(self):
+        """锚不可得（无交付 commit 且 env 无未并提交＝常规零产出重派形）
+        →fail-open 照旧重派＋留痕。"""
+        stub = self._zombie(tid="ag-z0")
+        self._arm_and_travel("ag-z0")
+        self.health.tick()
+        self.assertEqual(stub.calls, ["ag-z0"])
+        ev = [e for e in self.storage.events_for_task("ag-z0")
+              if e.event == "auto_redispatch_merged_open"]
+        self.assertEqual(len(ev), 1)
+        self.assertIn("no_anchor", ev[0].detail["note"])
+
+    def test_delivery_merged_never_raises_out_of_tick(self):
+        """gitx 缺席/探针病全形态：helper 内部收敛，tick 不炸、照常重派。"""
+        self.health._gitx = None  # gitx 面缺席
+        stub = self._zombie(tid="ag-zg")
+        self._arm_and_travel("ag-zg")
+        self.health.tick()
+        self.assertEqual(stub.calls, ["ag-zg"])
+        self.health._gitx = self.gitx
+        self.gitx.salvage_raises = True  # 探针病＝无锚 fail-open
+        stub2 = self._zombie(tid="ag-zg2",
+                             env_dir=self._backdated_env("env-zg2"),
+                             env_base="c" * 40)
+        self._arm_and_travel("ag-zg2")
+        self.health.tick()
+        self.assertEqual(stub2.calls, ["ag-zg2"])
+        self.assertEqual(
+            self.events("ag-zg2", "auto_redispatch_merged_open"),
+            ["auto_redispatch_merged_open"])
+
+
+class _GcProcStub:
+    """journal gc 后台句柄桩：恒在飞（poll() None）＋等待面记录——tick
+    不阻塞（零 wait/communicate）与单实例防重入的机械断言锚。"""
+
+    spawned = []
+
+    def __init__(self, *args, **kwargs):
+        self.wait_calls = []
+        self.communicate_calls = []
+        _GcProcStub.spawned.append(self)
+
+    def poll(self):
+        return None
+
+    def wait(self, *a, **k):
+        self.wait_calls.append(a)
+
+    def communicate(self, *a, **k):
+        self.communicate_calls.append(a)
+
+
+class TestJournalGcScan(_Base):  # Req: F255——tick 探缝
+    def _junk(self, n, tag="ab"):
+        objdir = self.home.state / "journal.git" / "objects" / tag
+        objdir.mkdir(parents=True, exist_ok=True)
+        for i in range(n):  # 探针只数 dirent 条目，无需合法对象体
+            (objdir / ("f" * 37 + str(i))).write_bytes(b"x")
+
+    def test_tick_triggers_gc_once_and_never_blocks(self):
+        _GcProcStub.spawned = []
+        self._junk(2)
+        with mock.patch.object(gitstore, "JOURNAL_GC_LOOSE_THRESHOLD", 2), \
+                mock.patch.object(gitstore, "_Popen", _GcProcStub):
+            self.health.tick()
+            self.health.tick()  # 并发续轮：在飞句柄在——不重复触发
+        self.assertEqual(len(_GcProcStub.spawned), 1)  # 单实例
+        proc = _GcProcStub.spawned[0]
+        self.assertEqual(proc.wait_calls, [])  # 不等待（tick 不阻塞）
+        self.assertEqual(proc.communicate_calls, [])
+
+    def test_tick_skips_below_threshold(self):
+        _GcProcStub.spawned = []
+        with mock.patch.object(gitstore, "_Popen", _GcProcStub):
+            self.health.tick()  # 阈值内（fixture 账本零散对象）→ 零触发
+        self.assertEqual(_GcProcStub.spawned, [])
+
+    def test_tick_survives_gc_face_failure(self):
+        _GcProcStub.spawned = []
+        self.storage.journal_gc_pending = (
+            lambda: (_ for _ in ()).throw(RuntimeError("probe sick")))
+        self.health.tick()  # 探针病不毒 tick
+        self.storage.journal_gc_pending = lambda: True
+        self.storage.journal_gc = (
+            lambda: (_ for _ in ()).throw(RuntimeError("gc sick")))
+        self.health.tick()  # 触发病同款
+        self.assertEqual(_GcProcStub.spawned, [])
 
 
 class TestInfraBackstop(_Base):  # Req: F205 断言14（F130 health tick 兜底平移）

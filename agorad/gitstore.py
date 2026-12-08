@@ -84,6 +84,13 @@ JOURNAL_CONFIG = {
     "gc.autoDetach": "false",
 }
 
+# Req: F255 journal 定期 gc 阈值（写路径 gc.auto=0 保持不动——主动面走
+# healthsvc tick 探缝）。依据：每笔 tx 落约 3-10 个松散对象，2 万阈 ≈ 数千
+# 笔 tx 一轮 gc，收敛速度两数量级低于事故基线（2026-12-08：9 天 36 万松散
+# 对象 1.7G 零 pack）；探针成本＝dirent 条目计数（零 stat、达阈早退），最坏
+# O(阈值) 条目读毫秒级——count-objects 逐松散文件 stat（36 万对象秒级）故弃用。
+JOURNAL_GC_LOOSE_THRESHOLD = 20000
+
 # spec §UoW/read：精确谓词白名单——查 argv 谓词不查可执行名（bundle＝
 # Req: F157 离线备份打包/校验，自包含无网络面）
 ALLOWED_VERBS = frozenset({
@@ -404,6 +411,7 @@ class GitStore:
         # 回调失败零影响主事务（记账不回头）。语义钩位非 git 钩子——
         # 执行面守卫/谓词白名单零改动
         self.on_commit = None
+        self._gc_proc = None  # Req: F255——在飞 gc 句柄（单实例防重入）
         self._init_or_refuse()
         self._replay()
 
@@ -418,8 +426,8 @@ class GitStore:
 
     # ---- git 子进程（谓词白名单＋最小环境）----
 
-    def _git(self, args, *, index=None, input_bytes=None, check=True):
-        check_verb(args[0])
+    def _env(self, index=None):
+        """journal git 子进程最小环境（_git 与 journal_gc 共源）。"""
         env = {"PATH": os.environ.get("PATH", ""),
                "GIT_DIR": self._journal,
                "GIT_CONFIG_NOSYSTEM": "1",
@@ -431,6 +439,11 @@ class GitStore:
                "LC_ALL": "C"}
         if index is not None:
             env["GIT_INDEX_FILE"] = str(index)
+        return env
+
+    def _git(self, args, *, index=None, input_bytes=None, check=True):
+        check_verb(args[0])
+        env = self._env(index)
         proc = _Popen(
             ["git", *args], env=env,
             stdin=subprocess.PIPE if input_bytes is not None else subprocess.DEVNULL,
@@ -441,6 +454,50 @@ class GitStore:
                 f"git {args[0]} rc={proc.returncode}: "
                 f"{err.decode('utf-8', 'replace').strip()}")
         return proc.returncode, out, err
+
+    # ---- journal 定期 gc（Req: F255——healthsvc tick 探缝；写路径不动）----
+
+    def journal_gc_pending(self) -> bool:
+        """松散对象规模探针：objects/ 下 fan-out 子目录条目计数达阈即
+        True。成本＝纯 dirent 计数（零 stat、达阈早退），最坏 O(阈值) 条
+        目读（毫秒级；阈值依据见 JOURNAL_GC_LOOSE_THRESHOLD）——
+        count-objects 逐松散文件 stat（36 万对象秒级）故不用。目录读故障
+        ＝False（下轮重探，不毒 tick）。"""
+        objdir = os.path.join(self._journal, "objects")
+        try:
+            tops = os.scandir(objdir)
+        except OSError:
+            return False
+        with tops:
+            count = 0
+            for top in tops:
+                if top.name in ("info", "pack") or not top.is_dir():
+                    continue  # 非对象 fan-out 面（pack/info/杂文件）
+                try:
+                    entries = os.scandir(top.path)
+                except OSError:
+                    continue
+                with entries:
+                    for _ in entries:
+                        count += 1
+                        if count >= JOURNAL_GC_LOOSE_THRESHOLD:
+                            return True  # 早退：达阈即判，不数完
+        return False
+
+    def journal_gc(self):
+        """触发一轮 journal gc：git gc --quiet 后台执行（Popen 不等待不
+        取回——tick 零阻塞）；在飞句柄（poll() is None）即拒＝单实例防
+        重入，并发 tick 不重复触发；上轮已收尾放行新一轮。gc 谓词在账本
+        plumbing 白名单外（check_verb 不放行业务动词的同款收紧面），故不
+        走 _git、自带同款最小 env 直起；外部 gc.pid 锁在飞时 git 自拒，
+        后台无人在场——下轮探针仍超阈即自然重触。返回 True＝本轮已触发。"""
+        if self._gc_proc is not None and self._gc_proc.poll() is None:
+            return False
+        self._gc_proc = _Popen(
+            ["git", "gc", "--quiet"], env=self._env(),
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL, start_new_session=True)
+        return True
 
     # ---- 初始化/外来账本拒建 ----
 
