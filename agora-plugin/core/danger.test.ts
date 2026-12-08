@@ -10,7 +10,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import {
-  APPROVAL_ENV, approvalRefOf, commandOf, dangerCategory, specOf, verifyApproval,
+  APPROVAL_ENV, approvalRefOf, commandOf, dangerCategory, notifyApprovalExecuted, specOf, verifyApproval,
 } from "./danger.ts";
 import { serveStub } from "../tests/httpstub.ts";
 
@@ -229,5 +229,44 @@ describe("verifyApproval——服务查询腿（权威状态＋hash 匹配；无
     } finally {
       srv.stop();
     }
+  });
+});
+
+describe("notifyApprovalExecuted——代执行写回（ag-1488c5：批准方携引用执行的闭环上报）", () => {
+  test("fire-and-forget POST /approval_execute 携 approval/spec/sid；task 可缺（主会话无绑定）", async () => {
+    const seen: any[] = [];
+    let release!: () => void;
+    const gate = new Promise<void>((r) => { release = r; });
+    const srv = await serveStub({
+      port: 0,
+      fetch: async (req) => {
+        seen.push({ url: req.url, method: req.method, body: await req.json() });
+        release();
+        return Response.json({ approval: "ap-1", status: "executed", match: true, executed: true });
+      },
+    });
+    try {
+      notifyApprovalExecuted(srv.port, "ap-1", undefined,
+        specOf("bash", { command: "AGORA_APPROVAL=ap-1 git push origin main" }), "ses-main-1");
+      await gate; // 上报异步在途——等服务端收讫再断言（不阻塞调用方）
+      expect(seen[0].method).toBe("POST");
+      expect(seen[0].url).toContain("/approval_execute");
+      expect(seen[0].body).toEqual({ // 嵌套形＝serverv3 _approval_execute 契约（跨语言形状互证）
+        approval: "ap-1", spec: { tool: "bash", input: { command: "git push origin main" } },
+        sid: "ses-main-1",
+      });
+    } finally {
+      srv.stop();
+    }
+  });
+
+  test("port null（lift 败态）零 HTTP；服务不可达静默吞（F54：不断工具调用链）", async () => {
+    notifyApprovalExecuted(null, "ap-1", "ag-t",
+      specOf("bash", { command: "git push" }), "s-1"); // 不抛即过
+    const dead = await serveStub({ port: 0, fetch: () => new Response("{}", { status: 500 }) });
+    const port = dead.port;
+    dead.stop();
+    notifyApprovalExecuted(port, "ap-1", "ag-t",
+      specOf("bash", { command: "git push" }), "s-1"); // 不可达：静默吞不抛
   });
 });

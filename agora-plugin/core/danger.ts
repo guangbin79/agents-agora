@@ -195,3 +195,33 @@ export async function verifyApproval(
     return null;
   }
 }
+
+/** 代执行写回（ag-1488c5）：dispatcher/root/主会话携引用执行危险动作——门放行
+ * （批准方不受辖）之外，尽力上报服务侧 pending→executed＋outcome 回流登记方
+ * （HXNativeApp 三案根因：代执行零服务交互，登记方永等回流）。fire-and-forget
+ * 不 await 不阻塞放行、失败静默（回流缺失有 stale nag/手工解卡兜底）；task 可缺
+ * （主会话无凭据绑定——服务侧以 approval 行自绑）。服务只可能关 pending 并
+ * 通知，不产生放行资格——上报无提权面。
+ * shortcut: 上报时机＝execute.before（宿主仅此钩子面）——命令后续真败仍记
+ * executed 的漂移窗与 F225「不保批了必执行」同口径，等 execute.after 钩子面
+ * 出现再升级。 */
+export function notifyApprovalExecuted(
+  port: number | null,
+  approval: string,
+  task: string | undefined,
+  spec: { tool: string; input: Record<string, unknown> },
+  sid: string,
+): void {
+  if (port === null) return;
+  void fetch(agoradUrl(port, "/approval_execute"), {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      approval,
+      ...(task ? { task } : {}),
+      spec: { tool: spec.tool, input: spec.input },
+      sid,
+    }),
+    signal: AbortSignal.timeout(AGORAD_TIMEOUT_MS),
+  }).catch(() => {}); // 尽力而为（F54 口径）：不断工具调用链
+}

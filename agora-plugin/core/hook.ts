@@ -223,6 +223,10 @@ export function approvalDenyHint(
     return `被拦：批准 ${approval} 状态查询不可达（安全向拒）——稍后按原 spec 重携引用重试；若持续请经 post(kind=question) 报派发方。`;
   }
   if (check.status !== "approved") {
+    if (check.status === "executed") {
+      // ag-1488c5：批准已被批准方代执行——重发原 spec 无意义且危险（重复动作）
+      return `被拦：批准 ${approval} 已被代执行（executed）——勿重发原 spec，按 outcome 消息继续收尾。`;
+    }
     const tail = check.status === "not_found"
       ? "引用无效（approval 不存在）——重新走 approval_request 登记"
       : `未获批准${check.status === "expired" ? "（已过期）" : ""}——重新走 approval_request 登记`;

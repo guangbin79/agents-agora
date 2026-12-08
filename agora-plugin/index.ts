@@ -22,7 +22,7 @@ import {
   enforceRelevant, fold, isWriteTool, mailQuestion, NO_CRED_HINT, questionGate, readishGated, shouldBlock,
 } from "./core/hook";
 import {
-  approvalRefOf, commandOf, dangerCategory, specOf, verifyApproval,
+  approvalRefOf, commandOf, dangerCategory, notifyApprovalExecuted, specOf, verifyApproval,
 } from "./core/danger";
 
 // 稳定运行时 ctx 本地面类型（只注本插件消费面，不引 @opencode 包）
@@ -185,6 +185,12 @@ export default {
           if (!r || r.status !== "approved" || !r.match) {
             hint = approvalDenyHint(r, dv.approval);
           }
+        } else if (dv.kind === "pass" && approvalRef && dangerous !== null) {
+          // ag-1488c5 代执行写回：批准方（dispatcher/root/主会话）携引用执行＝
+          // 批准落地——尽力上报服务侧闭环（executed＋登记方 outcome 回流）；
+          // fire-and-forget，门放行语义零变化。
+          notifyApprovalExecuted(lift?.ok ? lift.port : null, approvalRef,
+            cred?.tid, specOf(event.tool, input), event.sessionID);
         }
       }
       if (hint) {

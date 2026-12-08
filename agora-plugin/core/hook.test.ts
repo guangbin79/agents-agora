@@ -1098,6 +1098,77 @@ describe("index 插件入口（T5 实证：{id, setup(ctx)}＋tool/session hook�
     }
   });
 
+  test("ag-1488c5 代执行写回接线：批准方（主会话/dispatcher）携引用执行危险命令→放行零阻断＋/approval_execute 尽力上报", async () => {
+    const hooks = wire();
+    setEnforce(true);
+    const execs: any[] = [];
+    let execHit: (() => void) | null = null;
+    const execSeen = new Promise<void>((r) => { execHit = r; });
+    const srv = await serveStub({
+      port: 0,
+      async fetch(req) {
+        const url = new URL(req.url);
+        if (req.method === "POST" && url.pathname === "/approval_execute") {
+          execs.push(await req.json());
+          execHit?.();
+          return Response.json({ approval: "ap-9", status: "executed", match: true, executed: true });
+        }
+        if (req.method === "POST" && url.pathname === "/cred_for_sid") {
+          return new Response("{}", { status: 404 }); // 主会话形态：非在飞 worker
+        }
+        return new Response(JSON.stringify({ error: "not found" }), { status: 404 });
+      },
+    });
+    writeFileSync(join(home, ".agora", "service.json"), JSON.stringify({ port: srv.port }));
+    const savedUrl = process.env.AGORA_OC_URL;
+    process.env.AGORA_OC_URL = `http://127.0.0.1:${srv.port}`;
+    resetLift();
+    try {
+      // ①主会话形态（无 cred、拉取证实 not_worker）：携引用危险命令→放行＋上报（task 缺＝无绑定，服务侧自绑）
+      await hooks["tool.execute.before"]({
+        tool: "bash", sessionID: "s-main",
+        input: { command: "AGORA_APPROVAL=ap-9 git push origin main" },
+      });
+      await execSeen; // fire-and-forget：等服务端收讫再断言
+      expect(execs).toHaveLength(1);
+      expect(execs[0]).toEqual({ // 嵌套形＝serverv3 _approval_execute 契约（跨语言形状互证）
+        approval: "ap-9",
+        spec: { tool: "bash", input: { command: "git push origin main" } }, // 前缀已剥（spec 绑定对齐登记原文）
+        sid: "s-main",
+      });
+      // ②无引用危险命令：放行但零上报（无引用无闭环对象）
+      // ③类目外携引用：零上报（echo 非危险——门零打扰面）
+      await hooks["tool.execute.before"]({
+        tool: "bash", sessionID: "s-main", input: { command: "git push origin dev" },
+      });
+      await hooks["tool.execute.before"]({
+        tool: "bash", sessionID: "s-main", input: { command: "AGORA_APPROVAL=ap-9 echo hi" },
+      });
+      await new Promise((r) => setTimeout(r, 30));
+      expect(execs).toHaveLength(1);
+      // ④dispatcher 凭据（持 tid）：携引用执行→上报携 task（绑定随凭据）
+      cacheCredential({ token: "tok-d9", sid: "s-disp9", role: "dispatcher", tid: "ag-t99", envDir });
+      await hooks["tool.execute.before"]({
+        tool: "bash", sessionID: "s-disp9",
+        input: { command: "AGORA_APPROVAL=ap-9 git push origin dev" },
+      });
+      for (let i = 0; execs.length < 2 && i < 100; i++) {
+        await new Promise((r) => setTimeout(r, 10));
+      }
+      expect(execs).toHaveLength(2);
+      expect(execs[1]).toEqual({
+        approval: "ap-9", task: "ag-t99",
+        spec: { tool: "bash", input: { command: "git push origin dev" } },
+        sid: "s-disp9",
+      });
+    } finally {
+      process.env.AGORA_OC_URL = savedUrl;
+      resetLift();
+      setEnforce(false);
+      srv.stop();
+    }
+  });
+
   test("F225 危险门无本地缓存（崩溃恢复象限）：服务状态翻转即时生效；不可达→fail-closed", async () => {
     // Req: F225（查询读现值零漂移面＋服务不可达安全向）
     const hooks = wire();

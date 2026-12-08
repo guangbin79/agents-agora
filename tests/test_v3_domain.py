@@ -235,12 +235,12 @@ class TestTimerApprovalMachines(unittest.TestCase):
                                     domain.TimerState.CANCELLED)
 
     def test_approval_enum_and_legal(self):
-        self.assertEqual(len(domain.ApprovalState), 10)
+        self.assertEqual(len(domain.ApprovalState), 11)
         self.assertEqual(
             {s.value for s in domain.ApprovalState},
             {"pending", "resolving", "approved", "rejected",
              "rejected_sibling", "expired", "expired_sibling",
-             "resolved_external", "orphaned", "cancelled"})
+             "resolved_external", "orphaned", "cancelled", "executed"})
         a = domain.approval_transition(approval(), domain.ApprovalState.RESOLVING)
         self.assertIsNone(a.resolved_ms)  # 在途未终局
         back = domain.approval_transition(a, domain.ApprovalState.PENDING)
@@ -257,6 +257,11 @@ class TestTimerApprovalMachines(unittest.TestCase):
         with self.assertRaises(ValueError):  # R4：终态审计不留悬空 reason
             domain.approval_transition(approval(),
                                        domain.ApprovalState.ORPHANED)
+        executed = domain.approval_transition(
+            approval(), domain.ApprovalState.EXECUTED, now_ms=11)
+        self.assertEqual(executed.resolved_ms, 11)  # ag-1488c5：代执行终态时点
+        with self.assertRaises(domain.InvalidTransition):  # pending 以外无入边
+            domain.approval_transition(a, domain.ApprovalState.EXECUTED)
 
     def test_approval_terminal_no_exit(self):
         # 终态无出边（不可 resolving 等）；sibling 记档自 pending 直接落终态

@@ -255,6 +255,8 @@ class _V3Handler(BaseHTTPRequestHandler):
             return self._gate_deny(body)
         if name == "approval_check":  # Req: F225 插件门查询面（同位：无鉴权）
             return self._approval_check(body)
+        if name == "approval_execute":  # ag-1488c5 代执行写回面（同位：无鉴权）
+            return self._approval_execute(body)
         if name not in LEGACY_ROUTES and name not in (
                 "task_nudge", "task_alarm"):
             return self._json(404, {"error": "not found"})
@@ -760,6 +762,31 @@ class _V3Handler(BaseHTTPRequestHandler):
             return self._json(400, {"error": "spec 须为对象 {tool,input}"})
         try:
             return self._json(200, self.stack.approvals.check(aid, task, spec))
+        except ContractError as e:
+            status, payload = error_response(e, transport="http")
+            return self._json(status, payload)
+
+    def _approval_execute(self, body):
+        """ag-1488c5 代执行写回面（approval_check 同位：legacy 根路由无鉴权
+        回环信任模型）：批准方（dispatcher/root/主会话）携引用代执行危险动作
+        时插件 fire-and-forget 上报——服务侧 pending→executed 闭环＋outcome
+        消息回流登记方（与 approval-ask 通知派发方通道对称）。task 可缺
+        （主会话无凭据绑定——服务侧以 approval 行自绑）；在案则校验绑定。"""
+        aid = body.get("approval")
+        task = body.get("task")
+        sid = body.get("sid")
+        spec = body.get("spec")
+        if (not isinstance(aid, str) or not aid
+                or not isinstance(sid, str) or not sid or not sid.isprintable()
+                or len(sid) > 200):
+            return self._json(400, {"error": "approval/sid 须为非空可打印字符串"})
+        if task is not None and (not isinstance(task, str) or not task):
+            return self._json(400, {"error": "task 须为非空字符串或缺席"})
+        if not isinstance(spec, dict):
+            return self._json(400, {"error": "spec 须为对象 {tool,input}"})
+        try:
+            return self._json(200, self.stack.approvals.execute(
+                sid, aid, task, spec))
         except ContractError as e:
             status, payload = error_response(e, transport="http")
             return self._json(status, payload)

@@ -80,6 +80,7 @@ EV_ORPHANED = "approval_orphaned"
 EV_RECONCILED = "approval_reconciled"
 EV_STALE = "approval_stale_nag"  # Req: F241 未决拍人审计
 EV_AUTO = "approval_auto_approved"  # Req: F236 untracked-rm 机械豁免审计
+EV_EXECUTED = "approval_executed"  # ag-1488c5 非登记方代执行闭环审计
 EV_DENIED = "auth_denied"
 
 _AUTO_TOOLS = frozenset({"bash", "shell_shell_execute"})
@@ -474,6 +475,58 @@ class ApprovalService:
                  and _canon_spec(stored) == _canon_spec(incoming))
         return {"approval": approval.id, "status": approval.state.value,
                 "task": approval.task_id, "match": match}
+
+    # ---- 代执行写回（ag-1488c5：批准方携引用代执行的闭环面） ----
+
+    def execute(self, actor_sid, approval_id, task_id, spec) -> dict:
+        """非登记方携引用按原 spec 执行（派发方代执行主形——危险门对
+        dispatcher/root/主会话放行零服务交互，批准记录从此写回）：pending→
+        executed＋executed_by/executed_ms 记档（metadata 标记——stale_nagged
+        先例，canonical 存储形不动）＋EV_EXECUTED 事件＋outcome 消息回流
+        登记方（dedup=approval:<id> 与 reply 终态同族——恰一，提交后 WAKE）。
+        幂等让位零写改：登记方本人（F225 正常重发——状态改写会让其重试被
+        executed 无出边挡死）、已终态（同引用重复执行）、spec 漂移（只认
+        逐字重发，与 check 腿同口径）。task_id 可缺（主会话无凭据绑定——
+        以 approval 行自绑）；在案则同 check 任务绑定。/approval_execute 面
+        回环信任模型（approval_check 同位）——本面只可能关 pending 并通知，
+        不产生放行资格（门只认 approved），无提权面。"""
+        approval = self._store.get_approval(approval_id)
+        if approval is None:
+            raise ContractError("not_found",
+                                f"approval {approval_id} 不存在",
+                                {"approval": approval_id})
+        stored = _norm_spec((approval.metadata or {}).get("spec"))
+        incoming = _norm_spec(spec)
+        match = (stored is not None and incoming is not None
+                 and (task_id is None or approval.task_id == task_id)
+                 and _canon_spec(stored) == _canon_spec(incoming))
+        row = {"approval": approval.id, "status": approval.state.value,
+               "task": approval.task_id, "match": match, "executed": False}
+        if (actor_sid == approval.requester_sid or not match
+                or approval.state is not ApprovalState.PENDING):
+            return row  # 幂等让位：本人重发/漂移/已决——零写改零消息
+        now = self._clock()
+        with self._store.uow():
+            fresh = self._store.get_approval(approval_id)
+            if fresh is None or fresh.state is not ApprovalState.PENDING:
+                return {**row, "status": (fresh.state.value if fresh
+                                          else row["status"])}  # 竞窗让位
+            done = dataclasses.replace(
+                approval_transition(fresh, ApprovalState.EXECUTED, now_ms=now),
+                metadata={**(fresh.metadata or {}), "executed_by": actor_sid,
+                          "executed_ms": now})
+            self._store.upsert_approval(done)
+            msg, _ = self._msg.record(
+                ts_ms=now, from_sid="agorad", to_sid=fresh.requester_sid,
+                task_id=fresh.task_id, kind="approval",
+                body=f"[agora] approval {fresh.id} executed by {actor_sid}\n"
+                     f"business_action: {fresh.question}",
+                dedup_key=f"approval:{fresh.id}")
+            self._store.append_event(self._ev(
+                now, actor_sid, EV_EXECUTED, fresh.task_id,
+                {"approval": fresh.id, "executed_by": actor_sid}))
+        self._msg.dispatch(msg.id)  # 提交后 WAKE 回流登记方（OCR round2 口径）
+        return {**row, "status": done.state.value, "executed": True}
 
     # ---- 扫描（对账/孤儿/过期；节奏归装配线程）----
 

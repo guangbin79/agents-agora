@@ -1016,7 +1016,173 @@ class TestApprovalCheckFace(_HttpBase):  # Req: F225 /approval_check 插件拉�
             self.assertEqual(s, 400, bad)
 
 
+class TestApprovalExecuteFace(_HttpBase):  # ag-1488c5 /approval_execute 插件上报面
+    """/approval_execute（legacy 根路由，/approval_check 同位：无鉴权回环信任
+    模型）——批准方携引用代执行的服务写回端点：pending→executed＋outcome
+    回流登记方（check_mail 可见）；坏形状 400、未知 404、绑定失配 noop。"""
+
+    def _pending(self):
+        tid = self.mk()
+        wsid, wtok = self.dispatch(tid)
+        s, b = self.call("v3/approval_request", {
+            "task": tid, "business_action": "push main",
+            "spec": {"tool": "bash", "input": {"command": "git push"}}},
+            wtok)
+        self.assertEqual(s, 200, b)
+        return tid, wsid, wtok, b["approval"]
+
+    def test_face_unauth_execute_closes_and_notifies(self):
+        tid, wsid, wtok, aid = self._pending()
+        s, b = self.call("approval_execute", {  # 无 token（插件上报面）
+            "approval": aid, "spec": SPEC_BASH_PUSH2, "sid": "ses-main-1"})
+        self.assertEqual(s, 200, b)
+        self.assertEqual(
+            (b["approval"], b["status"], b["task"], b["match"], b["executed"]),
+            (aid, "executed", tid, True, True))
+        s, b = self.call("check_mail", {}, wtok)  # 登记方任务页可见（回流）
+        self.assertEqual(s, 200, b)
+        self.assertIn(f"approval {aid} executed by ses-main-1",
+                      json.dumps(b, ensure_ascii=False))
+
+    def test_face_task_absent_binds_by_approval_row(self):
+        # 主会话形态：无 task（无凭据绑定）——以 approval 行自绑照常闭环
+        tid, wsid, wtok, aid = self._pending()
+        s, b = self.call("approval_execute", {
+            "approval": aid, "spec": SPEC_BASH_PUSH2, "sid": "ses-main-2"})
+        self.assertEqual((s, b["status"], b["executed"]), (200, "executed", True))
+
+    def test_face_task_binding_mismatch_noop(self):
+        tid, wsid, wtok, aid = self._pending()
+        s, b = self.call("approval_execute", {
+            "approval": aid, "task": "ag-other", "spec": SPEC_BASH_PUSH2,
+            "sid": "ses-main-1"})
+        self.assertEqual((s, b["status"], b["match"], b["executed"]),
+                         (200, "pending", False, False))
+
+    def test_face_unknown_404(self):
+        s, b = self.call("approval_execute", {
+            "approval": "ap-nope", "spec": SPEC_BASH_PUSH2, "sid": "s"})
+        self.assertEqual((s, b["error"]),  # legacy 面错误形＝plain message
+                         (404, "approval ap-nope 不存在"))
+
+    def test_face_bad_shape_400(self):
+        tid, wsid, wtok, aid = self._pending()
+        for bad in ({"approval": "", "spec": SPEC_BASH_PUSH2, "sid": "s"},
+                    {"approval": aid, "spec": SPEC_BASH_PUSH2},
+                    {"approval": aid, "spec": SPEC_BASH_PUSH2, "sid": ""},
+                    {"approval": aid, "spec": "x", "sid": "s"},
+                    {"approval": aid, "task": 7, "spec": SPEC_BASH_PUSH2,
+                     "sid": "s"}):
+            s, b = self.call("approval_execute", bad)
+            self.assertEqual(s, 400, bad)
+
+
 SPEC_BASH_PUSH2 = {"tool": "bash", "input": {"command": "git push"}}
+
+
+class TestProxyExecute(_SvcBase):  # ag-1488c5 派发方代执行回流闭环
+    """登记→非登记方携引用按原 spec 执行（服务面 execute）→pending→executed
+    ＋executed_by 记档＋approval_executed 事件＋outcome 消息回流登记方并真实
+    WAKE 注入（与 approval-ask 通知派发方通道对称）；幂等让位零写改：登记方
+    本人重发（F225 正常流）、已终态、spec 漂移。"""
+
+    def setUp(self):
+        super().setUp()
+        self.seed_task()
+
+    def test_execute_pending_closes_and_notifies_requester(self):
+        aid = self.req(spec=SPEC_BASH_PUSH)["approval"]
+        r = self.svc.execute(DISPATCHER, aid, None, SPEC_BASH_PUSH)
+        self.assertEqual(
+            (r["approval"], r["status"], r["task"], r["match"], r["executed"]),
+            (aid, "executed", "ag-t01", True, True))
+        ap = self.storage.get_approval(aid)
+        self.assertEqual(ap.state, ApprovalState.EXECUTED)
+        self.assertEqual(ap.metadata["executed_by"], DISPATCHER)
+        self.assertEqual(ap.metadata["executed_ms"], self.clock.ms)
+        self.assertEqual(ap.resolved_ms, self.clock.ms)  # 终态时点
+        [msg] = self.messages(WORKER)
+        self.assertEqual((msg.kind, msg.dedup_key, msg.from_sid),
+                         ("approval", f"approval:{aid}", "agorad"))
+        body = bytes(msg.body).decode("utf-8")
+        self.assertIn(f"approval {aid} executed by {DISPATCHER}", body)
+        self.assertIn("business_action: deploy-prod", body)
+        [ev] = self.events(approvalsvc.EV_EXECUTED)
+        self.assertEqual(ev.detail, {"approval": aid, "executed_by": DISPATCHER})
+        # 真实 WAKE 注入（OCR round2：勿只落账）
+        self.assertTrue(any(c[0] == "inject" and c[1] == WORKER
+                            and "executed" in c[2] for c in self.oc.calls))
+
+    def test_execute_ref_prefix_normalized_matches(self):
+        # AGORA_APPROVAL= 前缀重发形态与登记原文自然对齐（_norm_spec 双面同规）
+        aid = self.req(spec=SPEC_BASH_PUSH)["approval"]
+        r = self.svc.execute(DISPATCHER, aid, None, {
+            "tool": "bash",
+            "input": {"command": "AGORA_APPROVAL=ap-x git push origin main"}})
+        self.assertEqual((r["status"], r["executed"]), ("executed", True))
+
+    def test_execute_requester_self_noop(self):
+        # 登记方本人重发＝F225 正常流：零状态改写（改写会挡其重试）
+        aid = self.req(spec=SPEC_BASH_PUSH)["approval"]
+        r = self.svc.execute(WORKER, aid, "ag-t01", SPEC_BASH_PUSH)
+        self.assertEqual((r["status"], r["match"], r["executed"]),
+                         ("pending", True, False))
+        self.assertEqual(self.storage.get_approval(aid).state,
+                         ApprovalState.PENDING)
+        self.assertEqual(self.messages(WORKER), [])
+
+    def test_execute_spec_drift_noop(self):
+        aid = self.req(spec=SPEC_BASH_PUSH)["approval"]
+        r = self.svc.execute(DISPATCHER, aid, None, {
+            "tool": "bash", "input": {"command": "git push origin dev"}})
+        self.assertEqual((r["match"], r["status"], r["executed"]),
+                         (False, "pending", False))
+        self.assertEqual(self.messages(WORKER), [])
+
+    def test_execute_task_binding_mismatch_noop(self):
+        aid = self.req(spec=SPEC_BASH_PUSH)["approval"]
+        r = self.svc.execute(DISPATCHER, aid, "ag-other", SPEC_BASH_PUSH)
+        self.assertEqual((r["match"], r["executed"]), (False, False))
+        self.assertEqual(self.storage.get_approval(aid).state,
+                         ApprovalState.PENDING)
+
+    def test_execute_after_reply_noop(self):
+        # 已 approved（reply 正常流）不写 executed——worker 重发重试不被挡
+        aid = self.req(spec=SPEC_BASH_PUSH)["approval"]
+        self.reply_ok(aid)
+        r = self.svc.execute(DISPATCHER, aid, None, SPEC_BASH_PUSH)
+        self.assertEqual((r["status"], r["executed"]), ("approved", False))
+
+    def test_execute_double_idempotent_single_message(self):
+        aid = self.req(spec=SPEC_BASH_PUSH)["approval"]
+        self.svc.execute(DISPATCHER, aid, None, SPEC_BASH_PUSH)
+        r = self.svc.execute(DISPATCHER, aid, None, SPEC_BASH_PUSH)
+        self.assertEqual((r["status"], r["executed"]), ("executed", False))
+        self.assertEqual(len(self.messages(WORKER)), 1)  # dedup 恰一
+
+    def test_reply_after_executed_conflict(self):
+        # executed 终态无出边——reply 不伪造再决
+        aid = self.req(spec=SPEC_BASH_PUSH)["approval"]
+        self.svc.execute(DISPATCHER, aid, None, SPEC_BASH_PUSH)
+        with self.assertRaises(contracts.ContractError) as cm:
+            self.reply(aid)
+        self.assertEqual(cm.exception.code, "conflict")
+        self.assertIn("executed", cm.exception.message)
+
+    def test_execute_unknown_404(self):
+        with self.assertRaises(contracts.ContractError) as cm:
+            self.svc.execute(DISPATCHER, "ap-nope", None, SPEC_BASH_PUSH)
+        self.assertEqual(cm.exception.code, "not_found")
+
+    def test_executed_not_reorphaned_or_expired(self):
+        # 终态免扫：executed 不入 pending 扫描面（sweep 零动作）
+        aid = self.req(spec=SPEC_BASH_PUSH)["approval"]
+        self.svc.execute(DISPATCHER, aid, None, SPEC_BASH_PUSH)
+        self.clock.advance(24 * 3600 * 1000)
+        self.assertEqual(self.svc.sweep(), 0)
+        self.assertEqual(self.storage.get_approval(aid).state,
+                         ApprovalState.EXECUTED)
+        self.assertEqual(len(self.messages(WORKER)), 1)
 
 
 class _F236(_SvcBase):

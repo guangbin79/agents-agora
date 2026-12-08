@@ -234,24 +234,27 @@ class ApprovalState(str, enum.Enum):
     RESOLVED_EXTERNAL = "resolved_external"  # 原生记录消失且无证据——不猜（设计 §7）
     ORPHANED = "orphaned"  # worker_rebind/oc_restart/task_cancel/session_deleted/backend_unavailable
     CANCELLED = "cancelled"
+    EXECUTED = "executed"  # 非登记方携引用按原 spec 代执行（ag-1488c5 闭环）
 
 
 TERMINAL_APPROVAL_STATES = frozenset({
     ApprovalState.APPROVED, ApprovalState.REJECTED,
     ApprovalState.REJECTED_SIBLING, ApprovalState.EXPIRED,
     ApprovalState.EXPIRED_SIBLING, ApprovalState.RESOLVED_EXTERNAL,
-    ApprovalState.ORPHANED, ApprovalState.CANCELLED})
+    ApprovalState.ORPHANED, ApprovalState.CANCELLED,
+    ApprovalState.EXECUTED})
 
 # pending→resolving＝reply 事务入口（记 attempted_decision）；resolving→pending
 # ＝原生仍 pending 可重试；deadline 自 pending/resolving 过期；orphaned/
 # resolved_external＝恢复面终局（消失且无证据不猜）；sibling 终态自 pending
-# 直接记档；全部终态无出边。
+# 直接记档；pending→executed＝批准方携引用代执行写回（ag-1488c5——outcome
+# 回流登记方，reply 不再可达）；全部终态无出边。
 APPROVAL_LEGAL = {
     ApprovalState.PENDING: frozenset({
         ApprovalState.RESOLVING, ApprovalState.CANCELLED,
         ApprovalState.EXPIRED, ApprovalState.ORPHANED,
         ApprovalState.RESOLVED_EXTERNAL, ApprovalState.REJECTED_SIBLING,
-        ApprovalState.EXPIRED_SIBLING}),
+        ApprovalState.EXPIRED_SIBLING, ApprovalState.EXECUTED}),
     ApprovalState.RESOLVING: frozenset({
         ApprovalState.PENDING, ApprovalState.APPROVED,
         ApprovalState.REJECTED, ApprovalState.EXPIRED,
