@@ -43,6 +43,7 @@ import dataclasses
 import math
 import os
 import pathlib
+import sys
 import time
 import typing
 
@@ -307,8 +308,9 @@ class HealthService:
         try:
             if probe():
                 trigger()
-        except Exception:
-            pass  # gc 面故障不废整轮 tick
+        except Exception as e:  # gc 面故障不废整轮 tick——留痕可观测
+            print(f"agorad-v3 journal gc face failed: {e}",
+                  file=sys.stderr, flush=True)
 
     # ---- F124 受控等待解析 ----
 

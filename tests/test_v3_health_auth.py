@@ -23,7 +23,9 @@ kill 原子收敛不双派）；14 verify_infra 宽限兜底（Req: F130——�
 首败装计时/exhausted 终局 blocked、health tick 到点重排恰一次、五撤销
 面、CAS 落账、AGORA_VERIFY_INFRA_GRACE fail-fast＋装配注入）。
 """
+import contextlib
 import dataclasses
+import io
 import json
 import os
 import stat
@@ -1979,14 +1981,20 @@ class TestJournalGcScan(_Base):  # Req: F255——tick 探缝
 
     def test_tick_survives_gc_face_failure(self):
         _GcProcStub.spawned = []
+        err = io.StringIO()
         self.storage.journal_gc_pending = (
             lambda: (_ for _ in ()).throw(RuntimeError("probe sick")))
-        self.health.tick()  # 探针病不毒 tick
+        with contextlib.redirect_stderr(err):
+            self.health.tick()  # 探针病不毒 tick
+        self.assertIn("journal gc face failed", err.getvalue())  # 留痕可观测
         self.storage.journal_gc_pending = lambda: True
         self.storage.journal_gc = (
             lambda: (_ for _ in ()).throw(RuntimeError("gc sick")))
-        self.health.tick()  # 触发病同款
+        with contextlib.redirect_stderr(err):
+            self.health.tick()  # 触发病同款
         self.assertEqual(_GcProcStub.spawned, [])
+        self.assertGreaterEqual(err.getvalue().count("journal gc face failed"),
+                                2)  # 两形皆留痕
 
 
 class TestInfraBackstop(_Base):  # Req: F205 断言14（F130 health tick 兜底平移）

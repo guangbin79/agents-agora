@@ -32,8 +32,10 @@ pull 必须可持久化 credential）与 append_event——按同款 bucket 方�
 对象族 objects/credentials/<bucket>/<sid>/<v>.json、objects/events/<bucket>/
 <seq>.json，保持「单 tx＋全部变更对象版本」提交不变量统一。
 """
+import contextlib
 import dataclasses
 import hashlib
+import io
 import json
 import time
 from collections import Counter
@@ -243,6 +245,36 @@ class TestJournalGc(_Base):  # Req: F255——journal 定期 gc 探缝
         self.assertTrue(st.journal_gc())  # 首触
         self.assertFalse(st.journal_gc())  # 在飞拒重入（并发 tick 单实例）
         self.assertEqual(len(spawned), 1)
+        self.assertEqual(spawned[0][0], ["git", "gc", "--quiet"])
+
+    def test_gc_failure_note_and_reap_then_respawn(self):  # OCR R1-1
+        """上轮 gc 非零退出：stderr 一行留痕（无痕即失察）后放行新一轮——
+        持续败的探针重触环可观测，且收尾句柄即 poll 回收免 zombie 残留。"""
+        st = self.store()
+
+        class _Dead:
+            def poll(self):
+                return 1  # 上轮非零退出
+
+        spawned = []
+
+        class _Alive:
+            def poll(self):
+                return None
+
+        def fake(*args, **kwargs):
+            spawned.append(args)
+            return _Alive()
+
+        orig = gitstore._Popen
+        self.addCleanup(setattr, gitstore, "_Popen", orig)
+        gitstore._Popen = fake
+        st._gc_proc = _Dead()
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            self.assertTrue(st.journal_gc())
+        self.assertIn("journal gc failed rc=1", err.getvalue())  # 留痕
+        self.assertEqual(len(spawned), 1)  # 留痕不阻断：放行新一轮
         self.assertEqual(spawned[0][0], ["git", "gc", "--quiet"])
 
     def test_gc_env_and_no_wait_contract(self):

@@ -46,6 +46,7 @@ import os
 import re
 import socket
 import subprocess
+import sys
 import threading
 import time
 
@@ -487,12 +488,20 @@ class GitStore:
     def journal_gc(self):
         """触发一轮 journal gc：git gc --quiet 后台执行（Popen 不等待不
         取回——tick 零阻塞）；在飞句柄（poll() is None）即拒＝单实例防
-        重入，并发 tick 不重复触发；上轮已收尾放行新一轮。gc 谓词在账本
-        plumbing 白名单外（check_verb 不放行业务动词的同款收紧面），故不
-        走 _git、自带同款最小 env 直起；外部 gc.pid 锁在飞时 git 自拒，
-        后台无人在场——下轮探针仍超阈即自然重触。返回 True＝本轮已触发。"""
-        if self._gc_proc is not None and self._gc_proc.poll() is None:
-            return False
+        重入，并发 tick 不重复触发；上轮已收尾放行新一轮，收尾即 poll()
+        回收（免 zombie 子进程残留）。上轮非零退出一行 stderr 留痕（无痕
+        即失察：持续败的探针重触环不可观测＝账本静默膨胀正是 F255 所防；
+        留痕不阻断，下轮探针重试口径不变）。gc 谓词在账本 plumbing 白名
+        单外（check_verb 不放行业务动词的同款收紧面），故不走 _git、自带
+        同款最小 env 直起；外部 gc.pid 锁在飞时 git 自拒，后台无人在场。
+        返回 True＝本轮已触发。"""
+        if self._gc_proc is not None:
+            rc = self._gc_proc.poll()
+            if rc is None:
+                return False  # 在飞：单实例防重入
+            if rc != 0:  # 上轮败：留痕不阻断（下轮探针重试口径不变）
+                print(f"agorad-v3 journal gc failed rc={rc}",
+                      file=sys.stderr, flush=True)
         self._gc_proc = _Popen(
             ["git", "gc", "--quiet"], env=self._env(),
             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
