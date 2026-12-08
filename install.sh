@@ -79,6 +79,22 @@ AGORA_VERIFY_TIMEOUT=3600
 EOF
 )
 chmod 600 "$AGORA_HOME/.agora/agorad.env"  # 存量收权：只动权限不动内容（前版 0644/手创升级路径，评审环 R2）
+# 缺陷账本种子（ag-a0812b）：已有不覆盖（账目/裁决行不可破坏）；「自动捕获」节由 bin/agora-checkup.py 追加
+[ -e "$AGORA_HOME/ops/defects.md" ] || (umask 022; mkdir -p "$AGORA_HOME/ops"; cat > "$AGORA_HOME/ops/defects.md" <<'EOF'
+# agora 机制缺陷账本
+
+> 闭环：发现（宿主调度体检，见 README「自带能力」）→ 记账（本页）→ 周裁（宿主 agent 每周裁决）→ 修复（派发闸）→ 销账（状态列）。
+> 每条裁决（修/缓/接受不修）更新「状态」列；修完留档日期。
+> 「自动捕获」节由 bin/agora-checkup.py 追加（按首行去重），人工裁决后移入上表。
+
+## 账目
+
+| 日期 | 缺陷 | 证据 | 影响 | 状态 |
+|------|------|------|------|------|
+
+## 自动捕获（体检脚本追加，裁决后移入上表并删除本节对应行）
+EOF
+)
 
 # ---- 3) MCP 注册（mcp 段合并不覆盖；注册形状 T5 对账）----
 # F31：pkg 模式命令走 PATH 入口 agora-mcp；repo 模式仍指本仓壳（命令 JSON bash 侧构造作 heredoc 第 4 参）
@@ -161,6 +177,12 @@ fi
 cp -f "$SRC/agora" "$HOME/.local/bin/agora"
 chmod +x "$HOME/.local/bin/agora"
 find "$AGORA_HOME/.agora/agorad" -name "__pycache__" -type d -exec rm -rf {} + 2>/dev/null || true
+
+# ---- 4d) 体检脚本随装（ag-a0812b：零调度面——本脚本与任何调度器无触点，宿主
+#      cron-dispatch 或手跑承接，README「自带能力」一节）----
+mkdir -p "$AGORA_HOME/bin"
+cp -f "$SRC/scripts/agora-checkup.py" "$AGORA_HOME/bin/"
+chmod +x "$AGORA_HOME/bin/agora-checkup.py"
 
 # ---- 5) AGORA_OC_URL 发现结果落档（lift 运行时自发现同源；此处只留档不作为消费面）----
 cat > "$AGORA_HOME/.agora/env" <<EOF

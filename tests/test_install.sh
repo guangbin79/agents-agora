@@ -52,10 +52,25 @@ exit 0
 SHIMEOF
 chmod +x "$SHIM/systemctl"
 
+# fake crontab shim（ag-a0812b 断言 b：fake 环境零 crontab 触碰）：记录调用＋store 语义，零触真机
+cat > "$SHIM/crontab" <<'SHIMEOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$AGORA_HOME/.crontab-calls.log"
+store="$AGORA_HOME/.crontab-store"
+case "$1" in
+  -l) if [ -f "$store" ]; then cat "$store"; exit 0; else exit 1; fi ;;
+  -r) rm -f "$store"; exit 0 ;;
+  "") cat > "$store"; exit 0 ;;
+  *)  if [ -f "$1" ]; then cp "$1" "$store"; exit 0; else exit 1; fi ;;
+esac
+SHIMEOF
+chmod +x "$SHIM/crontab"
+
 # ---------- 场景 1：首装全件在位 ----------
 newfix
 H1="$FIX/home"; A1="$FIX/plaza"; OCJ="$H1/.config/opencode/opencode.json"
 mkdir -p "$H1/.local/state/opencode"; printf '{"url":"http://127.0.0.1:4096"}\n' > "$H1/.local/state/opencode/service.json"  # serve-up seed：shim 模拟 path 触发（ag-3ee03d）
+mkdir -p "$A1"; printf '30 8 * * * /usr/bin/python3 /home/me/dotfiles/cron-dispatch daily\n' > "$A1/.crontab-store"  # 断言 b 种子：宿主已有 crontab，install 前后逐字节不变
 
 if out=$(run_install "$H1" "$A1" 2>&1); then ok "首装退出 0 (Req: F1)"; else bad "首装退出 0 (Req: F1)（$out）"; fi
 
@@ -72,6 +87,14 @@ chk "启动失败转储抹牌行（流式 sed，task-bb4ad2）" grep -qF "sed '/
 chk "cleanup 连 .1 一起抹（前轮信号中断残留，task-bb4ad2）" grep -qF 'for f in "$LOG" "$LOG.1"' "$REPO/install.sh"
 chk ".bak 残牌无条件扫尾在位（AD_LOG 键，与 step6 同源防漂移，task-bb4ad2）" grep -qF 'rm -f "$AD_LOG.bak" "$AD_LOG.1.bak"' "$REPO/install.sh"
 chk "P2-13 载荷指纹落盘且==源仓 HEAD" bash -c '[ "$(sed -n 1p "$1/.agora/agorad/PAYLOAD_VERSION")" = "$2" ] && [ "$(sed -n 2p "$1/.agora/agorad/PAYLOAD_VERSION")" = "$(git -C "$2" rev-parse HEAD)" ]' _ "$A1" "$REPO"
+
+chk "零调度面源级锁：install.sh 无 crontab/AGORA_CHECKUP 触点（ag-a0812b）" bash -c '! grep -qE "crontab|AGORA_CHECKUP" "$1"' _ "$REPO/install.sh"
+chk "体检脚本随装且与仓内一致、可执行（ag-a0812b）" bash -c 'cmp -s "$1/scripts/agora-checkup.py" "$2/bin/agora-checkup.py" && [ -x "$2/bin/agora-checkup.py" ]' _ "$REPO" "$A1"
+chk "缺陷账本种子在位：账目表＋自动捕获节（ag-a0812b）" bash -c 'grep -q "^## 账目" "$1" && grep -q "^## 自动捕获（体检脚本追加" "$1" && grep -q "^|------|" "$1"' _ "$A1/ops/defects.md"
+chk "零 crontab 触碰：本轮未调 crontab（shim 调用记录空，ag-a0812b 断言 b）" bash -c '[ ! -e "$1/.crontab-calls.log" ]' _ "$A1"
+mkdir -p "$FIX/snap1"  # 断言 a 快照：二装后 bin/种子/crontab store 逐字节比对
+cp "$A1/bin/agora-checkup.py" "$A1/ops/defects.md" "$FIX/snap1/"
+cp "$A1/.crontab-store" "$FIX/snap1/crontab-store"
 
 # Req: F176 旧平铺插件件迁移收敛 seed（复用轮前投毒——重跑 install 后应被抹）
 mkdir -p "$H1/.config/opencode/plugins/agora"
@@ -90,6 +113,8 @@ f="$1/.agora/install-agorad.log.1"
 [ -f "$f" ] && ! grep -q "^AGORA_ROOT_TOKEN: " "$f" && grep -q "留档行 keep me" "$f"' _ "$A1"
 chk "复用轮 .1.bak 消失（sed 换 inode 残壳扫净，task-bb4ad2）" bash -c '[ ! -e "$1/.agora/install-agorad.log.1.bak" ]' _ "$A1"
 chk "复用轮存活实例不受累（AD1 仍可连）" bash -c 'exec 3<>/dev/tcp/127.0.0.1/$1' _ "$adport"
+chk "二装幂等：bin 脚本/账本种子逐字节不变（ag-a0812b 断言 a）" bash -c 'cmp -s "$1/agora-checkup.py" "$2/bin/agora-checkup.py" && cmp -s "$1/defects.md" "$2/ops/defects.md"' _ "$FIX/snap1" "$A1"
+chk "二装零 crontab 触碰且 store 逐字节不变（ag-a0812b 断言 b）" bash -c '[ ! -e "$2/.crontab-calls.log" ] && cmp -s "$1/crontab-store" "$2/.crontab-store"' _ "$FIX/snap1" "$A1"
 
 chk "骨架 state/messages (Req: F1)" [ -d "$A1/state/messages" ]
 chk "骨架 wiki (Req: F1)"           [ -d "$A1/wiki" ]
@@ -171,6 +196,7 @@ cat > "$OCJ2" <<'EOF'
 EOF
 
 run_install "$H2" "$A2" >/dev/null 2>&1 || bad "二装场景首跑退出 0 (Req: F1)"
+printf '| 2026-12-08 | 用户手工账目行（二装不可覆盖） | e | i | 手工 |\n' >> "$A2/ops/defects.md"  # ag-a0812b：模拟用户账目行
 cp "$OCJ2" "$FIX/oc-run1.json"
 cp "$A2/.agora/root.token" "$FIX/token-run1"
 echo "$FIX/some/repo" >> "$A2/.agora/inactive-repos"   # 模拟用户自录名册（二装不可覆盖）
@@ -207,6 +233,7 @@ chk "二装 root.token 不变（牌持久复用）(Req: F1)" cmp -s "$FIX/token-
 chk "二装 skills 逐字节不变 (Req: F12)" diff -r "$FIX/skills-run1" "$H2/.config/opencode/skills" >/dev/null
 chk "二装名册用户自录行不被覆盖 (Req: F12)" grep -qxF "$FIX/some/repo" "$A2/.agora/inactive-repos"
 chk "二装 agorad.env 用户旋钮不被覆盖 (ag-fc67bc)" grep -qxF "AGORA_VERIFY_TIMEOUT=9999" "$A2/.agora/agorad.env"
+chk "二装账本用户账目行不被覆盖（种子只落缺，ag-a0812b）" grep -qF "用户手工账目行" "$A2/ops/defects.md"
 chk "二装存量 agorad.env 收权 0600（升级路径，评审环 R2）" [ "$(stat -c %a "$A2/.agora/agorad.env")" = 600 ]
 chk "二装幂等：disable/enable 各≥2 次＋path enabled 保持＋service 手改不覆盖 (ag-3ee03d)" bash -c '[ "$(grep -cxe "--user disable agorad" "$1")" -ge 2 ] && [ "$(grep -cxe "--user enable --now agorad.path" "$1")" -ge 2 ] && [ -L "$2/.config/systemd/user/default.target.wants/agorad.path" ] && grep -q "user-tweak" "$2/.config/systemd/user/agorad.service"' _ "$A2/.sysctl-calls.log" "$H2"
 
@@ -258,6 +285,7 @@ cp "$REPO/skills/agora-dispatch/SKILL.md" "$PKGROOT/skills/agora-dispatch/"
 cp "$REPO/skills/agora-ops/SKILL.md" "$PKGROOT/skills/agora-ops/"
 cp "$REPO/install.sh" "$PKGROOT/install.sh"
 cp "$REPO/agora" "$PKGROOT/agora"
+mkdir -p "$PKGROOT/scripts"; cp "$REPO/scripts/agora-checkup.py" "$PKGROOT/scripts/"  # ag-a0812b：pkg 数据面 scripts/ 同清单
 
 out5=$(env -u AGORA_PORT -u AGORA_OC_URL -u AGORA_OC_PASSWORD HOME="$H5" AGORA_HOME="$A5" AGORA_PKG_ROOT="$PKGROOT" AGORA_AGORAD_SRC="$REPO/agorad" \
        PATH="$SHIM:$BIN5:$PATH" bash "$PKGROOT/install.sh" 2>&1)
@@ -275,6 +303,7 @@ cfg = json.load(open(sys.argv[1]))
 assert cfg["mcp"]["agora"]["command"] == ["agora-mcp"], cfg["mcp"]["agora"]' "$H5/.config/opencode/opencode.json"
 chk "pkg: agorad 载荷在位（lift 契约位）(Req: F31)" [ -f "$A5/.agora/agorad/main.py" ]
 chk "pkg: root.token 在位 (Req: F31)" [ -s "$A5/.agora/root.token" ]
+chk "pkg: 体检脚本落 bin（ag-a0812b）" bash -c 'cmp -s "$1/scripts/agora-checkup.py" "$2/bin/agora-checkup.py"' _ "$REPO" "$A5"
 chk "pkg: pipx 形态活链接不被误删（round-2 B 册回归锚）" bash -c '
 [ -L "$1/.local/bin/agora-board" ] && [ "$(readlink "$1/.local/bin/agora-board")" = "$2/fakevenv/agora-board" ]' _ "$H5" "$BIN5"
 ln -sf "$A5/.agora/board_tui.py" "$H5/.local/bin/agora-board"  # repo 残留形态：指向载荷位

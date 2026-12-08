@@ -28,6 +28,7 @@ include = ["agorad*"]
 # 数据面显式清单（勿改 glob/排除语义）：新文件须同步评审把清单补上——防排除规则漂移静默漏装；share 键名 Req: F228 随包名更名（值清单不动）
 [tool.setuptools.data-files]
 "share/agents-agora" = ["install.sh", "agora"]
+"share/agents-agora/scripts" = ["scripts/agora-checkup.py"]  # ag-a0812b 体检脚本随装
 "share/agents-agora/agora-plugin" = [
     "agora-plugin/index.ts",
     "agora-plugin/scope.ts",

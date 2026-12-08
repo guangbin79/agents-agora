@@ -59,6 +59,7 @@ class PyprojectContractTest(unittest.TestCase):
     def test_data_files_keys(self):
         for key in (
             '"share/agents-agora"',
+            '"share/agents-agora/scripts"',
             '"share/agents-agora/agora-plugin"',
             '"share/agents-agora/agora-plugin/core"',
             '"share/agents-agora/agora-plugin/tests"',

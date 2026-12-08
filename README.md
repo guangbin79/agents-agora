@@ -156,6 +156,24 @@ Deployment note: the plugin and service payloads are copies — after upgrading 
 - **Quick micro-tasks** — a light lane for small single-repo changes: `task_create(quick=true)` needs no verify_cmd; the verify command is resolved dynamically from ledger history (the unique most-frequent command among the repo's merged non-quick tasks, count ≥ 2; insufficient evidence rejects with the candidates — just dispatch the task normally, there is no manual table path); over-envelope diffs are measured mechanically at the gate and fail like a verify red; the worker BOOT drops three informational lines
 - **Lightweight** — Python stdlib service, zero pip dependencies, localhost only, no telemetry
 
+## Built-in checkup tooling (zero schedule intrusion)
+
+`install.sh` ships a self-contained defect-checkup toolkit with **zero scheduling intrusion**: it installs only the script and seeds the ledger — it never touches your crontab, and when the checks run is entirely the host's call.
+
+- `$AGORA_HOME/bin/agora-checkup.py` — read-only health check: daemon liveness, stale in-flight/done tasks, journal bloat, deploy drift. A normal run appends one `ok` line to `$AGORA_HOME/checkup.log`; anomalies add log detail, an email via `$AGORA_HOME/.agora/mail-bridge.sh` (a missing bridge degrades to a log line, no crash), and auto-capture into the defect ledger. `--weekly` aggregates this week's anomaly entries plus the ledger's pending「自动捕获」rows into one report email (“本周无新增” = nothing new this week).
+- `$AGORA_HOME/ops/defects.md` — the defect ledger, seeded only when absent (existing content never overwritten). Lifecycle: discover (checkup) → record (this page) → weekly adjudication → fix (dispatch gate) → close (status column).
+
+**Scheduling handoff (host-owned)** — the recommended shape is the host's dotfiles cron-dispatch slots; a bare crontab is the equivalent (the script resolves AGORA_HOME itself via env → `~/.agora-home` pointer → default, so cron environments need no export):
+
+```cron
+# dotfiles cron-dispatch slots: daily 08:30 checkup; Monday 09:15 feeds weekly adjudication
+# bare crontab equivalent (path = default install location; point at your $AGORA_HOME/bin/agora-checkup.py):
+30 8 * * * /usr/bin/python3 $HOME/.agents-agora-plaza/bin/agora-checkup.py
+15 9 * * 1 /usr/bin/python3 $HOME/.agents-agora-plaza/bin/agora-checkup.py --weekly
+```
+
+**Weekly adjudication convention** — hang a weekly prompt on the host agent: read `$AGORA_HOME/ops/defects.md`, adjudicate each「自动捕获」row (fix / defer / accept), move adjudicated rows into the 账目 table with the 状态 column updated, and delete them from「自动捕获」.
+
 ## Comparison
 
 | | Manual multi-session | Swarm frameworks | agents-agora |

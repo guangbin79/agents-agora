@@ -155,6 +155,24 @@ mkdir -p .review-loop && printf '%s\n' "$sha" > .review-loop/.last-reviewed
 - **quick 微任务**——单仓小改轻车道：`task_create(quick=true)` 免 verify_cmd，验收按账本历史动态判定（同仓 merged 非 quick 任务中唯一最高频命令且 ≥2 次；证据不足即拒并报候选——被拒直接转正规派发，无人工补表路径）；超包络（文件数/行数旋钮）在验证门被机械量出、按 verify 红退回；BOOT 减配三行信息行
 - **轻量**——Python stdlib 服务，零 pip 依赖，只绑 localhost，无遥测
 
+## 自带能力：缺陷体检（零调度侵入）
+
+`install.sh` 自带一套缺陷体检工具，**零调度侵入**：只装脚本与种子，绝不触碰 crontab——何时跑、怎么跑完全归宿主裁定。
+
+- `$AGORA_HOME/bin/agora-checkup.py`——只读体检：daemon 探活、在飞僵态/done 滞留、journal 体量、部署漂移。正常跑落一行 `ok` 到 `$AGORA_HOME/checkup.log`；异常追加日志细节、经 `$AGORA_HOME/.agora/mail-bridge.sh` 发邮件（桥缺失降级为日志 fallback 行，不 crash）、并自动捕获进缺陷账本。`--weekly` 汇总本周异常条目＋账本「自动捕获」节待裁决行，发一封周报邮件（无增量写「本周无新增」）。
+- `$AGORA_HOME/ops/defects.md`——缺陷账本，仅缺失时种子（已有内容永不覆盖）。闭环：发现（体检）→ 记账（本页）→ 周裁（每周裁决）→ 修复（派发闸）→ 销账（状态列）。
+
+**调度承接指引（宿主自管）**——推荐宿主 dotfiles cron-dispatch 槽位承接；裸 crontab 为等价形（脚本自身走 env→指针→缺省发现链，cron 裸环境无需 export `AGORA_HOME`）：
+
+```cron
+# dotfiles cron-dispatch 槽位示例：日检 08:30；周一 09:15 供周裁输入
+# 裸 crontab 等价行（路径为缺省安装位；实际按 $AGORA_HOME/bin/agora-checkup.py 调整）：
+30 8 * * * /usr/bin/python3 $HOME/.agents-agora-plaza/bin/agora-checkup.py
+15 9 * * 1 /usr/bin/python3 $HOME/.agents-agora-plaza/bin/agora-checkup.py --weekly
+```
+
+**周裁约定**——宿主 agent 挂每周 prompt：读 `$AGORA_HOME/ops/defects.md`，对「自动捕获」节每行裁决（修/缓/接受不修），裁决行移入账目表并更新「状态」列，同时从「自动捕获」节删除。
+
 ## 对比
 
 | | 手动多会话 | Swarm 框架 | agents-agora |
