@@ -24,7 +24,7 @@ from agorad.access.gitx import Gitx
 from agorad.access.oc import Oc, discover
 from agorad.compose import V3Stack, load_verify_profiles as load_profiles_v3  # Req: F158 v3 部署装配（main＝唯一装配文件）
 from agorad.gitstore import StorageError  # Req: F218——GitStore 拒开族（外来账本/日志损毁）收口入口（旧家 agorad/storage.py 类平移）
-from agorad.serverv3 import serve_forever_v3  # Req: F158
+from agorad.serverv3 import lifecycle_log, serve_forever_v3  # Req: F158
 
 _VERSION = "1.0.0"  # Req: F192——1.0 里程碑（pyproject 动态 version 唯一源）
 _LOCK_PATH = "agorad.lock"  # 与 v2 时代同锁位（跨版本互斥语义沿名保留）
@@ -199,6 +199,8 @@ def _log_signal_exit(signum, _frame):
     """信号死因留痕（gt-e38e41）：默认处置无声死，先在 stderr 记因再退。"""
     print(f"agorad exit signal={signal.Signals(signum).name}", file=sys.stderr,
           flush=True)
+    lifecycle_log(resolve_home(),  # 信号死也落 dead 行（ag-2c7555）；OSError 内吞不扰关停
+                  f"dead reason={signal.Signals(signum).name}")
     raise SystemExit(128 + signum)
 
 
