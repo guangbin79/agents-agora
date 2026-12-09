@@ -540,6 +540,32 @@ class GitStore:
 
     # ---- 启动重放＋fail-closed 校验 ----
 
+    def _batch_blobs(self, shas):
+        """git cat-file --batch 单进程批量取回（Req: F257——重放 77k 子进程
+        →1，启动 ~65s 根因）。sha→bytes|None：`<oid> missing` 或非 blob 型
+        →None，blob 型→载荷字节。全树 blob 驻留是本设计的已知对价（实测
+        77k 条目 ≈61MB，out 缓冲仅解析窗内短暂 ~2×，返回即释放）——换打开
+        期子进程数与对象数解耦。"""
+        shas = list(dict.fromkeys(shas))  # 同内容树内多路径共享 blob——去重
+        if not shas:
+            return {}
+        _, out, _ = self._git(
+            ("cat-file", "--batch"),
+            input_bytes=b"".join(s.encode("ascii") + b"\n" for s in shas))
+        blobs, pos = {}, 0
+        for sha in shas:  # 按输入序解析 `<oid> SP <type> SP <size> LF <payload> LF`
+            nl = out.index(b"\n", pos)
+            head = out[pos:nl].split(b" ")
+            if head[-1] == b"missing":
+                blobs[sha] = None
+                pos = nl + 1  # missing 记录无载荷
+                continue
+            size = int(head[-1])
+            end = nl + 1 + size
+            blobs[sha] = out[nl + 1:end] if head[-2] == b"blob" else None
+            pos = end + 1  # 越过载荷尾 LF（非 blob 型载荷同样整段跳过）
+        return blobs
+
     def _replay(self):
         rc, out, _ = self._git(("rev-parse", "--verify", JOURNAL_REF),
                                check=False)
@@ -555,15 +581,16 @@ class GitStore:
             meta, _, path = chunk.partition(b"\t")
             entries[path.decode("utf-8", "surrogateescape")] = (
                 meta.split()[2].decode())
+        blobs = self._batch_blobs({sha for sha in entries.values()})
 
         def bad(path, why):
             raise JournalCorruptionError(
                 f"{self._journal}: 重放校验失败 {why}（{path}）")
 
         def obj_of(sha, path):
+            raw = blobs.get(sha) or b""  # missing/非 blob＝旧 cat-file 失败同径
             try:
-                obj = json.loads(
-                    self._git(("cat-file", "blob", sha))[1].decode("utf-8"))
+                obj = json.loads(raw.decode("utf-8"))
             except (StorageError, UnicodeDecodeError, ValueError):
                 bad(path, "canonical JSON 不可解析")
             if not isinstance(obj, dict):
@@ -606,8 +633,11 @@ class GitStore:
                 continue
             m = _RE_MSG_BODY.match(path)
             if m:
-                bodies[int(m["id"])] = self._git(("cat-file", "blob",
-                                                 sha))[1]
+                raw = blobs[sha]
+                if raw is None:  # 该分支原无 try/except——外逃语义保持
+                    raise StorageError(
+                        f"git cat-file rc=128: missing blob {sha}")
+                bodies[int(m["id"])] = raw
                 continue
             m = _RE_RECEIPT.match(path)
             if m:

@@ -2842,5 +2842,31 @@ class TestV3StackOnGitLifecycle(unittest.TestCase):
         fresh = GitStore(self.home.state)  # 收口后账本可重放
         self.assertEqual(fresh.get_task(tid).state, "closed")
 
+class TestReplayBatchRead(_Base):  # Req: F257——重放批量读：打开期 git 子进程数与对象数解耦
+    def test_open_spawn_count_bound_and_replay_equivalence(self):
+        st = self.store()
+        with st.uow():
+            st.upsert_task(Task(id=TID))
+            for i in range(1, 31):  # 30 消息＝30 meta＋30 body ⇒ 树内 ≥60 对象
+                st.insert_message(ts_ms=i, task_id=TID, kind="note",
+                                  from_sid="a", to_sid="b", body=f"b{i}")
+        counter = {"n": 0}
+        real = gitstore._Popen
+
+        def counted(*a, **kw):
+            counter["n"] += 1
+            return real(*a, **kw)
+
+        gitstore._Popen = counted
+        self.addCleanup(setattr, gitstore, "_Popen", real)
+        fresh = self.store()  # 重开＝启动重放
+        # 修复前逐对象 cat-file＝O(对象数)≈62 必超限；修复后 rev-parse＋ls-tree＋batch 为常数
+        self.assertLessEqual(counter["n"], 10,
+                             f"打开期 git 子进程 {counter['n']} 次——重放未走批量读")
+        self.assertEqual(len(fresh.messages_all()), 30)  # 重放等价：量
+        self.assertEqual(fresh.get_message(15).body, b"b15")  # 重放等价：body 字节
+        self.assertIsNotNone(fresh.get_task(TID))  # 重放等价：task 实体
+
+
 if __name__ == "__main__":
     unittest.main()
