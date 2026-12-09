@@ -34,11 +34,12 @@ class TestSingletonExit(unittest.TestCase):
         self.assertEqual(rc, 0)
         self.assertIn("已在运行", err.getvalue())  # stderr 报在语保留
 
-    def test_unit_template_guards(self):  # A2：单元模板三行守卫（B 面刹车）
+    def test_unit_template_guards(self):  # A2：单元模板三行守卫（B 面刹车）＋节位断言
         text = (ROOT / "install.sh").read_text(encoding="utf-8")
-        for line in ("Restart=on-failure", "StartLimitIntervalSec=60",
-                     "StartLimitBurst=3"):
-            self.assertIn(line, text)
+        unit, service = text.split("\n[Service]\n", 1)  # 整行节标记＝heredoc 分界（注释内提法不算）
+        for line in ("StartLimitIntervalSec=60", "StartLimitBurst=3"):
+            self.assertIn(line, unit)  # A1：两键属 [Unit] 节，放 [Service] 被 systemd 忽略
+        self.assertIn("Restart=on-failure", service)  # A2：Restart 留 [Service] 段
 
 
 if __name__ == "__main__":

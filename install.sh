@@ -198,11 +198,12 @@ if command -v systemctl >/dev/null 2>&1; then
 [Unit]
 Wants=network-online.target
 After=network-online.target
+# B 面刹车（判例 108 遗留条）：真失败风暴限 60s 内 3 次；两键属 [Unit] 节，放 [Service] 会被 systemd 忽略
+StartLimitIntervalSec=60
+StartLimitBurst=3
 [Service]
 ExecStart=/bin/sh -c 'umask 077; exec $(command -v python3) "$AGORA_HOME/.agora/agorad/main.py" 2>&1 | sed -u "/^AGORA_ROOT_TOKEN: /d" >>"$AGORA_HOME/.agora/install-agorad.log"'
 Restart=on-failure
-StartLimitIntervalSec=60
-StartLimitBurst=3
 RestartSec=5
 EOF
   cat > "$HOME/.config/systemd/user/agorad.path" <<'EOF'
