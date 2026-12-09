@@ -288,6 +288,7 @@ v2 全新开发，无数据迁移：任务状态从零开始。`~/plaza` wiki �
 - F254 知识补记——测试桩线程泄漏教训进项目知识库（2026-12-06，ag-e168dc） → entries/F254.md
 - F255 journal 定期 gc——healthsvc tick 廉价探缝＋后台单实例 git gc（2026-12-08，ag-6616ab） → entries/F255.md
 - F256 自动重派前置祖先·内容比对——交付锚已并入目标支即不重派（2026-12-08，ag-6616ab） → entries/F256.md
+- F257 重放批量读——cat-file --batch 单进程取回，打开期 git 子进程数与对象数解耦（2026-12-09） → entries/F257.md
 - ag-1488c5 审批 outcome 回流闭环——派发方代执行写回 pending→executed＋登记方回流（2026-12-08，HXNativeApp 三案三现） → entries/ag-1488c5.md
 - ag-419ad3 board_tui 桶归属口径对齐服务端——失败桶漂移修复（2026-11-30） → entries/ag-419ad3.md
 - ag-49312d 合并门基线语义——本地严格落后取 origin 基线＋push 直通（收编，2026-11-03，主树累计评审 H-5，8e41a21） → entries/ag-49312d.md
