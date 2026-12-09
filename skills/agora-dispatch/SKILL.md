@@ -81,15 +81,15 @@ verify 是唯一质量闸（无人把关，兜底＝原子回滚＋审计）。�
 
 ## 5. 失控处置三选一
 
-通知到达先取证：`board(task)` 看单任务详情——连败计数（fail_streak）、事件链（merged 事件带 commit 证据）、last_seen。然后三选一：
+通知到达先取证（reconcile 纪律，借鉴 OpenWorker harness「重试前先核对未决终态」，2026-12-09 用户裁定人工转全量）：`board(task)` 看单任务详情——连败计数（fail_streak）、事件链（merged 事件带 commit 证据）、last_seen＋env_active_seconds_ago（env 文件活性，F15）；`agora status <tid>` 三态复核（fresh/busy_round 非僵，§4 口径）。重派＝重试——重派前先核对在飞 worker 真实终态：env 无活性且无在飞回合才确死，盲取消重复劳动＝ag-79ec8c→ag-339264 判例。然后三选一：
 
 1. **cancel**：`task_cancel(task)` 终局——级联下级、凭据作废、配额即释放、环境即回收；已 merged 不回滚。
 2. **对同任务再 dispatch**：`task_dispatch(同任务)` 重派——签新凭据、旧凭据即废、fail_streak 清零。
 3. **放任**：仅限"僵"（活着、未 blocked、无连败）——可继续观察。
 
-判据：**blocked 没有放任选项**——blocked 仅两条出路（cancel 或再 dispatch）；3 连败必已 blocked＋拍人。取消的级联范围先经 board 链视图向人确认（纪律见 agora-ops skill）。
+判据：**blocked／zombie 没有放任选项**——blocked 仅两条出路（cancel 或再 dispatch）；3 连败必已 blocked＋拍人；zombie＝梯子到顶（连败达限，或 dispatched 态无重派边——F160 梯子只覆盖 running，ag-c99eb2），同样二选一，再派须先过上面 reconcile 取证。取消的级联范围先经 board 链视图向人确认（纪律见 agora-ops skill）。
 
-> 来源：F5/F11；设计 §4.1/§4.2（blocked 双出口/新凭据/清零）；e2e R25-A（blocked→cancel→env 回收）＋F11 门内 cancel
+> 来源：F5/F11；设计 §4.1/§4.2（blocked 双出口/新凭据/清零）；e2e R25-A（blocked→cancel→env 回收）＋F11 门内 cancel＋2026-12-09 reconcile 纪律（OpenWorker 借鉴，用户裁定；判例 ag-c99eb2/ag-79ec8c）
 
 ## 6. 终态处置
 
