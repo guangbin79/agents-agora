@@ -222,8 +222,11 @@ def main():
         print(str(e), file=sys.stderr)
         return 2
     if not _flock_singleton(home):
+        # 撞锁＝单例目标已达成＝成功语义（判例 108 遗留条收口，ag-b4db76）：
+        # systemd Restart=on-failure 只重生非零退出，return 0 终结双出生
+        # 通道撞锁循环自启。
         print("agorad 已在运行", file=sys.stderr)
-        return 1
+        return 0
     note = payload_drift_note()  # P2-13：版本漂移自检
     if note:
         print(f"WARNING: {note}", flush=True)
