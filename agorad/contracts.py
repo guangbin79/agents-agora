@@ -135,6 +135,7 @@ _TASK_ERR = _BASE_ERR + ("not_found", "forbidden", "conflict")
 CATALOG = {
     "task_create": ToolSpec("task_create", {
         "goal": _f("string", True), "title": _f("string"),
+        "group": _f("string"),  # Req: F258 任务组（trim 后 1..64 字符）
         "model": _f("string"), "after": _f("string"), "req_id": _f("string"),
         "project_dir": _f("string"), "target_branch": _f("string"),
         "verify_cmd": _f("string"), "review_cmd": _f("string"),
@@ -255,8 +256,10 @@ def validate_params(name, params):
 
 # ---- task_create v3 nested DTO（execution/verify/delivery） ----
 
-TASK_CREATE_TOP = {"goal": _f("string", True), "title": _f("string")}
-_TASK_CREATE_ALL_TOP = ("goal", "title", "execution", "verify", "delivery")
+TASK_CREATE_TOP = {"goal": _f("string", True), "title": _f("string"),
+                   "group": _f("string")}  # Req: F258 任务组
+_TASK_CREATE_ALL_TOP = ("goal", "title", "group", "execution", "verify",
+                        "delivery")
 TASK_CREATE_GROUPS = {
     "execution": {"model": _f("string"), "after": _f("string"),
                   "req_id": _f("string"), "project_dir": _f("string"),
@@ -286,9 +289,11 @@ def validate_task_create(params):
                             "missing required field: goal",
                             {"field": "goal"})
     out = {"goal": _checked("goal", params["goal"], TASK_CREATE_TOP["goal"]),
-           "title": params.get("title")}
+           "title": params.get("title"), "group": params.get("group")}
     if "title" in params:  # 显式 null 按类型拒：None 仅作派生缺省，不收输入
         _checked("title", out["title"], TASK_CREATE_TOP["title"])
+    if "group" in params:  # Req: F258 同口径：显式 null 按类型拒
+        _checked("group", out["group"], TASK_CREATE_TOP["group"])
     for group, fields in TASK_CREATE_GROUPS.items():
         raw = params[group] if group in params else {}
         if not isinstance(raw, dict):
@@ -316,7 +321,7 @@ V2_TASK_CREATE_MAP = {
     "deliverable": ("delivery", "deliverable"),
     "target_branch": ("delivery", "target_branch"),
     "harness": ("execution", "harness")}  # Req: F184
-_V2_FLAT_FIELDS = ("goal", "title", *V2_TASK_CREATE_MAP)
+_V2_FLAT_FIELDS = ("goal", "title", "group", *V2_TASK_CREATE_MAP)
 
 
 def task_create_v2_to_nested(flat):
@@ -330,7 +335,7 @@ def task_create_v2_to_nested(flat):
             {"field": "params", "expect": "object"})
     _reject_unknown(_V2_FLAT_FIELDS, flat, "task_create(v2)")
     nested = {"execution": {}, "verify": {}, "delivery": {}}
-    for key in ("goal", "title"):  # 缺席键不输出 None：显式 null 不作输入
+    for key in ("goal", "title", "group"):  # 缺席键不输出 None：显式 null 不作输入
         if key in flat:
             nested[key] = flat[key]
     for key, (group, sub) in V2_TASK_CREATE_MAP.items():

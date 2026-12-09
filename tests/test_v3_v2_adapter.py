@@ -105,7 +105,7 @@ class TestRequestDirection(unittest.TestCase):
         name, spec = adapter.adapt_request("task_create", flat, "root")
         self.assertEqual(name, "task_create")
         self.assertEqual(spec, {
-            "goal": "migrate", "title": "T",
+            "goal": "migrate", "title": "T", "group": None,  # F258 缺省 None
             "execution": {"model": "glm-5.3", "after": "ag-1",
                           "req_id": "F141", "project_dir": "/repo",
                           "client_key": "k1", "quick": False,

@@ -133,7 +133,9 @@ def _nested_task_create_schema():
         groups[group] = {"type": "object", "properties": props}
     return {"type": "object",
             "properties": {"goal": {"type": "string"},
-                           "title": {"type": "string"}, **groups},
+                           "title": {"type": "string"},
+                           "group": {"type": "string"},  # Req: F258
+                           **groups},
             "required": ["goal"]}
 
 
@@ -466,6 +468,18 @@ class _V3Handler(BaseHTTPRequestHandler):
         return (sid == d
                 or (bool(d) and self.stack.auth.same_lineage(sid, d)))
 
+    def _group_peer(self, sid, row):
+        """Req: F258 同组持牌判定：sid 持同组他任务的 worker 牌或登记
+        dispatcher 牌（_is_chain_dispatcher 同口径，含血统）；目标任务缺
+        group 恒 False（A4：行为与现行一致）。"""
+        g = row.group
+        if not g:
+            return False
+        return any(
+            t.id != row.id and t.group == g
+            and (t.worker_sid == sid or self._is_chain_dispatcher(sid, t))
+            for t in self.stack.storage.tasks_all())
+
     def _message_post(self, sid, role, params, row):
         stack = self.stack
         kind, body = params["kind"], params["body"]
@@ -497,10 +511,25 @@ class _V3Handler(BaseHTTPRequestHandler):
             row = stack.storage.get_task(tid)
         if (row.worker_sid != sid
                 and not self._is_chain_dispatcher(sid, row)):
-            # Req: F167 链边授权（v2 Router._resolve NotChainEdge 恢复）：
-            # 非 done/peer kind 限任务链边——worker 牌限本任务（up 边严格
-            # 相等）、dispatcher 牌限归属链（含血统）；跨链 400 零落库零注入
-            raise ContractError("invalid_argument", f"{sid}->{tid}: 非链边")
+            # Req: F258 任务组跨链通知面：同组（双方均非空且相等）持牌成员
+            # 跨链仅 note|question 放行，收件＝目标任务链边对侧（worker 牌来
+            # 帖→该任务 dispatcher_sid；dispatcher 牌来帖→该任务 worker_sid；
+            # worker 未派发照旧 conflict）。F174 no-op 归档与 F175 verify
+            # 预检不在此路（kind 集外/申报不构成目标任务 no-op）；done/peer
+            # 分流在前、answer/verify 落本拒——组内放宽零外溢（A3/A4）。
+            if (kind not in ("note", "question")
+                    or not self._group_peer(sid, row)):
+                # Req: F167 链边授权（v2 Router._resolve NotChainEdge 恢复）：
+                # 非 done/peer kind 限任务链边——worker 牌限本任务（up 边严格
+                # 相等）、dispatcher 牌限归属链（含血统）；跨链 400 零落库零注入
+                raise ContractError("invalid_argument", f"{sid}->{tid}: 非链边")
+            to = (row.dispatcher_sid if role == "worker"
+                  else row.worker_sid)
+            if not to:
+                raise ContractError("conflict",
+                                    f"任务 {tid} 无收件人（worker 未派发）")
+            msg = stack.messaging.post(sid, to, tid, kind, str(body))
+            return {"message": msg.id}
         to = (row.dispatcher_sid if not self._is_chain_dispatcher(sid, row)
               else row.worker_sid)
         if not to:

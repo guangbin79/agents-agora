@@ -42,7 +42,8 @@ class TestEntities(unittest.TestCase):
             "quick", "deliverable", "chain_depth", "root_sid",
             "dispatcher_sid", "worker_sid", "created_ms", "updated_ms",
             "fail_streak", "cancel_reason", "after", "waiting_on",
-            "client_key", "last_seen_ms", "project_dir", "target_branch",
+            "client_key", "group",  # group＝Req: F258 任务组
+            "last_seen_ms", "project_dir", "target_branch",
             "env_dir", "env_base", "commit", "rebased_from", "usage",
             "worker_gen",  # Req: F231 判死证据（dispatch/reinject 记 oc 世代）
             "verify", "verify_pending", "verify_base_exempt", "review_cmd",

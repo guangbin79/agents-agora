@@ -385,6 +385,48 @@ class TestWorkerMatrix(_Base):  # 断言2
         self.assertIn("探索中", cm.exception.message)
 
 
+class TestGroupField(_Base):  # Req: F258 断言：task_create group 面（A1）
+    def _spec_g(self, group, **kw):
+        s = self.spec(**kw)
+        if group is not None:
+            s["group"] = group
+        return s
+
+    def test_root_dispatcher_set_trimmed_group(self):
+        t = self.storage.get_task(self.svc.create(
+            DISPATCHER, "dispatcher", self._spec_g("  ag-build  ")))
+        self.assertEqual(t.group, "ag-build")  # trim 落库
+        t = self.storage.get_task(self.svc.create(
+            ROOT, "root", self._spec_g("ag-ops")))
+        self.assertEqual(t.group, "ag-ops")
+
+    def test_group_value_bounds(self):
+        for bad in ("", "   ", "x" * 65):
+            with self.assertRaises(ContractError) as cm:
+                self.svc.create(DISPATCHER, "dispatcher", self._spec_g(bad))
+            self.assertEqual(cm.exception.code, "invalid_argument", bad)
+        self.assertEqual(self.storage.tasks_all(), [])  # 拒建零落库
+        t = self.storage.get_task(self.svc.create(
+            DISPATCHER, "dispatcher", self._spec_g("x" * 64)))  # 上界可建
+        self.assertEqual(t.group, "x" * 64)
+
+    def test_worker_explicit_group_rejected_and_forced_inherit(self):
+        self.seed("ag-pg", state="dispatched", worker_sid=WORKER,
+                  group="ag-build")
+        with self.assertRaises(ContractError) as cm:
+            self.svc.create(WORKER, "worker",
+                            self._spec_g("ag-build"))  # 显式传组同值亦拒
+        self.assertEqual(cm.exception.code, "forbidden")
+        self.assertIn("group", cm.exception.message)
+        self.assertEqual({t.id for t in self.storage.tasks_all()}, {"ag-pg"})
+        t = self.storage.get_task(self.svc.create(
+            WORKER, "worker", self._spec_g(None)))  # 缺省强制继承
+        self.assertEqual((t.group, t.chain_depth), ("ag-build", 2))
+
+    def test_absent_group_stays_none(self):
+        self.assertIsNone(self.storage.get_task(self.mk()).group)
+
+
 class TestVerifyDualPath(_Base):  # 断言3
     def test_create_atomic_registration(self):
         tid = self.mk(verify={"cmd": "python3 -m pytest -q"})

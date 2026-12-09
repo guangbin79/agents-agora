@@ -198,7 +198,8 @@ class TaskService:
         if project_dir is not None:
             project_dir = self._repo_key(project_dir)
         if role == "worker":
-            self._worker_matrix(tid, actor_sid, vf, ex, dl, parent)
+            self._worker_matrix(tid, actor_sid, vf, ex, dl, parent,
+                                spec.get("group"))  # Req: F258 显式传拒
             parent_repo = self._repo_key(parent.project_dir)
             if project_dir is not None and project_dir != parent_repo:
                 self._reject(tid, actor_sid, "forbidden",
@@ -210,11 +211,19 @@ class TaskService:
             verify_base_exempt, review_cmd = (parent.verify_base_exempt,
                                               parent.review_cmd)
             harness = parent.harness  # Req: F184 缺省继承父任务
+            group = parent.group  # Req: F258 任务组强制继承
         else:
             target_branch, model = dl["target_branch"], ex["model"]
             deliverable, review_cmd = dl["deliverable"], vf["review_cmd"]
             verify_base_exempt = vf["verify_base_exempt"]
             harness = ex.get("harness")  # Req: F184（值域归 contracts enum）
+            group = spec.get("group")  # Req: F258 仅 root/dispatcher 可设
+            if group is not None:
+                group = group.strip()
+                if not group or len(group) > 64:
+                    self._reject(tid, actor_sid, "invalid_argument",
+                                 f"group 须为 trim 后 1..64 字符（收到 "
+                                 f"{spec.get('group')!r}）")
         quick = bool(ex["quick"])
         verify_cmd, verify_pending, timeout = (vf["cmd"],
                                                bool(vf["verify_pending"]),
@@ -352,6 +361,7 @@ class TaskService:
                     root_sid=root_sid, dispatcher_sid=actor_sid,
                     created_ms=now, updated_ms=now,
                     after=((after,) if after else ()), client_key=client_key,
+                    group=group,  # Req: F258
                     project_dir=project_dir, target_branch=target_branch,
                     verify_pending=verify_pending,
                     verify_base_exempt=bool(verify_base_exempt),
@@ -1352,7 +1362,7 @@ class TaskService:
                          "兄弟任务", ev=EV_DENIED)
         return parent
 
-    def _worker_matrix(self, tid, sid, vf, ex, dl, parent):
+    def _worker_matrix(self, tid, sid, vf, ex, dl, parent, group=None):
         """F37 worker 写面拒绝矩阵：验收/预算/豁免/门审/支/模型/契约全派发方
         持有（显式传入即拒——verify_base_exempt 含 False）；探索父（verify
         未登记）建子单拒。"""
@@ -1370,6 +1380,8 @@ class TaskService:
                  "继承父任务"),
                 ("harness", ex.get("harness"), "worker 不得改变 worker 宿主"
                  "（harness）——缺省继承父任务"),  # Req: F184
+                ("group", group, "worker 不得指定任务组（group）——强制继承"
+                 "父任务"),  # Req: F258
                 ("deliverable", dl["deliverable"], "worker 不得指定 "
                  "deliverable（review-only 标记）——缺省继承父任务"))
         for label, value, why in faces:

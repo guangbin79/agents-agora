@@ -985,6 +985,136 @@ class TestMessagePostChainEdge(_Base):  # Req: F167 链边授权（C 册）
         return None, b["token"]
 
 
+class TestGroupCrossChainNote(_Base):  # Req: F258 任务组跨链通知面（A2-A4）
+    """同组（双方均非空且相等）持牌成员跨链仅 note|question 放行：收件＝
+    目标任务链边对侧（worker 牌来帖→该任务 dispatcher_sid；dispatcher 牌
+    来帖→该任务 worker_sid；worker 未派发照旧 conflict 无收件人）；
+    done/verify/answer 跨链照旧拒；缺组/异组与现行完全一致——400 非链边
+    零落库零注入；嵌套子单强制继承父 group。"""
+
+    def setUp(self):
+        super().setUp()
+        s, b = self.call("cred_for_sid", {"sid": "ses-dsp"}, self.root)
+        self.assertEqual((s, b.get("role")), (200, "dispatcher"))
+        self.dtok = b["token"]
+        s, b = self.call("task_create", {"goal": "victim", "group": "ag-build",
+                                         "project_dir": "/repo",
+                                         "verify_cmd": "true"}, self.dtok)
+        self.assertEqual(s, 200, b)
+        self.tid_b = b["task"]
+        _, self.wtok_b = self.dispatch(self.tid_b)
+        s, b = self.call("task_create", {"goal": "peer", "group": "ag-build",
+                                         "project_dir": "/repo",
+                                         "verify_cmd": "true"}, self.root)
+        self.assertEqual(s, 200, b)
+        self.tid_a = b["task"]
+        _, self.wtok_a = self.dispatch(self.tid_a)
+
+    def _msgs(self, tid, kind=None):
+        return [m for m in self.stack.storage.messages_all()
+                if m.task_id == tid and (kind is None or m.kind == kind)]
+
+    def test_worker_token_cross_chain_note_reaches_target_dispatcher(self):
+        s, b = self.call("v3/message_post", {"task": self.tid_b,
+                                             "kind": "note", "body": "hello"},
+                         self.wtok_a)
+        self.assertEqual((s, isinstance(b.get("message"), int)), (200, True))
+        m = self._msgs(self.tid_b, "note")[0]
+        self.assertEqual((m.from_sid, m.to_sid),
+                         (self.stack.storage.get_task(self.tid_a).worker_sid,
+                          self.stack.storage.get_task(self.tid_b)
+                          .dispatcher_sid))  # note＝digest 免注入通道，pull 可补拉
+
+    def test_dispatcher_token_cross_chain_question_reaches_target_worker(self):
+        s, b = self.call("v3/message_post", {"task": self.tid_a,
+                                             "kind": "question", "body": "q?"},
+                         self.dtok)
+        self.assertEqual((s, isinstance(b.get("message"), int)), (200, True))
+        m = self._msgs(self.tid_a, "question")[0]
+        self.assertEqual((m.from_sid, m.to_sid),
+                         ("ses-dsp",
+                          self.stack.storage.get_task(self.tid_a).worker_sid))
+        self.assertTrue([i for i in self.oc.injects if "q?" in i[2]])
+
+    def test_undispatched_same_group_target_conflicts(self):
+        s, b = self.call("task_create", {"goal": "lone", "group": "ag-build",
+                                         "project_dir": "/repo",
+                                         "verify_cmd": "true"}, self.root)
+        lone = b["task"]
+        s, b = self.call("v3/message_post", {"task": lone, "kind": "note",
+                                             "body": "n"}, self.dtok)
+        self.assertEqual((s, b["error"]["code"]), (409, "conflict"))
+        self.assertEqual(self._msgs(lone), [])  # conflict 零落库
+
+    def test_cross_chain_done_verify_answer_still_rejected(self):
+        for kind in ("answer", "verify", "verify_reject", "done"):
+            s, b = self.call("v3/message_post", {"task": self.tid_b,
+                                                 "kind": kind, "body": "x"},
+                             self.wtok_a)
+            self.assertEqual((s, b["error"]["code"]),
+                             (400, "invalid_argument"), kind)
+        self.assertEqual([m.kind for m in self._msgs(self.tid_b)
+                          if m.kind != "process"], [])  # 全程零落库零注入
+        self.assertFalse([i for i in self.oc.injects if i[2] == "x"])
+
+    def test_missing_or_different_group_unchanged_reject(self):  # A4
+        s, b = self.call("task_create", {"goal": "nogroup",
+                                         "project_dir": "/repo",
+                                         "verify_cmd": "true"}, self.root)
+        tid_c = b["task"]
+        _, wtok_c = self.dispatch(tid_c)
+        s, b = self.call("task_create", {"goal": "othergrp", "group": "other",
+                                         "project_dir": "/repo",
+                                         "verify_cmd": "true"}, self.root)
+        tid_d = b["task"]
+        _, wtok_d = self.dispatch(tid_d)
+        for task, tok in ((tid_c, self.wtok_a),  # 目标缺组
+                          (self.tid_b, wtok_c),  # 来帖方缺组
+                          (self.tid_b, wtok_d)):  # 异组
+            s, b = self.call("v3/message_post", {"task": task, "kind": "note",
+                                                 "body": "x"}, tok)
+            self.assertEqual((s, b["error"]["code"]),
+                             (400, "invalid_argument"), (task, tok))
+        self.assertEqual([m.kind for m in self._msgs(tid_c)
+                          if m.kind != "process"], [])
+        self.assertEqual(self._msgs(self.tid_b, "note"), [])
+        self.assertFalse([i for i in self.oc.injects if i[2] == "x"])
+
+    def test_unlicensed_third_party_rejected(self):
+        s, b = self.call("cred_for_sid", {"sid": "ses-stranger"}, self.root)
+        self.assertEqual(s, 200, b)
+        s, b = self.call("v3/message_post", {"task": self.tid_b,
+                                             "kind": "note", "body": "x"},
+                         b["token"])
+        self.assertEqual((s, b["error"]["code"]), (400, "invalid_argument"))
+        self.assertEqual(self._msgs(self.tid_b, "note"), [])
+
+    def test_nested_child_inherits_group_and_posts_as_member(self):
+        s, b = self.call("task_create", {"goal": "sub"}, self.wtok_a)
+        self.assertEqual(s, 200, b)
+        sub = b["task"]
+        self.assertEqual(self.stack.storage.get_task(sub).group, "ag-build")
+        s, b = self.call("task_create", {"goal": "sub2", "group": "x"},
+                         self.wtok_a)  # 显式传 group 拒（A1）
+        self.assertEqual(s, 403)
+        self.assertIn("group", str(b.get("error", "")))  # legacy 平面错误串
+        s, b = self.call("task_dispatch", {"task": sub}, self.wtok_a)
+        self.assertEqual(s, 200, b)
+        srow = self.stack.storage.get_task(sub)
+        s, b = self.call("cred_for_sid", {"sid": srow.worker_sid})
+        if s != 200:
+            s, b = self.call("cred_for_sid", {"sid": srow.worker_sid},
+                             self.root)
+        self.assertEqual(s, 200, b)
+        s, b = self.call("v3/message_post", {"task": self.tid_b,
+                                             "kind": "note", "body": "sub"},
+                         b["token"])
+        self.assertEqual((s, isinstance(b.get("message"), int)), (200, True))
+        self.assertEqual(self._msgs(self.tid_b, "note")[-1].to_sid,
+                         self.stack.storage.get_task(self.tid_b)
+                         .dispatcher_sid)
+
+
 class TestNoopAutoArchive(_Base):  # Req: F174 no-op 申报自动归档（v3 同构）
     """worker 上行 question 首行 no-op: 前缀＋零提交（done 零提交锚同口径）
     → 落库不注入＋cancel 既有全链（cancel_reason=noop_confirmed:附申报首行）

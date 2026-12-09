@@ -189,7 +189,7 @@ class TestTaskCreateNested(unittest.TestCase):
 
     def test_defaults_derived(self):  # Req: F222 缺省 None＝managed（v2 真语义）
         self.assertEqual(contracts.validate_task_create({"goal": "g"}), {
-            "goal": "g", "title": None,
+            "goal": "g", "title": None, "group": None,  # Req: F258
             "execution": {"model": None, "after": None, "req_id": None,
                           "project_dir": None, "client_key": None,
                           "quick": None, "harness": None},  # Req: F184
@@ -269,6 +269,8 @@ class TestV2ToNested(unittest.TestCase):
                      "v3-runtime"}}
     FLAT["harness"] = "dsh"  # Req: F184 扁平面直通（v2 httpd 面）
     NESTED["execution"]["harness"] = "dsh"
+    FLAT["group"] = "ag-build"  # Req: F258 任务组扁平面直通（顶层面）
+    NESTED["group"] = "ag-build"
 
     def test_conversion(self):
         self.assertEqual(contracts.task_create_v2_to_nested(self.FLAT),
@@ -299,7 +301,7 @@ class TestV2ToNested(unittest.TestCase):
     def test_flat_surface_equals_spec(self):
         self.assertEqual(set(contracts.V2_TASK_CREATE_MAP),
                          set(contracts.CATALOG["task_create"].request)
-                         - {"goal", "title"})
+                         - {"goal", "title", "group"})  # group＝顶层（F258）
 
     def test_roundtrip_validates(self):
         norm = contracts.validate_task_create(
