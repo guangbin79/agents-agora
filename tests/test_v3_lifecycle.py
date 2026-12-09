@@ -1,5 +1,4 @@
-"""agorad 生命周期只追加记录（ag-2c7555）：lifecycle.log started/dead 行；
-fixture＝临时 AGORA_HOME 起 agorad 子进程（死 OC URL 不挡 ready）。"""
+"""agorad 生命周期只追加记录（ag-2c7555）：started/dead 行＋真子进程 fixture。"""
 import os
 import shutil
 import signal

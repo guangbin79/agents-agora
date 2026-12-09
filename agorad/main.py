@@ -28,6 +28,7 @@ from agorad.serverv3 import lifecycle_log, serve_forever_v3  # Req: F158
 
 _VERSION = "1.0.0"  # Req: F192——1.0 里程碑（pyproject 动态 version 唯一源）
 _LOCK_PATH = "agorad.lock"  # 与 v2 时代同锁位（跨版本互斥语义沿名保留）
+_HOME = None  # ag-2c7555：死行落点启动定格（~/.agora-home 指针可被升级改写，信号时重解析会拆散 started/dead 配对）
 
 
 def _flock_singleton(home) -> bool:
@@ -199,18 +200,20 @@ def _log_signal_exit(signum, _frame):
     """信号死因留痕（gt-e38e41）：默认处置无声死，先在 stderr 记因再退。"""
     print(f"agorad exit signal={signal.Signals(signum).name}", file=sys.stderr,
           flush=True)
-    lifecycle_log(resolve_home(),  # 信号死也落 dead 行（ag-2c7555）；OSError 内吞不扰关停
-                  f"dead reason={signal.Signals(signum).name}")
+    if _HOME:  # 未定格＝尚无 started 行可配对，不落 dead（ag-2c7555）
+        lifecycle_log(_HOME, f"dead reason={signal.Signals(signum).name}")
     raise SystemExit(128 + signum)
 
 
 def main():
     """Req: F218 v3+git 唯一入口（v2 面与版本/后端双旗已删）：旋钮解析先于
     一切动土（flock/存储/绑端口）→V3Stack 装配→start→牌行先于 ready 行。"""
+    global _HOME
     for _sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
         signal.signal(_sig, _log_signal_exit)
     load_env_file()  # agorad.env 旋钮缺省层先行（env > 文件 > 代码默认，ag-fc67bc）
     home, oc_url, oc_password = env_config()
+    _HOME = home  # 死行落点启动定格（ag-2c7555，B-F2：指针漂移防错家）
     if not oc_url:
         print("需要 AGORA_OC_URL（或 $XDG_STATE_HOME/opencode/service.json 服务发现）",
               file=sys.stderr)

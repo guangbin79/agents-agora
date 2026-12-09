@@ -904,18 +904,15 @@ def make_server_v3(stack, port=0):
 
 
 def lifecycle_log(home, event):
-    """agorad 生命周期只追加记录（ag-2c7555）：$home/.agora/lifecycle.log
-    一行一事件 append-only 永不截断；观测面 OSError 静默——盘满/权限不得
-    拦启动/关停。SIGKILL/oom 无 dead 行属预期：started 后缺 dead 即推断
-    非优雅死亡。"""
+    """agorad 生命周期只追加记录（ag-2c7555）：append-only 永不截断；
+    OSError 静默（盘满/权限不拦启动/关停）；SIGKILL 无 dead 行属预期。"""
     ts = time.strftime("%Y-%m-%dT%H:%M:%S%z")
     try:
         path = Path(home) / ".agora" / "lifecycle.log"
         path.parent.mkdir(parents=True, exist_ok=True)
         with open(path, "a", encoding="utf-8") as f:
             f.write(f"{ts} | pid={os.getpid()} | {event}\n")
-    except OSError:
-        pass
+    except OSError: pass
 
 
 def serve_forever_v3(stack, port=0, health_interval=300, timer_interval=30):
@@ -926,8 +923,8 @@ def serve_forever_v3(stack, port=0, health_interval=300, timer_interval=30):
     stack.start_timer_thread(timer_interval)  # Req: F145 timer 级扫描
     print(f"agorad-v3 ready port={server.server_address[1]} api=3",
           flush=True)
-    lifecycle_log(stack.home, f"port={server.server_address[1]} | started")
     try:
+        lifecycle_log(stack.home, f"port={server.server_address[1]} | started")
         server.serve_forever()
         lifecycle_log(stack.home, "dead reason=exit")  # 正常返回（信号路径由 main 信号处理器记因，防双写）
     finally:
