@@ -300,6 +300,7 @@ v2 全新开发，无数据迁移：任务状态从零开始。`~/plaza` wiki �
 - F266 读模型三缺口补齐——明细可写字段露出＋/v3 approvals 投影＋CLI 口径改真（2026-12-10） → entries/F266.md
 - F267 门内排队取消响应区分——reason=queued 标注排队受理，CLI 对排队退出 0（2026-12-10） → entries/F267.md
 - F269 board 高亮全部失控类别——_KINDS 与 domain ESCALATES 互锁（2026-12-10，ag-37daeb） → entries/F269.md
+- F270 冻结/终态状态集 domain 单源化＋cancelled 空转邮件调用消除（2026-12-10） → entries/F270.md
 - F271 接口面时间单位与游标语义约定成文＋钉测（2026-12-10） → entries/F271.md
 - F272 MCP tools/list inputSchema 自解释＋approval_request.task 契约必填（2026-12-10） → entries/F272.md
 - F274 供应商错误打断回合的断点续作面——自动续上、不计质量失败（2026-12-10） → entries/F274.md
