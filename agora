@@ -273,6 +273,9 @@ def run_cancel(a):
     if reason == "worker_busy":
         print(line + " hint=加 --force 重试")
         return 1
+    if reason == "queued":  # Req: F267 排队受理≠终态 noop：稍后生效
+        print(line + " 门走完由服务结算")
+        return 0
     print(line)
     return 0 if n or reason == "dependency_skip_confirmed" else 1
 
@@ -2377,7 +2380,8 @@ def _parser():
                     " 端点（服务端语义零改动）——MCP task_cancel 归属细判拒的"
                     "他池任务经 root CLI 直通；取消前先 status 看判读防误杀。",
         epilog="退出码：0＝cancelled>=1（取消生效）或 reason=dependency_skip_confirmed"
-               "（显式确认跳过生效）\n"
+               "（显式确认跳过生效）或 reason=queued（门内排队受理，"
+               "门走完由服务结算）\n"
                "1＝未取消（cancelled=0 无 reason＝已终态 noop；或 reason=worker_busy"
                "——hint 加 --force 重试）\n"
                "2＝异常（用法错/任务未知 404/认牌失败 401/403/网络不可达）",

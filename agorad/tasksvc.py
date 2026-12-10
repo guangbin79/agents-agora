@@ -767,7 +767,15 @@ class TaskService:
             return {"cancelled": 0, "reason": "worker_busy",
                     "hint": "worker 会话回合进行中——确认强杀请携 force:true 重试"}
         n = self._cancel_one(tid, actor_sid, reason)
-        note = f"cancelled={n}" if n else "noop"
+        fresh = self._store.get_task(tid)
+        # Req: F267 排队受理与终态 noop 同形歧义：目标任务自身仍 done 且
+        # in_gate、取消排队未结算＝queued（门尾消费 T9/F-4 语义不变；
+        # 竞态窗被门尾结算则按观测终态如实回 noop）
+        queued = (fresh is not None and fresh.state == "done"
+                  and fresh.gate.in_gate and fresh.gate.pending_cancel)
+        note = f"cancelled={n}" if n else ("queued" if queued else "noop")
+        if queued and n:  # Req: F267 级联＋排队并存：审计行补 queued 标记
+            note += " queued"
         if busy:
             note += " forced"  # F28：强杀审计注明
         elif probe_failed:
@@ -776,6 +784,8 @@ class TaskService:
             self._store.append_event(self._ev(
                 self._now(), actor_sid, EV_CANCELLED, tid,
                 {"note": note}))
+        if queued:
+            return {"cancelled": n, "reason": "queued"}
         return {"cancelled": n}
 
     def _worker_busy(self, t):
