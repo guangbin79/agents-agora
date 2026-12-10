@@ -109,5 +109,27 @@ class TestDocsTaskCreateNested(unittest.TestCase):
             self.assertEqual(obj["goal"], out["goal"])
 
 
+class TestDeliverSkillParity(unittest.TestCase):
+    # Req: F262 task_deliver 外部确认面口径防单边漂移
+    DELIVER_SKILLS = [REPO / "skills/agora-dispatch/SKILL.md",
+                      REPO / "skills/agora-ops/SKILL.md"]
+
+    def test_deliver_skill_keyword_parity(self):
+        # Req: F262 两技能对要点词要么都含要么都不含（防单边漂移）
+        for word in ("diverged", "external_base"):
+            hits = [word in p.read_text(encoding="utf-8")
+                    for p in self.DELIVER_SKILLS]
+            self.assertEqual(hits[0], hits[1],
+                             f"{word} 单边漂移：两技能含否不一致 {hits}")
+
+    def test_deliver_skill_no_stale_protocol(self):
+        # Req: F262 F110 废除协议的字面量不得回潮
+        for path in self.DELIVER_SKILLS:
+            text = path.read_text(encoding="utf-8")
+            for banned in ("换基重排", "远端优先"):
+                self.assertNotIn(banned, text,
+                                 f"{path.name} 出现废除协议字面量 {banned}")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -105,9 +105,9 @@ verify 是唯一质量闸（无人把关，兜底＝原子回滚＋审计）。�
 
 ## 7. external_branch 交付确认——task_deliver 只属外部派发方
 
-普通 managed 任务 verify 绿即自动交付（远端优先/本地权威/三预算见 README「交付语义」），**人不手动合并/推送、无确认动作**。唯一例外是 `deliverable="external_branch"` 任务（外部开发分支，issue-agent 适配器场景）：门体验证后驻留 `done`＋`awaiting_external`（不推 origin、不合默认支），确认走 `task_deliver(task, outcome, commit)`——`delivered` 收口 closed／`non_ff`（携外部新 tip 的 40 位 base）换基重排重验出新的 handoff commit／`failed` 终局 blocked；共三次总尝试，第四次确认即 `retry_exhausted`。携带过期 handoff commit 的确认一律拒绝（零状态改写）——收到过期拒绝时以 board 明细里在案的 `delivery.commit` 重发。该面只服务外部适配器；人工 dispatcher 对普通任务勿触碰（无手动合并/推送面）。
+普通 managed 任务 verify 绿即自动交付（本地权威 CAS ff-only，语义见 README「交付语义」），**人不手动合并/推送、无确认动作**。唯一例外是 `deliverable="external_branch"` 任务（外部开发分支，issue-agent 适配器场景）：门体验证后驻留 `done`＋`awaiting_external`（不推 origin、不合默认支），确认走 `task_deliver(task, outcome, commit[, base, reason])`，`commit` 恒须等于在案 handoff `delivery.commit`——携带过期 handoff commit 的确认一律拒绝且零状态改写（以 board 明细在案值重发）。三 outcome：`delivered` 收口 closed；`non_ff` 必携 40 位 base（外部实际 tip）做本地祖先预判（F110）——base 非 handoff 祖先＝真分叉，立即 `failed/diverged` 终局（不进门队列、不烧集成 verify；处置＝按新 tip 重派 env 或人工调和），base 已是 handoff 祖先＝协议自相矛盾拒收（零状态改写），base 本地不可解析＝`external_base` 终局；`failed` 转 blocked（error 取 reason，空映射 `external_delivery_failed`）。外部确认面没有尝试轮转——`retry_exhausted` 只属 managed 门内循环。该面只服务外部适配器；人工 dispatcher 对普通任务勿触碰（无手动合并/推送面）。
 
-> 来源：Req: F101（handoff 驻留与 task_deliver 协议）／F102（文档口径：TUI 常规任务指引不变）
+> 来源：Req: F101（handoff 驻留与 task_deliver 协议）／F102（文档口径：TUI 常规任务指引不变）／F110（non_ff 确认点 diverged 预判）／F262（口径对齐现行代码）
 
 ## 8. 禁手清单
 

@@ -46,9 +46,9 @@ MCP 路径的 `task_cancel` 无确认门（无 board-tui 式 y/n），确认纪�
 
 ## 4. task_deliver——仅外部派发方确认面
 
-`external_branch` 任务门体验证后驻留 `done`＋`awaiting_external`（不推 origin、不合默认支）；确认只经 `task_deliver(task, outcome, commit)`：`delivered` 收口 closed／`non_ff` 携外部新 tip 的 base 换基重排（三次总尝试，第四次即 `retry_exhausted`）／`failed` 终局 blocked。过期 handoff commit 的确认拒绝且零状态改写（以 board 明细在案 `delivery.commit` 重发）。该面只属外部适配器（issue-agent）——普通 managed 任务 verify 绿即自动交付，人无手动合并/推送动作（语义详见 README「交付语义」）。
+`external_branch` 任务门体验证后驻留 `done`＋`awaiting_external`（不推 origin、不合默认支）；确认只经 `task_deliver(task, outcome, commit[, base, reason])`，`commit` 恒须等于在案 handoff `delivery.commit`——携带过期 handoff commit 的确认一律拒绝且零状态改写（以 board 明细在案值重发）。三 outcome：`delivered` 收口 closed；`non_ff` 必携 40 位 base（外部实际 tip）做本地祖先预判（F110）——base 非 handoff 祖先＝真分叉，立即 `failed/diverged` 终局（不进门队列、不烧集成 verify；处置＝按新 tip 重派 env 或人工调和），base 已是 handoff 祖先＝协议自相矛盾拒收（零状态改写），base 本地不可解析＝`external_base` 终局；`failed` 转 blocked（error 取 reason，空映射 `external_delivery_failed`）。外部确认面没有尝试轮转——`retry_exhausted` 只属 managed 门内循环。该面只属外部适配器（issue-agent）——普通 managed 任务 verify 绿即自动交付，人无手动合并/推送动作（语义详见 README「交付语义」）。
 
-> 来源：Req: F101／F102（文档口径）
+> 来源：Req: F101／F102（文档口径）／F110（non_ff 确认点 diverged 预判）／F262（口径对齐现行代码）
 
 ## 5. doctor 快查解读
 
