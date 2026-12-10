@@ -17,7 +17,10 @@ F140 离线动词（export/backup/switch/rollback）：v3 切换/导出/备份�
 F227 ledger 时序面（log/diff）：任务对象版本时间线/字段级 diff——同
 家族只读动词（agorad.ledger_history 延迟导入，文本行输出）。
 取数照抄 board_tui.py 形态：
-$AGORA_HOME/.agora/{root.token,service.json}，零直读状态文件、零格式逆向。
+$AGORA_HOME/.agora/{root.token,service.json}（零格式逆向）；现状面读
+$AGORA_HOME/view/ 派生只读平铺树（Req: F215——view/tasks/<tid>.json、
+view/messages/<id>.md，视图毫秒级跟随但写风暴下可滞后），实时判断走
+服务面（board/status 服务端权威，非直读状态文件）。
 非 MCP agora sleep（那是 agent 回合内本地睡眠，两者不互替）。
 """
 import argparse

@@ -182,10 +182,14 @@ def task_row_detail(t):
         "verify_pending": t.verify_pending,
         "verify_base_exempt": t.verify_base_exempt,
         "review_cmd": t.review_cmd, "waiting_on": t.waiting_on,
-        "fail_streak": t.fail_streak}
-    if gated:
+        "fail_streak": t.fail_streak,
+        # Req: F266 可写字段露出（恒在键，None 表无——golden 键集锚同步）
+        "group": t.group, "cancel_reason": t.cancel_reason,
+        "blocked_reason": t.blocked_reason}
+    if gated:  # 门体三键同规则：从未进门的行缺键（v2 账本行同形）
         row["in_gate"] = t.gate.in_gate
         row["gate_env"] = t.gate.gate_env
+        row["pending_cancel"] = t.gate.pending_cancel  # Req: F266
     if t.commit is not None:  # done 受理（managed/external sha 面）后写
         row["commit"] = t.commit
         row["rebased_from"] = t.rebased_from  # v2 受理清位写 None 在键

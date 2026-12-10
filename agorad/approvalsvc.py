@@ -454,6 +454,25 @@ class ApprovalService:
             msgs.append(m)
         return out, msgs
 
+    # ---- 观测投影（Req: F266；/v3 正名面注入，legacy 兼容面零扰动）----
+
+    def projection(self, task_id):
+        """board(task) 两键投影（timers 同位同风格）：pending（id/status/
+        deadline_ms）＋recent（最近已决 8 条，created 升序取尾）。任务无
+        审批＝两键空表（恒在键）。仓库无 per-task 索引——_for_key 同款
+        approvals_all 过滤。"""
+        rows = sorted((x for x in self._store.approvals_all()
+                       if x.task_id == task_id),
+                      key=lambda x: (x.created_ms or 0, x.id))
+        return {
+            "pending": [{"id": x.id, "status": x.state.value,
+                         "deadline_ms": x.deadline_ms}
+                        for x in rows if x.state is ApprovalState.PENDING],
+            "recent": [{"id": x.id, "status": x.state.value,
+                        "deadline_ms": x.deadline_ms}
+                       for x in reversed(rows)
+                       if x.state is not ApprovalState.PENDING][:8]}
+
     # ---- approval_check（Req: F225 查询腿：插件门第二腿的服务权威面） ----
 
     def check(self, approval_id, task_id, spec) -> dict:

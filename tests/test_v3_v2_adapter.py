@@ -496,14 +496,10 @@ class TestAliasEquivalence(unittest.TestCase):
 class TestDetailRowF144(unittest.TestCase):
     """Req: F144 — board 单任务明细全字段行＋v2 三态判读镜像。"""
 
-    _FULL = {
-        "state", "title", "goal", "worker_sid", "dispatcher_sid", "root_sid",
-        "chain_depth", "last_seen", "created", "updated", "project_dir",
-        "target_branch", "req_id", "model", "quick", "harness",  # F184 恒在键
-        "deliverable", "client_key", "after", "delivery", "env_dir",
-        "env_base", "commit", "rebased_from", "verify", "verify_pending",
-        "verify_base_exempt", "review_cmd", "waiting_on", "fail_streak",
-        "in_gate", "gate_env"}
+    # Req: F266 键集锚改 golden 驱动（board_detail_view：base 恒在键含
+    # group/cancel_reason/blocked_reason；gated 门体键含 pending_cancel）
+    _BASE = GOLDEN["board_detail_view"]["base_keys"]
+    _GATED = GOLDEN["board_detail_view"]["gated_keys"]
 
     def test_full_row_key_set(self):
         t = domain.Task(id="ag-9", state="closed", title="t", goal="g",
@@ -524,8 +520,22 @@ class TestDetailRowF144(unittest.TestCase):
                                 task_id="ag-9", phase="verify", path="/p",
                                 rc=0, failure_kind="green", bytes=0)))
         row = adapter.task_row_detail(t)
-        self.assertEqual(set(row), self._FULL | {"gate_resource",
-                                                 "gate_artifact"})
+        self.assertEqual(set(row),
+                         set(self._BASE) | set(self._GATED)
+                         | {"commit", "rebased_from", "gate_resource",
+                            "gate_artifact"})
+        # Req: F266 只增键：三可写键恒在键（无值 None）；pending_cancel
+        # 与 in_gate 同规则——gated 行在键，从未进门行缺席
+        self.assertIsNone(row["group"])
+        self.assertIsNone(row["cancel_reason"])
+        self.assertIsNone(row["blocked_reason"])
+        plain = adapter.task_row_detail(domain.Task(id="ag-p"))
+        self.assertNotIn("pending_cancel", plain)
+        self.assertNotIn("in_gate", plain)
+        queued = adapter.task_row_detail(domain.Task(
+            id="ag-q", state="done",
+            gate=domain.GateState(in_gate=True, pending_cancel=True)))
+        self.assertIs(queued["pending_cancel"], True)
         self.assertEqual(row["verify"]["registered_at"], 1000.3)
         self.assertEqual(row["delivery"]["delivered_at"], 1000.5)
         # Req: F110/F171 出版对账投影：in-key 0 起、None（不可得降级）缺席

@@ -237,6 +237,8 @@ class _V3Handler(BaseHTTPRequestHandler):
             # ——v2 无 timer，差分/金锚面零扰动）
             if name == "board" and "task" in params:
                 result["timers"] = stack.timers.projection(params["task"])
+                result["approvals"] = stack.approvals.projection(
+                    params["task"])  # Req: F266 读模型投影（同位同风格）
             elif name == "doctor":
                 result["timers_overdue"] = stack.timers.overdue_rows()
             return self._json(200, result)

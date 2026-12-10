@@ -118,6 +118,11 @@
   "verify_budget_key": "verify_budget",
   "top_keys": ["buckets", "events", "forest", "stats", "tasks"]
  },
+ "board_detail_view": {
+  "$note": "Req: F266 task_row_detail 键集锚（F144 全字段行基线＋本单只增键：group/cancel_reason/blocked_reason 恒在键 None 表无；pending_cancel 与 in_gate/gate_env 同规则仅 gated 行在键）。写点条件键 commit/rebased_from/usage/gate_resource/gate_artifact 不入本锚（F144 既有口径）。键列表按字母序（测试 sorted 比较）。",
+  "base_keys": ["after", "blocked_reason", "cancel_reason", "chain_depth", "client_key", "created", "deliverable", "delivery", "dispatcher_sid", "env_base", "env_dir", "fail_streak", "goal", "group", "harness", "last_seen", "model", "project_dir", "quick", "req_id", "review_cmd", "root_sid", "state", "target_branch", "title", "updated", "verify", "verify_base_exempt", "verify_pending", "waiting_on", "worker_sid"],
+  "gated_keys": ["gate_env", "in_gate", "pending_cancel"]
+ },
  "doctor": {
   "base_keys": ["age_rank", "env", "last_seen_rank", "stale_candidates", "verify_hygiene_findings"],
   "models_keys": ["models", "models_note"],
