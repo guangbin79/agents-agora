@@ -250,6 +250,15 @@ def serve(lines=None, out=None):
             out.flush()
 
 
+def _is_dir(path):
+    """现存目录判定（守卫专用，Req: F278）：stat 异常（EACCES/ENAMETOOLONG 等）
+    一律 False＝无法确认现存即不守——只双向确认才保留指针，其余照写。"""
+    try:
+        return Path(path).is_dir()
+    except (OSError, ValueError):
+        return False
+
+
 def write_pointer():
     """启动桥（gt-32c051）：解析出的 AGORA_HOME 落 ~/.agora-home 指针（单行覆盖）——
     MCP 壳是配置 env 的唯一必有进程，写指针供插件/agorad/board 无 env 时统一发现。
@@ -261,12 +270,12 @@ def write_pointer():
     target = Path.home() / ".agora-home"
     tmp = target.with_name(target.name + ".tmp")
     try:
-        if not Path(home).is_dir():  # Req: F278 守卫（留痕只走 stderr，stdout 是 JSON-RPC 通道）
+        if not _is_dir(home):  # Req: F278 守卫（留痕只走 stderr，stdout 是 JSON-RPC 通道）
             try:
                 cur = target.read_text(encoding="utf-8").split("\n", 1)[0].strip()
             except (OSError, ValueError):  # ValueError＝坏字节指针，消费方同款读法：不可读即视为无好指针
                 cur = ""
-            if cur and Path(cur).is_dir():
+            if cur and _is_dir(cur):
                 print(f"[agora_mcp] write_pointer: {home} 非现存目录，保留指针 {cur}",
                       file=sys.stderr)
                 return

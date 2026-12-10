@@ -132,6 +132,16 @@ class PointerTest(unittest.TestCase):
         self.assertEqual(kept.returncode, wrote.returncode)
         self.assertEqual((kept.stdout, wrote.stdout), (b"", b""))
 
+    def test_mcp_startup_writes_when_pointer_stat_fails(self):
+        # Req: F278（评审环 B 册：守卫 stat 异常（ENAMETOOLONG）不得吞写——坏指针照写）
+        self._pointer("/" + "a" * 5000 + "\n")
+        plaza = self.tmp / "plaza-new2"
+        env = dict(os.environ, AGORA_HOME=str(plaza), HOME=str(self.home))
+        subprocess.run([sys.executable, str(REPO / "agora_mcp.py")],
+                       env=env, input=b"", capture_output=True, timeout=30)
+        pointer = self.home / ".agora-home"
+        self.assertEqual(pointer.read_text(encoding="utf-8"), str(plaza) + "\n")
+
     # ---- c/d) board_tui.discover 同链 ----
 
     def test_board_discover_pointer_trimmed(self):
