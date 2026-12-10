@@ -60,7 +60,8 @@ from agorad.contracts import (APPROVAL_STALE_NAG_MS,
                               APPROVAL_TIMEOUT_DEFAULT_S,
                               APPROVAL_TIMEOUT_MAX_S, ContractError)
 from agorad.domain import (Approval, ApprovalState, Event, Task,
-                           approval_transition, epoch_ms)
+                           approval_transition, epoch_ms,
+                           TERMINAL_APPROVAL_STATES)
 
 SESSION_PENDING_MAX = 8    # 每 session pending 上限（设计 §7 pending≥8）
 BA_MAX = 256               # business_action 上限
@@ -458,9 +459,10 @@ class ApprovalService:
 
     def projection(self, task_id):
         """board(task) 两键投影（timers 同位同风格）：pending（id/status/
-        deadline_ms）＋recent（最近已决 8 条，created 升序取尾）。任务无
-        审批＝两键空表（恒在键）。仓库无 per-task 索引——_for_key 同款
-        approvals_all 过滤。"""
+        deadline_ms，未决）＋recent（最近已决 8 条，created 升序取尾——
+        终态集过滤，reply 崩窗 RESOLVING 行两列表皆不入，不冒充已决）。
+        任务无审批＝两键空表（恒在键）。仓库无 per-task 索引——_for_key
+        同款 approvals_all 过滤。"""
         rows = sorted((x for x in self._store.approvals_all()
                        if x.task_id == task_id),
                       key=lambda x: (x.created_ms or 0, x.id))
@@ -471,7 +473,7 @@ class ApprovalService:
             "recent": [{"id": x.id, "status": x.state.value,
                         "deadline_ms": x.deadline_ms}
                        for x in reversed(rows)
-                       if x.state is not ApprovalState.PENDING][:8]}
+                       if x.state in TERMINAL_APPROVAL_STATES][:8]}
 
     # ---- approval_check（Req: F225 查询腿：插件门第二腿的服务权威面） ----
 

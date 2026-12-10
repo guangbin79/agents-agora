@@ -21,7 +21,7 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-from agorad import adapter, compose, domain, serverv3
+from agorad import adapter, approvalsvc, compose, domain, serverv3
 from agorad.domain import GateState, Task
 from tests import v3_harness as harness
 from tests.test_v3_server import BRANCH, C, AnchorStub, GitxStub, RunnerStub
@@ -241,6 +241,21 @@ class TestGoldenDetailKeys(unittest.TestCase):
                    + GOLDEN["board_detail_view"]["gated_keys"]))
         self.assertIs(row["pending_cancel"], True)
         self.assertIs(row["in_gate"], True)
+
+
+class TestProjectionResolvingWindow(unittest.TestCase):
+    """Req: F266 — reply 崩窗 RESOLVING 行两列表皆不入（pending＝未决、
+    recent＝已决，中缀态不冒充任一；ocr 评审轮 finding 修复锚）。"""
+
+    def test_resolving_in_neither_list(self):
+        class _Store:
+            def approvals_all(self):
+                return [domain.Approval(
+                    id="ap-1", task_id="ag-1",
+                    state=domain.ApprovalState.RESOLVING, created_ms=1)]
+
+        out = approvalsvc.ApprovalService(_Store(), None).projection("ag-1")
+        self.assertEqual(out, {"pending": [], "recent": []})
 
 
 class TestCliDocstringF266(unittest.TestCase):
