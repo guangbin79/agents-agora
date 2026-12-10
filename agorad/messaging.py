@@ -38,7 +38,8 @@ import time
 import typing
 
 from agorad.domain import (Delivery, DeliveryDecision, DeliveryPolicy,
-                           DeliveryReceipt, Event, Message, epoch_ms)
+                           DeliveryReceipt, Event, Message, epoch_ms,
+                           TERMINAL_MAIL_STATES)
 from agorad.mail import human_mail
 
 LEASE_MS = 30_000       # §5 inflight lease（时钟可注入超时）
@@ -52,7 +53,8 @@ REF_KINDS = frozenset({"result", "question", "escalate", "verify"})
 REF_MARKS = ("输出尾部", "失败", "异常", "超时", "artifact=")
 # Req: F207 (F63) 终态邮件集＋窗去重（v2 同款：只吞 merged→closed 门尾邻对）
 # Req: F241 cancelled 除名——一律零邮件不发不占窗（当日 5 封取消邮件全噪音）
-TERMINAL_MAIL = frozenset({"merged", "closed", "blocked"})
+# Req: F270 单源引用 domain.TERMINAL_MAIL_STATES（与其余邮件面同一对象）
+TERMINAL_MAIL = TERMINAL_MAIL_STATES
 MAIL_WINDOW_MS = 60_000
 
 # Req: F174 no-op 申报前缀（全/半角冒号等价，F173 口径）；v2 同构副本在

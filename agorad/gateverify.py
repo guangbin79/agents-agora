@@ -53,7 +53,7 @@ import typing
 from agorad.contracts import ContractError
 from agorad.domain import (Artifact, BaseProbe, DeliveryState, Event, Task,
                            epoch_ms, reset_fail_streak, task_transition,
-                           dispatch_secret_key)
+                           dispatch_secret_key, FROZEN_TASK_STATES)
 
 _TAIL = 2000            # 通知面输出尾截断（v2 同口径）
 _RAW_TAIL = 400         # escalate raw 头截 500 预留量（v2 同口径）
@@ -405,7 +405,7 @@ class GateVerifyService:
         """Req: F145 任务终态自动取消 pending timer（身处调用方 UoW；
         timersvc.cancel_task_timers_uow 同款幂等——无 pending 零写入）。"""
         if (self._timers is not None
-                and state in ("merged", "closed", "cancelled")):
+                and state in FROZEN_TASK_STATES):
             self._timers.cancel_task_timers_uow(tid, now, f"task_{state}")
 
     def _fire(self, name, phase, **context):
@@ -540,7 +540,7 @@ class GateVerifyService:
     def _open_children(self, worker_sid):
         return [x.id for x in self._store.tasks_all()
                 if x.dispatcher_sid == worker_sid
-                and (x.state not in ("merged", "closed", "cancelled")
+                and (x.state not in FROZEN_TASK_STATES
                      or str(x.cancel_reason or "").startswith(
                          "dependency_failed"))]
 
@@ -1442,7 +1442,7 @@ class GateVerifyService:
                                        pending_cancel_reason=None,
                                        in_gate=False, gate_env=None)
             task = dataclasses.replace(fresh, gate=gate, updated_ms=now)
-            if pending and task.state not in ("merged", "closed", "cancelled"):
+            if pending and task.state not in FROZEN_TASK_STATES:
                 if task.state == "done":  # 驻留 done 直结（F36 R2 同款）
                     task = dataclasses.replace(task, state="cancelled")
                 else:

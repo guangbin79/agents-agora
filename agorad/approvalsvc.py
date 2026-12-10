@@ -61,7 +61,7 @@ from agorad.contracts import (APPROVAL_STALE_NAG_MS,
                               APPROVAL_TIMEOUT_MAX_S, ContractError)
 from agorad.domain import (Approval, ApprovalState, Event, Task,
                            approval_transition, epoch_ms,
-                           TERMINAL_APPROVAL_STATES)
+                           TERMINAL_APPROVAL_STATES, FROZEN_TASK_STATES)
 
 SESSION_PENDING_MAX = 8    # 每 session pending 上限（设计 §7 pending≥8）
 BA_MAX = 256               # business_action 上限
@@ -70,7 +70,7 @@ KEY_MAX = 200              # approval_key 上限
 SPEC_MAX = 2000            # Req: F225 spec（序列化 JSON）上限——命令面防膨胀
 ROOT_SID_DEFAULT = "root"  # 镜像 authsvc.ROOT_SID（分层禁 import——compose
                            # 构造注入对齐单源；daemon 身份不参与 rebind 判定）
-TASK_TERMINAL = frozenset({"merged", "closed", "cancelled"})
+TASK_TERMINAL = FROZEN_TASK_STATES  # Req: F270 冻结集引用（终态审批停摆）
 ORPHAN_REASONS = frozenset({"worker_rebind", "oc_restart", "task_cancel",
                             "session_deleted", "backend_unavailable"})
 

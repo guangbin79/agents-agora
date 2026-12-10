@@ -51,6 +51,13 @@ TASK_LEGAL = {
     "closed": frozenset(),
 }
 TERMINAL_TASK_STATES = frozenset({"cancelled", "closed"})
+# Req: F270 冻结集单源（merged/closed/cancelled）：cancel 不触碰、
+# timer/approval 终态停摆、marks 排除、留言板在飞过滤共用同一对象；
+# 与 TERMINAL_TASK_STATES 语义不同（真子集，merged 可逆转 closed）勿并
+FROZEN_TASK_STATES = frozenset({"merged", "closed", "cancelled"})
+# Req: F270 终态邮件集单源：F241 后 cancelled 一律零邮件（死成员已删）——
+# messaging.TERMINAL_MAIL 与 DeliveryPolicy.TERMINAL_EMAIL_STATES 引用同一对象
+TERMINAL_MAIL_STATES = frozenset({"merged", "closed", "blocked"})
 # Req: F265 可重建状态集（死会话重建续作）单源：在跑两态＋续修两态，
 # Recover._REINJECTABLE 与 health tick 重注入判定共用同一对象
 REBUILDABLE_TASK_STATES = frozenset({"dispatched", "running",
@@ -471,8 +478,10 @@ class DeliveryPolicy:
                                  "unpublished", "zombie"})
     ESCALATES = QUIET_ESCALATES | frozenset(
         {"quality", "reinject-fail", "dispatcher-dead"})  # F269 去死成员 gatefiles（全仓无生产者）
-    # 终态邮件集（F63）；60s 窗只吞 merged→closed 门尾相邻对
-    TERMINAL_EMAIL_STATES = frozenset({"merged", "closed", "blocked", "cancelled"})
+    # 终态邮件集（F63；60s 窗只吞 merged→closed 门尾相邻对）；Req: F270
+    # 同源别名＝TERMINAL_MAIL_STATES——F241 后 cancelled 零邮件，死成员
+    # 已删（生产 decision 不传 task_state，零行为变化）
+    TERMINAL_EMAIL_STATES = TERMINAL_MAIL_STATES
     EMAIL_WINDOW_S = 60
 
     def decision(self, kind: str, *, escalate_kind: str | None = None,

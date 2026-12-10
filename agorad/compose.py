@@ -54,7 +54,7 @@ from agorad.contracts import ContractError
 from agorad.verify_hygiene import find_verify_hygiene_issues  # Req: F212 搬家（F218 删除前置——v2 core 旧家纯函数复用勿复制；serverv3 传输层禁 core import，经 V3Stack 属性注入）
 from agorad.cutover import MessageFileExporter
 from agorad.domain import (Event, REBUILDABLE_TASK_STATES, epoch_ms,
-                           epoch_seconds)
+                           epoch_seconds, FROZEN_TASK_STATES)
 from agorad.gatedelivery import GateDeliveryService
 from agorad.gateverify import DiskArtifactSink, SpawnTracker  # Req: F206 P0-1
 from agorad.gitstore import BACKEND as GIT_BACKEND, GitStore
@@ -307,7 +307,7 @@ class PeerBoard:
     Req: F173：留言类型化（tag 解析复用 v2 core.peer 纯函数）＋claim 撞车
     回执＋repo_board tag 过滤/fails 尾舱——响应形状与 v2 逐字段同构。"""
 
-    _TERMINAL = frozenset({"merged", "closed", "cancelled"})
+    _TERMINAL = FROZEN_TASK_STATES  # Req: F270 冻结集引用（作者任务锁/在飞过滤）
     _EXCL = _TERMINAL | {"blocked"}
 
     def __init__(self, repo, home, clock=None, lock=None):

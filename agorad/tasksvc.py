@@ -34,7 +34,8 @@ from agorad.contracts import ContractError
 from agorad.domain import (Credential, DeliveryState, Event, InvalidTransition,
                            Task, VerifySpec, bump_fail_streak, epoch_ms,
                            reset_fail_streak, task_transition,
-                           dispatch_secret_key)
+                           dispatch_secret_key, FROZEN_TASK_STATES,
+                           TERMINAL_MAIL_STATES)
 
 
 def worker_generation(oc):
@@ -55,7 +56,7 @@ _QUOTA = 6  # F41/F45：池并发配额
 _ACTIVE = frozenset({"dispatched", "running", "done", "verify_failed",
                      "reopened", "blocked"})
 _AFTER_OK = frozenset({"merged", "closed", "cancelled"})  # cancelled 须非 dependency_failed
-_FROZEN = frozenset({"cancelled", "closed", "merged"})    # cancel 不触碰（merged 不逆转）
+_FROZEN = FROZEN_TASK_STATES    # Req: F270 冻结集引用——cancel 不触碰（merged 不逆转）
 _WAIT_DONE = frozenset({"merged", "closed", "cancelled", "blocked"})  # F124 解析终态集
 _TERMINAL_NOTIFY = frozenset({"merged", "closed", "blocked", "cancelled"})
 # Req: F160 stalled running 重派判僵阈（doctor 同口径 20min，与 healthsvc
@@ -846,8 +847,7 @@ class TaskService:
         Req: F212 (F200) worker 通知 kind=cancel（v2 _cancel_one router
         down 边镜像）与取消同事务原子——worker 会话先于撤牌收到中止行。"""
         now, msgs, task = self._now(), [], None
-        # Req: F207 (F63) cancelled 终态邮件正文＝会话行同文（人话渲染在
-        # messaging.mail_transition，必达独立于 dispatcher 登记）
+        # Req: F270 cancelled 零终态邮件（F241 口径），note 仅入会话行
         note = (f"任务 {tid} 已取消（actor={sid}）"
                 + (f"；原因 {reason}" if reason else ""))
         with self._store.uow():
@@ -898,8 +898,6 @@ class TaskService:
                     msgs.append(dmsg)
         for m in msgs:
             self._msg.dispatch(m.id)
-        if self._msg is not None and task is not None:
-            self._msg.mail_transition(tid, "cancelled", note, task)
         # 撤牌双删（DB 行外同清 secret 文件；Req: F152＝本尊＋既录键位）
         self._remove_credential_file(
             tid, revoke.token if revoke is not None else None)
@@ -945,8 +943,7 @@ class TaskService:
 
     def _cancel_task_timers(self, tid, state, now):
         """Req: F145 任务终态自动取消 pending timer（身处调用方 UoW；幂等）。"""
-        if (self._timers is not None and state in ("merged", "closed",
-                                                   "cancelled")):
+        if (self._timers is not None and state in FROZEN_TASK_STATES):
             self._timers.cancel_task_timers_uow(tid, now, f"task_{state}")
 
     def transition(self, tid, to, *, actor="agorad", delivery_failure=False,
@@ -954,7 +951,9 @@ class TaskService:
         """单跳迁移＋审计事件＋终态 result 消息（同一 UoW，§5）；非法迁移
         拒且零写入。done→blocked 须显式 delivery_failure=True（F98）。
         Req: F207 (F63)：终态结算后外呼终态邮件（dispatcher 未登记也照发
-        ——必达口径；窗/重放去重归 messaging.mail_transition）。"""
+        ——必达口径；窗/重放去重归 messaging.mail_transition）。
+        Req: F270 邮件调用门与终态邮件集同源（TERMINAL_MAIL_STATES）——
+        cancelled 不再空转调用（F241 后恒早退）。"""
         now, msg, task = self._now(), None, None
         self._get(tid)  # not_found 契约与其余入口一致（防 None 入 domain）
         try:
@@ -978,7 +977,7 @@ class TaskService:
             self._reject(tid, actor, "conflict", str(e))
         if msg is not None:
             self._msg.dispatch(msg.id)
-        if (task is not None and to in _TERMINAL_NOTIFY
+        if (task is not None and to in TERMINAL_MAIL_STATES
                 and self._msg is not None):
             self._msg.mail_transition(tid, to, body or f"任务 {tid} {to}",
                                       task)

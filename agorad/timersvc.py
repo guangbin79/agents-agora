@@ -46,7 +46,7 @@ import typing
 
 from agorad.contracts import ContractError
 from agorad.domain import (Event, Task, Timer, TimerState, epoch_ms,
-                           timer_transition)
+                           timer_transition, FROZEN_TASK_STATES)
 
 MAX_PENDING_PER_TASK = 16   # 每任务 pending 上限（设计 §6）
 BATCH = 32                  # 每批 ≤32（设计 §6）
@@ -56,7 +56,7 @@ KEY_MAX = 200
 DEFAULT_INTERVAL_S = 30      # timer 扫描节奏（health 300s 两级之外）
 WORKER_FIRE_STATES = frozenset({"dispatched", "running", "verify_failed",
                                 "reopened"})
-TASK_TERMINAL = frozenset({"merged", "closed", "cancelled"})
+TASK_TERMINAL = FROZEN_TASK_STATES  # Req: F270 冻结集引用（终态 timer 停扫）
 
 EV_CREATED = "timer_created"
 EV_FIRED = "timer_fired"
