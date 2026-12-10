@@ -253,11 +253,23 @@ def serve(lines=None, out=None):
 def write_pointer():
     """启动桥（gt-32c051）：解析出的 AGORA_HOME 落 ~/.agora-home 指针（单行覆盖）——
     MCP 壳是配置 env 的唯一必有进程，写指针供插件/agorad/board 无 env 时统一发现。
+    Req: F278——解析出的 home 非现存目录且现指针首行指向现存目录时不写（坏 home
+    不覆盖好指针，堵跨任务污染）；无指针/不可读/坏字节/旧指针失效/新 home 现存
+    照写（契约不变）。
     桥面失败（HOME 只读等）不阻壳启动。"""
     home = _home()
     target = Path.home() / ".agora-home"
     tmp = target.with_name(target.name + ".tmp")
     try:
+        if not Path(home).is_dir():  # Req: F278 守卫（留痕只走 stderr，stdout 是 JSON-RPC 通道）
+            try:
+                cur = target.read_text(encoding="utf-8").split("\n", 1)[0].strip()
+            except (OSError, ValueError):  # ValueError＝坏字节指针，消费方同款读法：不可读即视为无好指针
+                cur = ""
+            if cur and Path(cur).is_dir():
+                print(f"[agora_mcp] write_pointer: {home} 非现存目录，保留指针 {cur}",
+                      file=sys.stderr)
+                return
         tmp.write_text(home + "\n", encoding="utf-8")
         os.replace(tmp, target)  # 原子替换：并发读者不见 truncate 空窗（评审环 B3）
     except (OSError, ValueError):  # ValueError＝env 含坏字节的 UnicodeEncodeError 同不阻壳

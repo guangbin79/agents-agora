@@ -82,6 +82,56 @@ class PointerTest(unittest.TestCase):
                            env=env, input=b"", capture_output=True, timeout=30)
         self.assertEqual(r.returncode, 0)
 
+    # ---- F278 守卫：不存在的 home 不得覆盖指向现存目录的指针 ----
+
+    def test_mcp_startup_keeps_pointer_when_home_missing(self):
+        # Req: F278（坏 home 压好指针：逐字节不变）
+        plaza = self.tmp / "plaza-live"
+        plaza.mkdir()
+        self._pointer(str(plaza) + "\n")
+        env = dict(os.environ, AGORA_HOME=str(self.tmp / "nonexist"), HOME=str(self.home))
+        subprocess.run([sys.executable, str(REPO / "agora_mcp.py")],
+                       env=env, input=b"", capture_output=True, timeout=30)
+        pointer = self.home / ".agora-home"
+        self.assertEqual(pointer.read_text(encoding="utf-8"), str(plaza) + "\n")
+
+    def test_mcp_startup_overwrites_pointer_to_missing_dir(self):
+        # Req: F278（旧指针指向不存在目录＝坏指针：照写不保留）
+        self._pointer(str(self.tmp / "gone") + "\n")
+        plaza = self.tmp / "plaza-new"
+        env = dict(os.environ, AGORA_HOME=str(plaza), HOME=str(self.home))
+        subprocess.run([sys.executable, str(REPO / "agora_mcp.py")],
+                       env=env, input=b"", capture_output=True, timeout=30)
+        pointer = self.home / ".agora-home"
+        self.assertEqual(pointer.read_text(encoding="utf-8"), str(plaza) + "\n")
+
+    def test_mcp_startup_overwrites_pointer_when_home_exists(self):
+        # Req: F278（新 home 现存：照写覆盖旧指针，与现状一致）
+        old = self.tmp / "plaza-old"
+        old.mkdir()
+        self._pointer(str(old) + "\n")
+        new = self.tmp / "plaza-new"
+        new.mkdir()
+        env = dict(os.environ, AGORA_HOME=str(new), HOME=str(self.home))
+        subprocess.run([sys.executable, str(REPO / "agora_mcp.py")],
+                       env=env, input=b"", capture_output=True, timeout=30)
+        pointer = self.home / ".agora-home"
+        self.assertEqual(pointer.read_text(encoding="utf-8"), str(new) + "\n")
+
+    def test_mcp_startup_exit_stdout_stable_across_guard(self):
+        # Req: F278（守卫触发与否退出码一致；stdout 空＝JSON-RPC 通道无杂音）
+        plaza = self.tmp / "plaza-live"
+        plaza.mkdir()
+        self._pointer(str(plaza) + "\n")
+        env = dict(os.environ, AGORA_HOME=str(self.tmp / "nonexist"), HOME=str(self.home))
+        kept = subprocess.run([sys.executable, str(REPO / "agora_mcp.py")],
+                              env=env, input=b"", capture_output=True, timeout=30)
+        self._pointer(str(self.tmp / "gone") + "\n")
+        wrote = subprocess.run([sys.executable, str(REPO / "agora_mcp.py")],
+                               env=env, input=b"", capture_output=True, timeout=30)
+        self.assertEqual(kept.returncode, wrote.returncode)
+        self.assertEqual((kept.stdout, wrote.stdout), (b"", b""))
+
     # ---- c/d) board_tui.discover 同链 ----
 
     def test_board_discover_pointer_trimmed(self):

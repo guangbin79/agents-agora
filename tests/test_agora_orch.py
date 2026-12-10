@@ -676,8 +676,16 @@ class TestApplyCli(unittest.TestCase):
         r = run_cli(["apply", "p", "--apply"], self.home, sid="s")
         self.assertEqual((r.returncode, read_sheet(self.stub, "p")["tasks"][1]["tid"], "after" in r.stderr), (3, "ag-200000", True))  # 回读不符
     def test_idempotent_hit_and_after_404(self):  # Req: F247（补遗8：幂等命中且 after 一致退出 0；task_after 404 → Fail）
-        with self.assertRaises(agora.Fail):
-            agora.task_after("ag-999999")  # stub 无此 tid → 404
+        old = os.environ.get("AGORA_HOME")
+        os.environ["AGORA_HOME"] = str(self.home)  # Req: F278 密闭：进程内回读连本用例桩服务，不依赖宿主指针
+        try:
+            with self.assertRaises(agora.Fail):
+                agora.task_after("ag-999999")  # stub 无此 tid → 404
+        finally:
+            if old is None:
+                os.environ.pop("AGORA_HOME", None)
+            else:
+                os.environ["AGORA_HOME"] = old
         self.stub.idempotent = {"orch:p:a": "ag-300000"}
         self.stub.tasks["ag-300000"] = {"state": "todo", "project_dir": "/x/R1", "after": []}
         r = run_cli(["apply", "p", "--apply"], self.home, sid="s")
@@ -863,22 +871,24 @@ class TestBriefing(unittest.TestCase):
                  "events": [{"kind": "gate", "ts": None}, {"ts": 1.0, "kind": "escalate", "task": "t"}],
                  "stale_candidates": ["ag-1", ["ag-2", "x"], None]}
         doc = {"stale_candidates": [["ag-2", "x"]], "view_lag": {"commits": None, "seconds": None}}
-        fb, call = agora.fetch_full_board, agora._call
+        fb, call, disc = agora.fetch_full_board, agora._call, agora.discover
         agora.fetch_full_board, agora._call = (lambda: board), (lambda *a, **k: doc)
+        agora.discover = lambda *a, **k: ("http://stub", "tok")  # Req: F278 密闭：不依赖宿主指针路径
         try:
             m = agora.briefing_model(None, 7, 1000.0)
         finally:
-            agora.fetch_full_board, agora._call = fb, call
+            agora.fetch_full_board, agora._call, agora.discover = fb, call, disc
         self.assertEqual((m["view_lag"], m["inflight"]), ("?", []))  # null tasks/buckets、异形 stale 全容忍
         self.assertEqual(m["events"], [{"age": "16m", "task": "t", "note": "escalate"}])  # 合法事件存活（ts:null 被滤，回灌不丢 events 键）
         board2 = {"buckets": {"已合并": [], "在飞": ["t1"], "失败": [], "阻塞": [], "已取消": []},
                   "forest": [], "events": [],
                   "tasks": {"t1": {"state": "running", "created": float("inf"), "worker_sid": "w"}}}
-        agora.fetch_full_board = lambda: board2
+        agora.fetch_full_board, agora._call = lambda: board2, (lambda *a, **k: {"stale_candidates": [], "view_lag": "0s"})  # Req: F278 密闭：doctor 位不烧真服务
+        agora.discover = lambda *a, **k: ("http://stub", "tok")
         try:
             m2 = agora.briefing_model(None, 7, 1000.0)
         finally:
-            agora.fetch_full_board = fb
+            agora.fetch_full_board, agora._call, agora.discover = fb, call, disc
         self.assertEqual((m2["inflight"][0]["state"], m2["inflight"][0]["cls"], m2["inflight"][0]["age"]), ("running", "busy_round", "16m"))  # created=±inf 收口不崩、缺 title/last_seen 走既有判读
         ghost = agora.sheet_links({"p.md": page(("| a | R1 | - | m | v.sh | ag-100001 |",), ("| a | ghost | 串行 | ? |",), goals4()[:1])})
         self.assertEqual((ghost["ag-100001"]["machine"], ghost["ag-100001"]["wave"]), (True, None))  # ghost 后继：降级不给波号
@@ -932,14 +942,15 @@ class TestBriefing(unittest.TestCase):
                  "events": [{"ts": 500.0, "kind": "escalate", "task": "ag-000009"},
                             {"ts": 500.0, "kind": "escalate", "task": "ag-000001"},
                             {"ts": 500.0, "kind": "escalate", "task": "ag-000002"}]}
-        fb, call = agora.fetch_full_board, agora._call
+        fb, call, disc = agora.fetch_full_board, agora._call, agora.discover
         agora.fetch_full_board = lambda: board
         agora._call = lambda *a, **k: {"stale_candidates": [], "view_lag": "0s"}
+        agora.discover = lambda *a, **k: ("http://stub", "tok")  # Req: F278 密闭：不依赖宿主指针路径
         try:
             mine = agora.briefing_model(["ses_d"], 7, 1000.0)
             everyone = agora.briefing_model(None, 7, 1000.0)
         finally:
-            agora.fetch_full_board, agora._call = fb, call
+            agora.fetch_full_board, agora._call, agora.discover = fb, call, disc
         self.assertEqual([e["task"] for e in mine["events"]], ["ag-000001", "ag-000002"])  # 视角池内才列
         self.assertEqual(len(everyone["events"]), 3)  # --all（sids None）全列
 
@@ -950,13 +961,14 @@ class TestBriefing(unittest.TestCase):
                            "ag-000005": {"state": "running"}},
                  "events": [{"ts": 500.0, "kind": "escalate", "task": t} for t in
                             ("ag-000001", "ag-000002", "ag-000003", "ag-000004", "ag-000005")]}
-        fb, call = agora.fetch_full_board, agora._call
+        fb, call, disc = agora.fetch_full_board, agora._call, agora.discover
         agora.fetch_full_board = lambda: board
         agora._call = lambda *a, **k: {"stale_candidates": [], "view_lag": "0s"}
+        agora.discover = lambda *a, **k: ("http://stub", "tok")  # Req: F278 密闭：不依赖宿主指针路径
         try:
             m = agora.briefing_model(None, 7, 1000.0)
         finally:
-            agora.fetch_full_board, agora._call = fb, call
+            agora.fetch_full_board, agora._call, agora.discover = fb, call, disc
         self.assertEqual([e["task"] for e in m["events"]], ["ag-000005"])  # 四种终态全滤，非终态保留（视角/24h/5 条口径不动）
 
     def test_machine_sheet_ignores_tids_in_notes(self):  # Req: F250：机读单任务只认机读块绑定，留痕 tid 不计入任务/在飞；散文单维持现状
@@ -1159,3 +1171,23 @@ class TestTask6Addendum(unittest.TestCase):
         w = agora.wave_map(s)
         self.assertEqual((w["p"], w["q"]), (1, 1))
         self.assertEqual(agora.sub_waves(s, w, 6)[0]["labels"][:2], ["p", "q"])  # 只按直接后继会排 q 先
+
+
+class TestSealedFromHostPointer(unittest.TestCase):
+    def test_four_cases_run_without_host_pointer(self):  # Req: F278：宿主指针污染/剥除不再击穿这 4 用例（2026-12-10 ag-ff0a49 复发实证）
+        # 只跑 4 个节点 id（不跑整文件）：无 AGORA_HOME、HOME=空临时目录＝无指针可回退
+        node_ids = [
+            "tests/test_agora_orch.py::TestApplyCli::test_idempotent_hit_and_after_404",
+            "tests/test_agora_orch.py::TestBriefing::test_model_shape_tolerance",
+            "tests/test_agora_orch.py::TestBriefing::test_escalation_events_filtered_by_viewpoint",
+            "tests/test_agora_orch.py::TestBriefing::test_escalation_events_skip_terminal_tasks",
+        ]
+        empty = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, empty, True)
+        env = {k: v for k, v in os.environ.items() if k != "AGORA_HOME"}
+        env["HOME"] = str(empty)
+        site_root = str(Path(pytest.__file__).resolve().parent.parent)  # HOME 换空后 user-site 失效：pytest 注入面
+        env["PYTHONPATH"] = os.pathsep.join(x for x in (site_root, os.environ.get("PYTHONPATH", "")) if x)
+        r = subprocess.run([sys.executable, "-m", "pytest", "-q", *node_ids],
+                           capture_output=True, text=True, env=env, cwd=str(ROOT), timeout=180)
+        self.assertEqual(r.returncode, 0, (r.stdout + r.stderr)[-2000:])
