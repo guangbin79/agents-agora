@@ -38,9 +38,9 @@ from agorad.adapter import (LEGACY_ROUTES, adapt_request, board_default,
                             event_dicts, marks, task_row_detail,
                             detail_classification)
 from agorad.contracts import (API_VERSION, CATALOG, ContractError,
-                              LEGACY_TO_V3, TASK_CREATE_GROUPS, http_status,
-                              make_error, validate_params,
-                              validate_task_create)
+                              LEGACY_TO_V3, TASK_CREATE_GROUPS,
+                              TASK_CREATE_TOP, http_status, make_error,
+                              validate_params, validate_task_create)
 from agorad.adapter import doctor as doctor_view
 from agorad.domain import Event
 from agorad.gatedelivery import dirty_face_warning  # ag-9a680b 派发前脏仓预警
@@ -108,9 +108,11 @@ _WIKI_PREFIX_DENY = ("wiki/ 前缀拒写（path 以 wiki 根为基，"
                      "勿带 wiki/ 前缀，带前缀会双层嵌套）")
 
 
-def _input_schema(spec, field_over=None):
+def _schema_props(fields, field_over=None):
+    """字段规格→JSON Schema properties（Req: F272 desc/静态约束单源出
+    schema——minimum/maximum/pattern/obj 仅提示，服务层校验保持终审）。"""
     props = {}
-    for f, fs in spec.request.items():
+    for f, fs in fields.items():
         p = dict(field_over.get(f, {})) if field_over else {}
         if fs.get("desc") and "description" not in p:
             p["description"] = fs["desc"]  # Req: F219 参数口径进 MCP schema
@@ -118,29 +120,31 @@ def _input_schema(spec, field_over=None):
                      else fs["type"])
         if fs.get("enum") and "enum" not in p:
             p["enum"] = list(fs["enum"])
+        for k in ("minimum", "maximum", "pattern"):
+            if k in fs:
+                p[k] = fs[k]
+        if "obj" in fs:
+            p.update(fs["obj"])
         props[f] = p
-    return {"type": "object", "properties": props,
+    return props
+
+
+def _input_schema(spec, field_over=None):
+    return {"type": "object",
+            "properties": _schema_props(spec.request, field_over),
             "required": list(spec.required)}
 
 
 def _nested_task_create_schema():
     """/v3/task_create 收 nested DTO（validate_task_create）——MCP 广告面
-    同形（schema-一致调用可直达；扁平面归 legacy 路由/适配层）。"""
-    groups = {}
-    for group, fields in TASK_CREATE_GROUPS.items():
-        props = {}
-        for f, fs in fields.items():
-            p = {"type": fs["type"]}
-            if fs.get("enum"):
-                p["enum"] = list(fs["enum"])
-            props[f] = p
-        groups[group] = {"type": "object", "properties": props}
+    同形（schema-一致调用可直达；扁平面归 legacy 路由/适配层）。
+    Req: F272 顶层与三组同走 _schema_props 通道（desc/约束不再丢失）。"""
+    groups = {g: {"type": "object", "properties": _schema_props(fields)}
+              for g, fields in TASK_CREATE_GROUPS.items()}
     return {"type": "object",
-            "properties": {"goal": {"type": "string"},
-                           "title": {"type": "string"},
-                           "group": {"type": "string"},  # Req: F258
-                           **groups},
-            "required": ["goal"]}
+            "properties": {**_schema_props(TASK_CREATE_TOP), **groups},
+            "required": [f for f, fs in TASK_CREATE_TOP.items()
+                         if fs["required"]]}
 
 
 def v3_mcp_tools():

@@ -12,6 +12,17 @@ ROLES = ("root", "dispatcher", "worker")
 APPROVAL_TIMEOUT_DEFAULT_S = 1800
 APPROVAL_TIMEOUT_MAX_S = 86400
 APPROVAL_STALE_NAG_MS = 180_000  # Req: F241 审批未决拍人阈（pending 超 180s 恰一封）
+TIMER_AFTER_MAX_S = 30 * 86400  # Req: F272 after_seconds 上限（秒）——timersvc
+# .MAX_AHEAD_MS//1000 镜像（本模块零 import，测试钉两处漂移）
+_HEX40 = "^[0-9a-fA-F]{40}$"  # Req: F272 完整 sha 静态形（tasksvc._hex40 小写归一前全集）
+_SPEC_SHAPE = {"properties": {"tool": {"type": "string",
+                                       "description": "被绑定的危险工具名"
+                                                      "（1..64 可打印字符）"},
+                              "input": {"type": "object",
+                                        "description": "拟调用参数原样"
+                                                       "（JSON 对象）"}},
+               "required": ["tool", "input"]}  # Req: F272 危险门 spec 形（approvalsvc._valid_spec 同形）
+_D_VERIFY_TIMEOUT = "verify 预算秒（≥1，硬顶＝4×）；worker 牌不可设"
 
 
 # ---- 错误模型：业务 code ↔ HTTP 状态 ↔ MCP 负码 三向一处映射 ----
@@ -63,12 +74,22 @@ class ContractError(Exception):
 
 # ---- 字段规格与校验 ----
 
-def _f(type_, required=False, enum=None, nullable=False, desc=None):
+def _f(type_, required=False, enum=None, nullable=False, desc=None,
+       minimum=None, maximum=None, pattern=None, obj=None):
     fs = {"type": type_, "required": required, "nullable": nullable}
     if enum is not None:
         fs["enum"] = tuple(enum)
     if desc is not None:  # Req: F219 参数口径单源→MCP schema description
         fs["desc"] = desc
+    # Req: F272 可静态判定约束进 schema（仅提示——服务层校验保持终审）
+    if minimum is not None:
+        fs["minimum"] = minimum
+    if maximum is not None:
+        fs["maximum"] = maximum
+    if pattern is not None:
+        fs["pattern"] = pattern
+    if obj is not None:  # object 字段的 properties/required 形
+        fs["obj"] = obj
     return fs
 
 
@@ -96,13 +117,16 @@ def _checked(field, value, fs):
     return value
 
 
-def _reject_unknown(fields, params, where):
+def _reject_unknown(fields, params, where, hint=None):
     unknown = sorted(k for k in params if k not in fields)
     if unknown:
-        raise ContractError(
-            "invalid_argument",
-            f"unknown fields ({where}): {', '.join(unknown)}",
-            {"fields": unknown})
+        msg = f"unknown fields ({where}): {', '.join(unknown)}"
+        if hint:  # Req: F272 命中扁平映射即指点分组路径（映射外报文不变）
+            tips = "；".join(f"{k} 应为 {'.'.join(hint[k])}"
+                             for k in unknown if k in hint)
+            if tips:
+                msg += f"（{tips}）"
+        raise ContractError("invalid_argument", msg, {"fields": unknown})
 
 
 # ---- ToolSpec 目录：20 个服务端工具＋sleep（设计页 §2；Req: F190 marks） ----
@@ -137,6 +161,7 @@ CATALOG = {
     "task_create": ToolSpec("task_create", {
         "goal": _f("string", True), "title": _f("string"),
         "group": _f("string"),  # Req: F258 任务组（trim 后 1..64 字符）
+        # Req: F272 desc/约束自 nested 表投影（下方同源循环），此处零字面
         "model": _f("string"), "after": _f("string"), "req_id": _f("string"),
         "project_dir": _f("string"), "target_branch": _f("string"),
         "verify_cmd": _f("string"), "review_cmd": _f("string"),
@@ -146,83 +171,148 @@ CATALOG = {
         "harness": _f("string", enum=HARNESSES),  # Req: F184
         "client_key": _f("string")},  # client_key 唯一冲突 409
         _ANY, "global", _BASE_ERR + ("conflict",)),
-    "task_dispatch": ToolSpec("task_dispatch", {"task": _f("string", True)},
+    "task_dispatch": ToolSpec("task_dispatch",
+                              {"task": _f("string", True,
+                                          desc="目标任务 id（todo/blocked→dispatched）")},
                               _ANY, "task", _TASK_ERR),  # v2 may()：三角色均放行
     "task_update": ToolSpec("task_update", {
-        "task": _f("string", True), "verify_cmd": _f("string", True),
-        "timeout": _f("integer")}, _STAFF, "task", _TASK_ERR),
+        "task": _f("string", True, desc="目标任务 id"),
+        "verify_cmd": _f("string", True,
+                         desc="新验收命令（非空 shell 串；空串拒）"),
+        "timeout": _f("integer", minimum=1, desc=_D_VERIFY_TIMEOUT)},
+        _STAFF, "task", _TASK_ERR),
     "task_cancel": ToolSpec("task_cancel",
-                            {"task": _f("string", True), "force": _f("boolean")},
+                            {"task": _f("string", True,
+                                        desc="目标任务 id（级联中止下级）"),
+                             "force": _f("boolean",
+                                         desc="true＝跳过确认强制中止")},
                             _ANY, "task", _TASK_ERR),
     "task_deliver": ToolSpec("task_deliver", {
-        "task": _f("string", True),
-        "outcome": _f("string", True, ("delivered", "non_ff", "failed")),
-        "commit": _f("string", True), "base": _f("string"),
-        "reason": _f("string")}, _STAFF, "task", _TASK_ERR),
-    "task_reverify": ToolSpec("task_reverify", {"task": _f("string", True)},
+        "task": _f("string", True, desc="目标任务 id"),
+        "outcome": _f("string", True, ("delivered", "non_ff", "failed"),
+                      desc="交付结论：delivered/non_ff/failed"),
+        "commit": _f("string", True, pattern=_HEX40,
+                     desc="交付 commit——完整 40 位十六进制 sha"),
+        "base": _f("string", pattern=_HEX40,
+                   desc="外部远端实际 tip 的 40 位 sha（non_ff 必带）"),
+        "reason": _f("string", desc="结论说明（截断 200 字符入任务注记）")},
+        _STAFF, "task", _TASK_ERR),
+    "task_reverify": ToolSpec("task_reverify",
+                              {"task": _f("string", True,
+                                          desc="done 任务 id——重排回验证门")},
                               _STAFF, "task", _TASK_ERR),
     "task_wait": ToolSpec("task_wait", {
-        "task": _f("string", True), "wait_on": _f("string", nullable=True)},
+        "task": _f("string", True, desc="本任务 id（登记等待面）"),
+        "wait_on": _f("string", nullable=True,
+                      desc="等待目标任务 id；null/空＝清除等待")},
         _STAFF, "task", _TASK_ERR),  # wait_on null/缺省＝清除（F124）
     "timer_create": ToolSpec("timer_create", {
-        "task": _f("string", True),
-        "target": _f("string", True, ("worker", "dispatcher")),
-        "after_seconds": _f("integer"), "due_at": _f("integer"),
-        "body": _f("string"), "client_key": _f("string")},
+        "task": _f("string", True, desc="定时器挂靠任务 id"),
+        "target": _f("string", True, ("worker", "dispatcher"),
+                     desc="到期消息接收方：worker（链边）或 dispatcher"),
+        "after_seconds": _f("integer", minimum=1, maximum=TIMER_AFTER_MAX_S,
+                            desc="延迟秒数（1..2592000＝30 天）；"
+                                 "与 due_at 恰传其一"),
+        "due_at": _f("integer",
+                     desc="绝对到期毫秒时间戳（±30 天窗）；"
+                          "与 after_seconds 恰传其一"),
+        "body": _f("string", desc="到期消息正文（1..2000 可打印字符）"),
+        "client_key": _f("string",
+                         desc="幂等键（≤200 可打印字符）——同键同载荷"
+                              "返回原 timer")},
         _ANY, "task", _TASK_ERR),  # Req: F145 互斥/上限/幂等归服务层细判
-    "timer_cancel": ToolSpec("timer_cancel", {"timer_id": _f("string", True)},
+    "timer_cancel": ToolSpec("timer_cancel",
+                             {"timer_id": _f("string", True,
+                                             desc="待取消 timer id"
+                                                  "（仅 pending 可取消）")},
                              _ANY, "global",  # Req: F145 firing/fired 409 面
                              _BASE_ERR + ("not_found", "forbidden",
                                           "conflict")),
     "approval_request": ToolSpec("approval_request", {
-        "business_action": _f("string", True), "task": _f("string"),
-        "reason": _f("string"), "timeout_seconds": _f("integer"),
+        "business_action": _f("string", True,
+                              desc="请审批的动作描述（1..256 可打印字符）"),
+        # Req: F272 task 契约必填（与服务层对齐；worker 限本任务）
+        "task": _f("string", True,
+                   desc="目标任务 id（worker 限本任务；归属终审在服务层）"),
+        "reason": _f("string", desc="补充说明（≤2000 可打印字符）"),
+        "timeout_seconds": _f("integer", minimum=1,
+                              maximum=APPROVAL_TIMEOUT_MAX_S,
+                              desc="审批时限秒（1..86400；缺省 1800）"),
         # Req: F225 危险工具门 spec 绑定（{tool,input}——形状/上限归服务面
         # approvalsvc.request；hash 比对归 check 查询腿，契约面只放行字段）
-        "approval_key": _f("string"), "spec": _f("object")}, _ANY, "task",
-        _TASK_ERR),
+        "approval_key": _f("string",
+                           desc="幂等键（≤200 可打印字符）——同键同载荷"
+                                "返回原审批"),
+        "spec": _f("object", obj=_SPEC_SHAPE,
+                   desc="危险工具绑定载荷 {tool, input}——均必填")},
+        _ANY, "task", _TASK_ERR),
     "approval_reply": ToolSpec("approval_reply", {
-        "approval_id": _f("string", True),
-        "decision": _f("string", True, ("approve", "reject")),
-        "reason": _f("string")}, _ANY, "global",
+        "approval_id": _f("string", True, desc="目标审批 id"),
+        "decision": _f("string", True, ("approve", "reject"),
+                       desc="裁决：approve（放行）/reject（拒绝）"),
+        "reason": _f("string", desc="裁决理由（可选）")}, _ANY, "global",
         _BASE_ERR + ("not_found", "forbidden", "conflict")),
     "message_post": ToolSpec("message_post", {
-        "kind": _f("string", True, POST_KINDS), "body": _f("string", True),
-        "task": _f("string"),
-        "repo": _f("string")},  # Req: F275 仅 kind=staff_note 消费
+        "kind": _f("string", True, POST_KINDS,
+                   desc="消息类型：note/question/answer/done/verify/"
+                        "verify_reject/peer/coord/staff_note"),
+        "body": _f("string", True,
+                   desc="消息正文（kind=done 时＝40 位 commit sha 纯串）"),
+        "task": _f("string",
+                   desc="目标任务 id——链边收件路由键；kind=staff_note 不消费"),
+        "repo": _f("string",
+                   desc="仓库标识——仅 kind=staff_note 消费")},  # Req: F275
         _ANY, "task", _TASK_ERR),
     "message_pull": ToolSpec("message_pull", {}, _ANY, "global", _BASE_ERR),
-    "board": ToolSpec("board", {"task": _f("string"),
-                                "view": _f("string", enum=("full",))},
+    "board": ToolSpec("board", {"task": _f("string",
+                                           desc="目标任务 id（单任务明细模式）"),
+                                "view": _f("string", enum=("full",),
+                                           desc="视图：full＝五键全量"
+                                                "（缺省三键）")},
                       _STAFF, "global", _BASE_ERR),
     "marks": ToolSpec("marks", {}, _STAFF, "global", _BASE_ERR),  # Req: F190
     "doctor": ToolSpec("doctor", {}, _STAFF, "global", _BASE_ERR),
-    "repo_board": ToolSpec("repo_board", {"repo": _f("string"),
-                                          # Req: F173 留言类型化过滤（值域
-                                          # 与 core.peer.TAGS 同值——本模块
-                                          # 零 import，字面镜像）
-                                          "tag": _f("string", enum=(
-                                              "claim", "fail", "fact"))},
+    "repo_board": ToolSpec("repo_board", {"repo": _f("string",
+                                                     desc="仓库标识"
+                                                          "（缺省＝持牌任务仓）"),
+                                           # Req: F173 留言类型化过滤（值域
+                                           # 与 core.peer.TAGS 同值——本模块
+                                           # 零 import，字面镜像）
+                                           "tag": _f("string", enum=(
+                                               "claim", "fail", "fact"),
+                                                     desc="留言过滤：claim（认领）/"
+                                                          "fail（此路不通）/fact（确认）")},
                            _ANY, "global", _BASE_ERR),
     "staff_board": ToolSpec("staff_board", {  # Req: F275 staff 留言板读面
         # tag 值域与 repo_board 同 literal 镜像（本模块零 import）
-        "repo": _f("string"), "tag": _f("string", enum=(
-            "claim", "fail", "fact"))},
+        "repo": _f("string", desc="仓库标识（同仓横向过滤）"),
+        "tag": _f("string", enum=("claim", "fail", "fact"),
+                  desc="留言过滤：claim（认领）/fail（此路不通）/fact（确认）")},
         _STAFF, "global", _BASE_ERR),
-    "wiki_read": ToolSpec("wiki_read", {"path": _f("string", True)},
+    "wiki_read": ToolSpec("wiki_read",
+                          {"path": _f("string", True,
+                                      desc="wiki 页路径（以 wiki 根为基）")},
                           _ANY, "global", _BASE_ERR + ("not_found",)),
     "wiki_write": ToolSpec("wiki_write", {
         "path": _f("string", True,
                    desc="path 以 wiki 根为基，勿带 wiki/ 前缀"
-                        "（带前缀会双层嵌套）"), "text": _f("string", True),
+                        "（带前缀会双层嵌套）"), "text": _f("string", True,
+                                                          desc="页文本全文"
+                                                               "（overwrite 整页替换）"),
         # Req: F180 append 面＋CAS：mode 缺省 overwrite（旧行为）；
         # expected_hash＝wiki_read 返回 hash，不匹配 409 conflict
-        "mode": _f("string", enum=("append", "overwrite")),
-        "expected_hash": _f("string")},
+        "mode": _f("string", enum=("append", "overwrite"),
+                   desc="append＝存储锁内追加；缺省 overwrite"),
+        "expected_hash": _f("string",
+                            desc="CAS 基准＝wiki_read 返回 hash；"
+                                 "不匹配 409 拒写")},
         _ANY, "global", _BASE_ERR + ("conflict",)),
-    "enforce": ToolSpec("enforce", {"on": _f("boolean", True)},
+    "enforce": ToolSpec("enforce", {"on": _f("boolean", True,
+                                             desc="true＝开强制闸；false＝关")},
                         ("root",), "global", _BASE_ERR + ("forbidden",)),
-    "sleep": ToolSpec("sleep", {"seconds": _f("integer")}, _ANY, "local",
+    "sleep": ToolSpec("sleep", {"seconds": _f("integer",
+                                              desc="休眠秒数（0..120；缺省 30）")},
+                      _ANY, "local",
                       errors=("invalid_argument",)),
 }
 
@@ -264,21 +354,46 @@ def validate_params(name, params):
 
 # ---- task_create v3 nested DTO（execution/verify/delivery） ----
 
-TASK_CREATE_TOP = {"goal": _f("string", True), "title": _f("string"),
-                   "group": _f("string")}  # Req: F258 任务组
+TASK_CREATE_TOP = {
+    "goal": _f("string", True, desc="目标一句话——做什么＋验收口径；必填"),
+    "title": _f("string", desc="标题；缺省取 goal 首行前 40 字符"),
+    # Req: F258 任务组
+    "group": _f("string", desc="任务组：trim 后 1..64 字符；仅 dispatcher/"
+                               "root 可设，worker 子任务强制继承")}
 _TASK_CREATE_ALL_TOP = ("goal", "title", "group", "execution", "verify",
                         "delivery")
 TASK_CREATE_GROUPS = {
-    "execution": {"model": _f("string"), "after": _f("string"),
-                  "req_id": _f("string"), "project_dir": _f("string"),
-                  "client_key": _f("string"), "quick": _f("boolean"),
-                  "harness": _f("string", enum=HARNESSES)},  # Req: F184
-    "verify": {"cmd": _f("string"), "review_cmd": _f("string"),
-               "verify_pending": _f("boolean"),
-               "verify_base_exempt": _f("boolean"),
-               "timeout": _f("integer")},
-    "delivery": {"deliverable": _f("string", enum=DELIVERABLES),
-                 "target_branch": _f("string")}}
+    "execution": {
+        "model": _f("string",
+                    desc="worker 模型，providerID/modelID 形"
+                         "（如 zai-coding-plan/glm-5.3-flash）"),
+        "after": _f("string",
+                    desc="前驱任务 id——其终态后本任务才可派发；须已存在"),
+        "req_id": _f("string", desc="关联需求 id（入任务行，Req 追踪）"),
+        "project_dir": _f("string", desc="项目仓库根——worker env 建在其旁"),
+        "client_key": _f("string",
+                         desc="幂等键（≤200 可打印字符）——同键同载荷"
+                              "返回原任务"),
+        "quick": _f("boolean",
+                    desc="true＝按账本历史动态判定验收；与 verify.cmd/"
+                         "verify.pending 互斥"),
+        "harness": _f("string", enum=HARNESSES,  # Req: F184
+                      desc="worker 宿主：opencode（缺省）/dsh/pi 容器")},
+    "verify": {
+        "cmd": _f("string", desc="验收命令（非空 shell 串）；与 quick/"
+                                 "verify_pending 互斥"),
+        "review_cmd": _f("string", desc="评审命令（可选；空串拒）"),
+        "verify_pending": _f("boolean",
+                             desc="true＝建单即挂验证门；与 verify.cmd 互斥"),
+        "verify_base_exempt": _f("boolean",
+                                 desc="true＝豁免 base 探针（fail-open 放行）"),
+        "timeout": _f("integer", minimum=1, desc=_D_VERIFY_TIMEOUT)},
+    "delivery": {
+        "deliverable": _f("string", enum=DELIVERABLES,
+                          desc="交付形态：缺省 managed；out_of_band/"
+                               "external_branch 显式声明"),
+        "target_branch": _f("string",
+                            desc="external_branch 交付目标分支名")}}
 
 
 def validate_task_create(params):
@@ -291,7 +406,8 @@ def validate_task_create(params):
             f"params (task_create): expect object, "
             f"got {type(params).__name__}",
             {"field": "params", "expect": "object"})
-    _reject_unknown(_TASK_CREATE_ALL_TOP, params, "task_create")
+    _reject_unknown(_TASK_CREATE_ALL_TOP, params, "task_create",
+                    V2_TASK_CREATE_MAP)  # Req: F272 未知扁平键指点分组路径
     if "goal" not in params:
         raise ContractError("invalid_argument",
                             "missing required field: goal",
@@ -330,6 +446,18 @@ V2_TASK_CREATE_MAP = {
     "target_branch": ("delivery", "target_branch"),
     "harness": ("execution", "harness")}  # Req: F184
 _V2_FLAT_FIELDS = ("goal", "title", "group", *V2_TASK_CREATE_MAP)
+
+# Req: F272 v2 扁平面 task_create 口径与 nested 同源投影（desc/约束防漂移；
+# 在 ToolSpec 构造后回填——required/enums 已冻结不受影响）
+_flat_tc = CATALOG["task_create"].request
+for _k in ("goal", "title", "group"):
+    if "desc" in TASK_CREATE_TOP[_k]:
+        _flat_tc[_k]["desc"] = TASK_CREATE_TOP[_k]["desc"]
+for _k, (_g, _sub) in V2_TASK_CREATE_MAP.items():
+    _src = TASK_CREATE_GROUPS[_g][_sub]
+    _flat_tc[_k].update(
+        {k: _src[k] for k in ("desc", "minimum", "maximum", "pattern", "obj")
+         if k in _src})
 
 
 def task_create_v2_to_nested(flat):

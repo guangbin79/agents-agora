@@ -44,10 +44,10 @@ ROOT_SID = "root"  # root 牌钉死 daemon 身份（ag-f80309 B 案）
 
 # v2 may() task 域单列工具（语义保持）：dispatcher 须有任务行；归属终审归服务。
 # 自 CATALOG.ownership 派生（fail-closed：新 task 域工具自动入闸）减 v2 语义
-# 豁免面（行可选——task_dispatch 先建后派/approval_request 与 message_post
-# 含 task 缺省的 peer/全局形态），恰为 v2 五件套（评审环 R1 C9）。
-_TASK_ROW_OPTIONAL = frozenset({"task_dispatch", "approval_request",
-                                "message_post"})
+# 豁免面（行可选——task_dispatch 先建后派/message_post 含 task 缺省的 peer/
+# 全局形态）。Req: F272 approval_request 出列：task 契约必填（与服务层对齐），
+# 无行即无效目标。
+_TASK_ROW_OPTIONAL = frozenset({"task_dispatch", "message_post"})
 TASK_DOMAIN = (frozenset(n for n, s in CATALOG.items()
                          if s.ownership == "task")
                - _TASK_ROW_OPTIONAL)
