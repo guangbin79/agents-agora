@@ -52,7 +52,8 @@ from agorad.authsvc import ROOT_SID, AuthService
 from agorad.contracts import ContractError
 from agorad.verify_hygiene import find_verify_hygiene_issues  # Req: F212 搬家（F218 删除前置——v2 core 旧家纯函数复用勿复制；serverv3 传输层禁 core import，经 V3Stack 属性注入）
 from agorad.cutover import MessageFileExporter
-from agorad.domain import Event, epoch_ms, epoch_seconds
+from agorad.domain import (Event, REBUILDABLE_TASK_STATES, epoch_ms,
+                           epoch_seconds)
 from agorad.gatedelivery import GateDeliveryService
 from agorad.gateverify import DiskArtifactSink, SpawnTracker  # Req: F206 P0-1
 from agorad.gitstore import BACKEND as GIT_BACKEND, GitStore
@@ -438,7 +439,8 @@ class PeerBoard:
 class Recover:
     """Req: F144 — 死 worker 会话重建（v2 core/recover.Recover 平移）。
 
-    startup：启动复查——dispatched/running 且有 worker_sid 的任务逐个探活
+    startup：启动复查——可重建集（dispatched/running/verify_failed/
+    reopened，Req: F265）且有 worker_sid 的任务逐个探活
     （oc 不可达≠死，本轮免判），死会话 reinject。reinject：oc.create 同
     BOOT 语义（(reinject) 标记＋任务页/env/合同——先 check_mail 补拉）→
     新 sid 覆写 worker_sid（Req: F231 连带记当前 oc 世代——判死证据随
@@ -448,7 +450,7 @@ class Recover:
     kind=credential）。任何失败返回 False 不抛：先 create 成功才覆写行，
     不半写。"""
 
-    _REINJECTABLE = frozenset({"dispatched", "running"})
+    _REINJECTABLE = REBUILDABLE_TASK_STATES  # Req: F265 单源常量（含续修态）
     _NESTED_OPEN = frozenset({"todo", "dispatched", "running", "done",
                               "verify_failed", "reopened", "blocked"})
 
@@ -491,7 +493,7 @@ class Recover:
     def reinject(self, tid, expect_wsid=None):
         t = self._repo.get_task(tid)
         if t is None or t.state not in self._REINJECTABLE or not t.env_dir:
-            return False  # 复查：终态/续修态不重注入
+            return False  # 复查：终态不重注入（续修态自 F265 起可重建）
         if expect_wsid is not None and t.worker_sid != expect_wsid:
             return None  # 身份已易主：让位他车道（CAS，与失败区分）
         try:
@@ -507,6 +509,10 @@ class Recover:
                     "post(kind=done, body=完整40位commit sha 纯串，无前缀无附言"
                     "——结论文本另发 kind=note)；零新增提交走 no-op 申报"
                     "（question，body=no-op: 开头）")
+            if t.state in ("verify_failed", "reopened"):
+                # Req: F265 续修态重建：说明当前状态＋提示补拉验证输出
+                boot += (f"\nstate: {t.state}（续修态）——先 check_mail "
+                         "补拉验证输出，首次工具调用即迁回 running 照旧续作")
             # Req: F184/F191 harness 分流（非 opencode 重建走带 harness 面；
             # oc 形参零 churn）
             hs = t.harness or "opencode"

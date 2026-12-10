@@ -47,7 +47,8 @@ import sys
 import time
 import typing
 
-from agorad.domain import (FAIL_STREAK_BLOCK, Event, Task, epoch_ms)
+from agorad.domain import (FAIL_STREAK_BLOCK, Event, REBUILDABLE_TASK_STATES,
+                           Task, epoch_ms)
 
 KIND_STALLED = "stalled"
 KIND_ENV_GONE = "env-gone"
@@ -110,7 +111,7 @@ _FAIL_STREAK_LIMIT = FAIL_STREAK_BLOCK
 
 _ACTIVE = frozenset({"dispatched", "running", "done", "verify_failed",
                      "reopened", "blocked"})
-_IN_FLIGHT = frozenset({"dispatched", "running"})  # 自愈重注入仅限在跑两态
+_IN_FLIGHT = frozenset({"dispatched", "running"})  # 嵌套在飞判定（dispatcher-dead 升级判据）；tick 重注入判定引 domain.REBUILDABLE_TASK_STATES（Req: F265 单源）
 _STALE_STATES = frozenset({"dispatched", "running", "done", "verify_failed",
                            "reopened"})  # blocked 已拍人不重拍（doctor 口径）
 _WAIT_DONE = frozenset({"merged", "closed", "cancelled", "blocked"})
@@ -271,7 +272,7 @@ class HealthService:
             if data is None:
                 manages = any(x.dispatcher_sid == t.worker_sid
                               and x.state in _IN_FLIGHT for x in tasks.values())
-                if t.state in _IN_FLIGHT:
+                if t.state in REBUILDABLE_TASK_STATES:
                     try:
                         r = (self._recover.reinject(
                                 tid, expect_wsid=t.worker_sid)

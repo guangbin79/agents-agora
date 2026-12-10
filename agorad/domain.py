@@ -51,6 +51,10 @@ TASK_LEGAL = {
     "closed": frozenset(),
 }
 TERMINAL_TASK_STATES = frozenset({"cancelled", "closed"})
+# Req: F265 可重建状态集（死会话重建续作）单源：在跑两态＋续修两态，
+# Recover._REINJECTABLE 与 health tick 重注入判定共用同一对象
+REBUILDABLE_TASK_STATES = frozenset({"dispatched", "running",
+                                     "verify_failed", "reopened"})
 FAIL_STREAK_BLOCK = 3  # 连败≥3 自动 blocked（自动边，非手工迁移）
 
 
