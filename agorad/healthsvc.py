@@ -52,8 +52,8 @@ import sys
 import time
 import typing
 
-from agorad.domain import (FAIL_STREAK_BLOCK, Event, REBUILDABLE_TASK_STATES,
-                           Task, epoch_ms)
+from agorad.domain import (FAIL_STREAK_BLOCK, Credential, Event,
+                           REBUILDABLE_TASK_STATES, Task, epoch_ms)
 
 KIND_STALLED = "stalled"
 KIND_ENV_GONE = "env-gone"
@@ -119,9 +119,19 @@ RESUME_BUDGET = 4
 RESUME_PROMPT = ("你上一回合被供应商侧错误中断（非你的过错）。请核对任务目标"
                  "与现场状态，从断点继续推进；若再被打断，服务会按退避自动"
                  "续作；若判断无法继续，post(kind=question) 上报并停手。")
+# Req: F279 双写者停手提示（注入血统游魂会话）：账本 worker 唯一保留，
+# 其余历史持牌会话（宿主重启复活形）不得再动同一工作树
+GHOST_STOP_BODY = ("[agora] {tid}: 停手——本任务 worker 席位已由会话 "
+                   "{worker} 持有（以服务账本为准）。你是该席位的历史会话"
+                   "（宿主重启复活或换号遗留）：不要再修改工作树、不要提交、"
+                   "不要报完工；等待派发方处置或以席位凭据改绑回席。")
+EV_GHOST_STOPPED = "worker_ghost_stopped"  # Req: F279 停手审计事件名
 # Req: F160 连败达限口径（对齐 domain.fail_streak_bump 硬编码；v2 core
 # 禁兄弟 import 故本地字面量，v3 可直接引用域常量）
 _FAIL_STREAK_LIMIT = FAIL_STREAK_BLOCK
+# Req: F279 ghost 免判位＝daemon 身份（镜像 authsvc.ROOT_SID——healthsvc
+# 分层白名单仅 domain，禁兄弟 import，approvalsvc.ROOT_SID_DEFAULT 同款）
+_ROOT_SID = "root"
 
 _ACTIVE = frozenset({"dispatched", "running", "done", "verify_failed",
                      "reopened", "blocked"})
@@ -160,6 +170,7 @@ class TaskRepo(typing.Protocol):
     def append_event(self, ev: Event): ...
     def events_for_task(self, tid) -> list[Event]: ...
     def messages_all(self) -> list: ...
+    def get_credential(self, sid) -> Credential | None: ...  # Req: F279 ghost 面
 
 
 class OcProbe(typing.Protocol):
@@ -251,6 +262,9 @@ class HealthService:
         # tid->(layer, commit, branch)：content-settled 已审备忘（评审环册B——
         # 边沿触发审计，防 merged/closed 驻留任务每轮 tick 重落事件无界增长）
         self._settled_audit = {}
+        # Req: F279 {(tid, ghost_sid)}：停手提示边沿册（内存态，崩溃回退＝
+        # 重告一次）——血统游魂只告一次，防逐 tick 注入刷屏
+        self._ghost_told = set()
 
     # ---- tick 主循环 ----
 
@@ -316,9 +330,46 @@ class HealthService:
         if not oc_down:
             self._resume_scan(tasks, resume_cands)  # Req: F274 先于判僵
             self._stale_scan(tasks, busy)
+            self._ghost_scan(tasks)  # Req: F279 血统游魂停手（双写者择一）
         self._delivery_watch(tasks)  # 与 oc 活性无关
         self._infra_backstop_scan(tasks)  # Req: F130 宽限兜底（同 v2 尾位）
         self._journal_gc_scan()  # Req: F255 账本 gc 探缝（尾位最廉价）
+
+    # ---- Req: F279 血统游魂停手（双写者择一） ----
+
+    def _ghost_scan(self, tasks):
+        """worker 牌血统里仍活的旧持牌会话（宿主重启复活的原会话）对同一
+        工作树是第二写者——账本 worker 唯一保留，向其余注入停手提示
+        （不改工作树/不提交/不报完工）＋worker_ghost_stopped 审计；验证门
+        （done 在 _ACTIVE）同判。探测病逐 ghost 免判（不毒 tick）；跨任务
+        合法 worker（他行在册）与 daemon 身份免判。"""
+        worker_sids = {t.worker_sid for t in tasks.values()}
+        fn = getattr(self._store, "get_credential", None)
+        if not callable(fn):
+            return  # 仓库面缺席（测试桩/异构存储）＝零行为（journal gc 同口径）
+        for tid, t in tasks.items():
+            if t.state not in _ACTIVE or not t.worker_sid:
+                continue
+            cred = fn(t.worker_sid)
+            if cred is None:
+                continue
+            for ghost in cred.lineage:
+                if (ghost == _ROOT_SID or ghost in worker_sids
+                        or (tid, ghost) in self._ghost_told):
+                    continue
+                try:
+                    if not self._oc.alive(ghost):
+                        continue
+                    told = self._oc.inject(ghost, GHOST_STOP_BODY.format(
+                        tid=tid, worker=t.worker_sid))
+                except Exception:
+                    continue  # oc 不可达≠游魂活：本轮免判（tick 主循环同口径）
+                self._ghost_told.add((tid, ghost))
+                with self._store.uow():
+                    self._store.append_event(self._ev(
+                        self._now(), "health", EV_GHOST_STOPPED, tid,
+                        {"ghost": ghost, "worker": t.worker_sid,
+                         "injected": bool(told)}))
 
     # ---- Req: F255 journal 定期 gc ----
 

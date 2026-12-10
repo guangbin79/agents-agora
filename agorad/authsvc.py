@@ -16,6 +16,7 @@ sha256 摘要 hmac.compare_digest 常时比较（不逐字符比对明文牌）�
 血统（F16）：换号 rebind 旧 sid 入血统 FIFO 封顶 16（credential_lineage
 表按 position 有序）；same_lineage＝现持牌血统含历史 sid（message_pull
 血统补拉的判定面）。bind_worker/bind_dispatcher：已占 sid 拒绑（防冒充）、
+血统内回席豁免（F279：前持牌人复活接席，先吊销其换牌所得牌）、
 活动行复检（TOCTOU 终态冻结不覆写）、嵌套子任务 dispatcher_sid 同步覆写、
 死号经 oc alive 探测（oc 不可达≠死免判）、daemon 行（dispatcher_sid=
 "root"）恒不愈合。
@@ -287,8 +288,11 @@ class AuthService:
 
     def bind_worker(self, sid, caller):
         """worker 牌换号自愈：持牌即身份，漂移即改绑。守卫：已占 caller
-        拒绑（防跨任务冒充）；活动行复检（TOCTOU 终态冻结）；嵌套子任务
-        dispatcher_sid 同步覆写（worker_sid 行不串）。返回改绑后 sid。"""
+        拒绑（防跨任务冒充）——Req: F279 血统回席豁免：caller 在 sid 现牌
+        血统内（本席位前持牌人，reinject 改绑所记）＝复活接席，先吊销它
+        换牌所得牌再改绑；血统外持牌照旧拒绑。活动行复检（TOCTOU 终态
+        冻结）；嵌套子任务 dispatcher_sid 同步覆写（worker_sid 行不串）。
+        返回改绑后 sid。"""
         if caller == sid:
             return sid
         if caller == ROOT_SID:
@@ -301,8 +305,13 @@ class AuthService:
             return sid
         with self._store.uow():
             if self._store.get_credential(caller) is not None:
-                return sid  # 事务内复检：caller 已持牌（快照后并发/无任务行
-                # 的 fresh dispatcher）——每 sid 一牌，改绑＝覆写他人牌，拒
+                seat = self._store.get_credential(sid)
+                if seat is None or caller not in seat.lineage:
+                    return sid  # 事务内复检：caller 已持牌（快照后并发/无任务行
+                    # 的 fresh dispatcher）——每 sid 一牌，改绑＝覆写他人牌，拒；
+                    # Req: F279 血统内（上两行未拒）＝前持牌人回席，先吊销
+                    # 其换牌所得牌再落下方改绑，防冒充语义对血统外不变
+                self._store.delete_credential(caller)
             fresh = [self._store.get_task(t.id) for t in tasks
                      if t.worker_sid == sid]
             if not any(t is not None and t.state in _ACTIVE for t in fresh):

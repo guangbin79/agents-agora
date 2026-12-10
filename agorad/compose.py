@@ -32,6 +32,7 @@ Req: F259——wiki 任务页常驻渲染（v2 page_writer 面）已恢复：Tas
 """
 import dataclasses
 import json
+import math
 import os
 import pathlib
 import queue
@@ -57,7 +58,7 @@ from agorad.domain import (Event, REBUILDABLE_TASK_STATES, epoch_ms,
 from agorad.gatedelivery import GateDeliveryService
 from agorad.gateverify import DiskArtifactSink, SpawnTracker  # Req: F206 P0-1
 from agorad.gitstore import BACKEND as GIT_BACKEND, GitStore
-from agorad.healthsvc import HealthService
+from agorad.healthsvc import STALE_AFTER_MS, HealthService
 from agorad.ledger_view import LedgerViewService  # Req: F215
 from agorad.mail import send_email  # Req: F207 邮件三件（core/health.send_email v3 新家）
 from agorad.messaging import MessagingService
@@ -595,6 +596,37 @@ class Recover:
             return False  # 复查：终态不重注入（续修态自 F265 起可重建）
         if expect_wsid is not None and t.worker_sid != expect_wsid:
             return None  # 身份已易主：让位他车道（CAS，与失败区分）
+        # Req: F279 重启复活复核：世代失配（判死证据）与残 record 并存时，
+        # record 仍带新鲜活动（F232 同窗活性口径）＝原会话已被宿主恢复——
+        # 不重建：行世代认回当前世代（免 tick 快道逐轮误判）＋worker_revived
+        # 审计；陈旧/缺席 record＝真死口径照常重建。仅 opencode（容器
+        # exited 物理不可复活，走现状立即重建）。
+        old = t.worker_sid
+        if old and (t.harness or "opencode") == "opencode":
+            fn = getattr(self._oc, "session", None)
+            rec = None
+            if callable(fn):
+                try:
+                    rec = fn(old)
+                except Exception:
+                    rec = None  # 探测病＝无信号（照现状重建）
+            updated = ((rec or {}).get("time") or {}).get("updated")
+            if (isinstance(updated, (int, float)) and math.isfinite(updated)
+                    and self._now() - float(updated) <= STALE_AFTER_MS):
+                gen = worker_generation(self._oc)
+                now = self._now()
+                with self._repo.uow():
+                    fresh = self._repo.get_task(tid)
+                    if (fresh is not None
+                            and fresh.worker_sid == old
+                            and fresh.state in self._REINJECTABLE):
+                        self._repo.upsert_task(dataclasses.replace(
+                            fresh, worker_gen=gen, updated_ms=now))
+                        self._repo.append_event(Event(
+                            seq=0, ts_ms=now, actor="agorad",
+                            event="worker_revived", task=tid,
+                            detail={"worker": old, "gen": gen}))
+                return None  # 复活认回：零 create 零改绑（席位不动）
         try:
             self._gitx.head(t.env_dir)  # 环境在册探针：worktree 已失不盲注
             title = " ".join(str(t.title or tid).splitlines())
@@ -623,7 +655,6 @@ class Recover:
                 wsid = self._oc.create(t.env_dir, boot, model=t.model)
         except Exception:
             return False
-        old = t.worker_sid
         now = self._now()
         # Req: F231 改绑即落当前 oc 世代（判死证据随新 worker 入行；create
         # 后读——错杀方向反向，安全口径同 tasksvc dispatch 记账；非 oc 宿主
