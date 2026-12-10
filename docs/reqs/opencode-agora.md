@@ -300,6 +300,7 @@ v2 全新开发，无数据迁移：任务状态从零开始。`~/plaza` wiki �
 - F267 门内排队取消响应区分——reason=queued 标注排队受理，CLI 对排队退出 0（2026-12-10） → entries/F267.md
 - F269 board 高亮全部失控类别——_KINDS 与 domain ESCALATES 互锁（2026-12-10，ag-37daeb） → entries/F269.md
 - F271 接口面时间单位与游标语义约定成文＋钉测（2026-12-10） → entries/F271.md
+- F277 → entries/F277.md
 - ag-1488c5 审批 outcome 回流闭环——派发方代执行写回 pending→executed＋登记方回流（2026-12-08，HXNativeApp 三案三现） → entries/ag-1488c5.md
 - ag-419ad3 board_tui 桶归属口径对齐服务端——失败桶漂移修复（2026-11-30） → entries/ag-419ad3.md
 - ag-49312d 合并门基线语义——本地严格落后取 origin 基线＋push 直通（收编，2026-11-03，主树累计评审 H-5，8e41a21） → entries/ag-49312d.md
