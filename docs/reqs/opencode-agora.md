@@ -296,6 +296,7 @@ v2 全新开发，无数据迁移：任务状态从零开始。`~/plaza` wiki �
 - F262 技能 external_branch 交付确认口径对齐现行代码（2026-12-10） → entries/F262.md
 - F263 危险工具审批闸 shim 全宿主生效＋BOOT 审批工具名按宿主分流（2026-12-10） → entries/F263.md
 - F265 续修态死会话自动重建续作——verify_failed/reopened 不再只能取消重建（2026-12-10） → entries/F265.md
+- F266 读模型三缺口补齐——明细可写字段露出＋/v3 approvals 投影＋CLI 口径改真（2026-12-10） → entries/F266.md
 - F267 门内排队取消响应区分——reason=queued 标注排队受理，CLI 对排队退出 0（2026-12-10） → entries/F267.md
 - F269 board 高亮全部失控类别——_KINDS 与 domain ESCALATES 互锁（2026-12-10，ag-37daeb） → entries/F269.md
 - F271 接口面时间单位与游标语义约定成文＋钉测（2026-12-10） → entries/F271.md
