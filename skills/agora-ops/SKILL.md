@@ -64,3 +64,14 @@ MCP 路径的 `task_cancel` 无确认门（无 board-tui 式 y/n），确认纪�
 何时值得人看一眼：age 前列且状态非在飞/blocked、last_seen 长期停滞、on_disk 与任务状态矛盾。三者之外勿主动巡检——无外部 cron、无独立扫描进程（巡检恒＝服务内置 health tick：拍人＋nudge＋零产出自动重派梯子）。
 
 > 来源：F5＋F70＋2026-10-28 二批免判口径（busy/in_gate 免判、last_seen 只 worker 刷、done 滞留照拍）＋F15（env 活性融合）＋F28（status 三态）／设计§4.7（doctor 含任务年龄/最后活动排行）＋B6（孤儿永不自动删）／agorad/core/report.py:21-34,129-147,149-172（_env_activity／stale_candidates／doctor_view；孤儿扫描属②期）＋agorad/core/health.py（边沿判僵、stalled 免通知、worker 自检提示、email opt-in）
+
+## 6. 凭据运维——root 牌轮换与会话牌吊销
+
+凭据生命周期两操作只经 root CLI 通道（legacy 根路由内部端点 `/root_rotate`、`/cred_revoke`，不在 MCP 工具面，Req: F268）：
+
+- **轮换 root 牌**：`agora rotate-root`——旧牌即废，新牌只落 `$AGORA_HOME/.agora/root.token`（不进响应体/终端）；退出 0＝已轮换且回读确认，2＝失败。适用：root 牌疑似泄露、交接换牌。轮换后在飞会话不受影响，但持旧 root 牌的窗口（脚本/终端）需换新牌。**粘滞态恢复**：轮换落盘与 DB 提交是两步（并发双轮换或提交败可致 root.token 与 DB 权威牌分裂）——症状＝轮换后 CLI 全线 401；处置＝重启服务即收敛回 DB 权威牌（启动 sweep 回写 root.token），再重试轮换；勿反复盲试。
+- **吊销会话牌**：`agora revoke <sid>`——按 sid 作废该会话全部牌；退出 0＝已吊销，1＝该 sid 无牌（幂等空撤），2＝异常（sid 形态非法/认牌失败/不可达）。适用：会话牌疑似泄露、失控会话断牌。撤牌不断任务：被吊销 worker 的在飞任务取消路径不受影响；中止任务本身走 `task_cancel`（§1）。
+
+权限：均仅 root 牌可用——dispatcher/worker 牌 403 并落 auth_denied 审计；吊销与空撤均落 cred_revoked 审计行，轮换落 root_rotated 事件行（有账可查）。
+
+> 来源：Req: F268／agorad/authsvc.py（rotate_root/revoke_session 唯一生产调用点）／agorad/serverv3.py（/root_rotate、/cred_revoke legacy 根路由）／F260（root CLI 通道先例）

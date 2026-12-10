@@ -296,6 +296,47 @@ def run_enforce(a):
     return 0
 
 
+def _check_sid_shape(sid):
+    """sid 形态校验（F268，agorad/authsvc._check_name 同口径——入口零
+    agorad 导入面故内联同规则）：坏形 exit 2。"""
+    if not sid or "/" in sid or "\\" in sid or not sid.isprintable():
+        raise Fail(f"sid 形态非法: {sid!r}")
+
+
+def run_rotate_root(a):
+    """F268 root 牌轮换 root 通道：薄代理 agorad 既有 /root_rotate 端点——
+    旧牌即废，新牌只落 root.token 文件（不进响应体）。回读 root.token
+    确认新牌（与旧牌不同）后才 exit 0。单跳不重试：任何失败终局 exit 2。
+    会话头同 dispatch/cancel 先例（cred 审计行 actor 记操作者会话）。
+    """
+    base, old = discover()
+    if not old:
+        raise Fail("root 牌缺失")
+    _call(base, old, "/root_rotate", {}, headers=_session_headers())
+    _, new = discover()  # 回读 root.token（服务端已落新牌）
+    if new == old:
+        raise Fail("root.token 回读未见新牌")
+    print("rotate-root: rotated")
+    return 0
+
+
+def run_revoke(a):
+    """F268 按 sid 吊销 root 通道：薄代理 agorad 既有 /cred_revoke 端点
+    （服务端幂等——无牌 sid 回 revoked=false）。sid 形态校验同
+    authsvc._check_name（客户端先行，坏形零 HTTP）。"""
+    base, token = discover()
+    if not token:
+        raise Fail("root 牌缺失")
+    _check_sid_shape(a.sid)
+    r = _call(base, token, "/cred_revoke", {"sid": a.sid},
+              headers=_session_headers())
+    if r.get("revoked"):
+        print(f"revoke {a.sid}: revoked")
+        return 0
+    print(f"revoke {a.sid}: no such credential")
+    return 1
+
+
 def status_view(tid, task, stale_ids, now):
     """F28 三态判读（客户端推导，零服务端新端点）：数据＝/board 单任务视图＋/doctor。
 
@@ -2416,6 +2457,26 @@ def _parser():
     e.add_argument("state", choices=("on", "off"), metavar="on|off",
                    help="on＝开阀（默认态）；off＝关阀（git 仓写拦截整体豁免）")
     e.set_defaults(fn=run_enforce)
+    rr = sub.add_parser(
+        "rotate-root", help="轮换 root 牌（root 通道，F268）",
+        description="root 牌轮换（F268 root 通道）：薄代理 agorad 既有"
+                    " /root_rotate 端点——旧牌即废，新牌只落"
+                    " $AGORA_HOME/.agora/root.token（不进响应体/终端）。",
+        epilog="退出码：0＝已轮换且回读 root.token 确认新牌\n"
+               "2＝失败（认牌失败 401/403/服务拒/不可达/回读未见新牌）",
+        formatter_class=argparse.RawDescriptionHelpFormatter)
+    rr.set_defaults(fn=run_rotate_root)
+    v = sub.add_parser(
+        "revoke", help="按 sid 吊销会话牌（root 通道，F268）",
+        description="按 sid 吊销会话牌（F268 root 通道）：薄代理 agorad 既有"
+                    " /cred_revoke 端点——作废该会话全部牌，幂等（该 sid 无"
+                    "牌＝revoked=false）。sid 形态校验同 authsvc._check_name。",
+        epilog="退出码：0＝已吊销\n1＝该 sid 无牌\n"
+               "2＝异常（sid 形态非法/认牌失败 401/403/服务拒/不可达）",
+        formatter_class=argparse.RawDescriptionHelpFormatter)
+    v.add_argument("sid", metavar="sid",
+                   help="目标会话 id（如 ses_xxx）")
+    v.set_defaults(fn=run_revoke)
     app = sub.add_parser(
         "apply", help="照单落账：按编排单批量建单＋回填 tid＋回读核对 after（缺省 dry-run）",
         description="照单落账（F245，放顶层——orch 族不碰账本）：按 wiki 编排单"

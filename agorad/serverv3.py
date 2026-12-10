@@ -44,6 +44,7 @@ from agorad.contracts import (API_VERSION, CATALOG, ContractError,
 from agorad.adapter import doctor as doctor_view
 from agorad.domain import Event
 from agorad.gatedelivery import dirty_face_warning  # ag-9a680b 派发前脏仓预警
+from agorad.authsvc import ROOT_SID, AuthService  # F268 sid 形态校验/钉死位单源
 from agorad.healthsvc import KIND_STALLED
 from agorad.messaging import parse_noop  # Req: F174 前缀判定
 
@@ -270,7 +271,7 @@ class _V3Handler(BaseHTTPRequestHandler):
         if name == "approval_execute":  # ag-1488c5 代执行写回面（同位：无鉴权）
             return self._approval_execute(body)
         if name not in LEGACY_ROUTES and name not in (
-                "task_nudge", "task_alarm"):
+                "task_nudge", "task_alarm", "root_rotate", "cred_revoke"):
             return self._json(404, {"error": "not found"})
         try:
             sid, role = self._identify()
@@ -278,6 +279,10 @@ class _V3Handler(BaseHTTPRequestHandler):
                 return self._json(200, self._task_nudge(sid, role, body))
             if name == "task_alarm":
                 return self._json(200, self._task_alarm(sid, role, body))
+            if name == "root_rotate":
+                return self._json(200, self._root_rotate(sid, role))
+            if name == "cred_revoke":
+                return self._json(200, self._cred_revoke(sid, role, body))
             v3name, params = adapt_request(name, body, role)
             return self._json(200, self._dispatch(v3name, sid, role, params))
         except ContractError as e:
@@ -742,6 +747,32 @@ class _V3Handler(BaseHTTPRequestHandler):
                     f"manual=1 delivered={str(ok).lower()}")
         return ({"alarmed": True} if ok
                 else {"alarmed": False, "reason": "inject_failed"})
+
+    def _root_rotate(self, sid, role):
+        """F268 root 牌轮换（root-only）：rotate_root 旧牌即废、新牌只落
+        root.token 文件（不进响应体）；root_rotated 事件行在 authsvc 落。"""
+        if role != "root":
+            self._deny(sid, role, "root_rotate", None)
+        self.stack.auth.rotate_root()
+        return {"rotated": True}
+
+    def _cred_revoke(self, sid, role, body):
+        """F268 按 sid 吊销会话牌（root-only）：幂等（无牌 sid 回 False）；
+        吊销与空撤均落 cred_revoked 审计行。sid 形态校验同 _check_name。"""
+        if role != "root":
+            self._deny(sid, role, "cred_revoke", None)
+        target = body.get("sid")
+        if not isinstance(target, str) or not target:
+            raise ContractError("invalid_argument", "缺字段: 'sid'")
+        AuthService._check_name(target)
+        if target == ROOT_SID:  # daemon 身份钉死位（issue 同口径）——root 牌
+            raise ContractError(  # 走 /root_rotate，吊销即根通道自锁
+                "invalid_argument", "root 为 daemon 身份钉死位，轮换走"
+                "/root_rotate", {"sid": target})
+        ok = self.stack.auth.revoke_session(target)
+        self._audit(sid, "cred_revoked", None,
+                    f"sid={target} revoked={str(ok).lower()}")
+        return {"revoked": ok}
 
     def _cred_for_sid(self, body):
         """F25 推改拉面（v2 httpd 平移）：sid＝在飞任务 worker 且牌活→
