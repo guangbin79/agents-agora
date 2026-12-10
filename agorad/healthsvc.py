@@ -34,10 +34,11 @@ NOTIFY_EMAIL）＋邮件缝（emailer 注入，缺省无；Req: F241 邮件面�
 MAIL_ESCALATES 四类——stalled/env-gone/unpublished 仅 notify）；事件审计
 行同 UoW 落账。
 nudge：僵态拍人后 worker 自检提示注入恰一次（F70），失败不重试不阻断拍人。
-断点续作（Req: F274）：worker 会话回合被供应商侧错误打断（尾条 assistant
-带 provider.* error，至多其后一条同型 error 的 idle 收尾）且空闲——按退避
-自动注入「从断点继续」提示（预算封顶，正常活动重置退避；管理期内任务
-免判僵，fail_streak 与 F160 梯子口径不变；预算耗尽销账回落既有梯子）。
+断点续作（Req: F274）：worker 会话回合被供应商侧错误打断（本回合内出现
+provider.* error、其后无 assistant 产出、进度尾为 idle——尾条可不带
+error，判定无序化）且空闲——按退避自动注入「从断点继续」提示（预算
+封顶，正常活动重置退避；管理期内任务免判僵且 F160 让道，fail_streak
+口径不变；预算耗尽销账回落既有梯子）。
 
 驻留龄基线：v3 DeliveryState 无 v2 handoff_at/delivered_at 投影，以任务
 行 updated_ms（awaiting_external/delivered 落账时点）为龄——语义等价
@@ -513,11 +514,12 @@ class HealthService:
                     continue
             if now - ts < gap:
                 continue  # 退避窗内：等产出锚
-            if tid in busy_ids or tid in renudged:
+            if tid in busy_ids or tid in renudged or tid in self._resume:
                 # 窗尽顺延（终闸 B 册）：回合进行中（busy）硬判会撞
                 # redispatch_stalled 的 busy fail-closed→zombie 误报＋梯级
-                # 误消费；本轮刚补 nudge（布防中再入僵）同理给生效窗——
-                # 均不销不拍，下轮再判
+                # 误消费；本轮刚补 nudge（布防中再入僵）同理给生效窗；
+                # Req: F274 续作管理期内 F160 整体让道（不销账，预算耗尽
+                # 销账后照常接管）——均不销不拍，下轮再判
                 continue
             entry = self._nudged.pop(tid)  # 本梯级消费：动作与否都销账（防逐 tick 重拍）
             if t is None or t.state not in _ACTIVE:
@@ -765,14 +767,13 @@ class HealthService:
 
     def _turn_error(self, sid):
         """F274 回合错误探针：回合被供应商侧错误打断 → (进度尾 ts, 错误型)。
-        判据（2026-12-10 派发方实证据修订：限流打断连写多行，带错 idle 后
-        6ms 可再落一条干净 idle——尾条不一定带 error，只看尾条必漏判）：
-        取最近一条真 user 行（[agora] 服务注入语不计边界）之后的本回合，
-        回合内出现过 error.type="provider.*"（assistant 或 idle 均算）、
-        其后无 assistant 产出（已自愈）、且回合进度尾（非 user 记录按
-        created 取 max，同毫秒并列须全为 idle）为 idle → 打断。判定只用
-        max＋并列集合，不依赖端点/seq 序——同毫秒多行不影响裁决。面缺席
-        （测试桩/dsh·pi 投影无 error 域）/读故障＝None fail-open 零行为。"""
+        判据（2026-12-10 派发方实证据：限流打断连写多行，带错 idle 后 6ms
+        可再落干净 idle，尾条不一定带 error——只看尾条必漏判）：本回合
+        （最近真 user 行起，[agora] 服务注入语不计边界）内出现过
+        error.type="provider.*"、其后无 assistant 产出（自愈）、进度尾
+        （非 user 记录 created 取 max，同毫秒并列须全 idle）为 idle→打断。
+        只用 max＋并列集合——不依赖端点/seq 序，同毫秒多行不改裁决。
+        面缺席（桩/dsh·pi 投影无 error 域）/读故障＝None fail-open。"""
         fn = getattr(self._oc, "messages", None)
         if not callable(fn) or not sid:
             return None
@@ -830,13 +831,12 @@ class HealthService:
 
     def _resume_scan(self, tasks, cands):
         """Req: F274 断点续作主扫：空闲∧尾为供应商错误收尾的 worker 会话
-        按退避自动注入「从断点继续」提示；同一中断 episode 连续续作计预算
-        （RESUME_BUDGET 封顶），耗尽销账回落既有升级通道（stalled 拍人→
-        F160 梯，fail_streak 口径不变——管理期内任务在 _stale_scan 免拍，
-        梯子不布防即无从自动重派）。正常活动（任务链新消息/业务行更新）
-        重置退避 deadline、预算不耗；新错误尾（再中断）＝新 episode：预算
-        重置、首档重开。忙碌/死亡/oc 不可达轮不判（cands 外）；终态/
-        worker 易主/除籍出账。"""
+        按退避自动注入「从断点继续」提示；同一 episode 连续续作计预算
+        （RESUME_BUDGET，尝试制——注入失败同烧），耗尽销账＋spent 闩落
+        既有升级通道（stalled→F160 梯，口径不变；管理期内 _stale_scan
+        免拍＋_zombie_scan 让道）。正常活动重置退避 deadline 不耗预算；
+        新错误尾＝新 episode（预算重置、首档重开）。忙碌/死亡/oc_down
+        轮不判；终态/worker 易主/除籍出账。"""
         now = self._now()
         for tid, t in tasks.items():
             book = self._resume.get(tid)
@@ -880,17 +880,19 @@ class HealthService:
                 self._resume.pop(tid, None)
                 self._resume_spent[tid] = err_ts
                 continue
-            if self._resume_inject(tid):
-                self._resume[tid] = (count + 1,
-                                     now + self._resume_gap(count + 1),
-                                     err_ts, wsid, upd_base, msg_base)
-                try:  # 审计尽力而为（F54）：注入已达不回填
-                    with self._store.uow():
-                        self._store.append_event(self._ev(
-                            now, "health", "turn_resume", tid,
-                            {"count": count + 1, "error": err_type}))
-                except Exception:
-                    pass
+            ok = self._resume_inject(tid)
+            # 预算计尝试非仅成功（终闸 B 册：注入面持续失败不得把 stale
+            # 豁免钉死——失败同样烧预算，账销落回既有通道）；审计带结果
+            self._resume[tid] = (count + 1, now + self._resume_gap(count + 1),
+                                 err_ts, wsid, upd_base, msg_base)
+            try:  # 审计尽力而为（F54）
+                with self._store.uow():
+                    self._store.append_event(self._ev(
+                        now, "health", "turn_resume", tid,
+                        {"count": count + 1, "error": err_type,
+                         "injected": bool(ok)}))
+            except Exception:
+                pass
         for tid in [k for k in self._resume if k not in tasks]:
             del self._resume[tid]  # 除籍出账（防长驻无界增长）
         for tid in [k for k in self._resume_spent if k not in tasks]:

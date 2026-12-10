@@ -95,13 +95,14 @@ class OcStub:
         self.sessions = {}
         self.msgs = {}
         self.injects = []
+        self.inject_fails = False
 
     def session(self, sid):
         return self.sessions.get(sid)
 
     def inject(self, sid, text):
         self.injects.append((sid, text))
-        return True
+        return not self.inject_fails
 
     def messages(self, sid):
         return self.msgs.get(sid, [])
@@ -323,3 +324,38 @@ class TestAutoResume(_Base):  # Req: F274 断言清单 a–g
             self.health.tick()
         self.assertEqual(self.resumes(), [])
         self.assertEqual(self.events(tid, "turn_resume"), [])
+
+    def test_j_zombie_ladder_defers_while_managed(self):
+        # Req: F274 终闸 W1：先拍僵布防（F160）后被打断——管理期内
+        # zombie 梯让道（不销账不重派不计连败），预算耗尽前 fail_streak 不动
+        tid = self.seed()
+        self.oc.sessions[WORKER] = {"time": {"created": 0, "updated": 0,
+                                             "idle": 0}}
+        self.clock.ms += 30 * MIN
+        self.health.tick()  # 现状：僵态拍人＋nudge＋F160 布防
+        self.assertIn(tid, self.health._nudged)
+        self.err_tail(tid, self.clock.ms)  # worker 自检回合被限流打断
+        self.health.tick()
+        self.assertIn(tid, self.health._resume)  # 续作接管
+        self.clock.ms += 30 * MIN  # 越过 F160 布防窗（首档 20min）
+        self.health.tick()
+        self.assertEqual(self.events(tid, "auto_redispatch"), [])
+        self.assertEqual(self.store.get_task(tid).fail_streak, 0)
+        self.assertIn(tid, self.health._nudged)  # 布防保留顺延，未销账
+
+    def test_k_inject_failure_burns_budget_no_leak(self):
+        # Req: F274 终闸 W2：注入面持续失败——尝试制预算照烧，账销＋闩
+        # ＋落回既有通道，豁免不永久、失败不静默（审计带 injected=False）
+        tid = self.seed()
+        self.err_tail(tid, self.clock.ms)
+        self.oc.inject_fails = True
+        for _ in range(RESUME_BUDGET + 2):
+            self.clock.ms += 30 * MIN
+            self.health.tick()
+        self.assertNotIn(tid, self.health._resume)
+        self.assertTrue(self.health._resume_spent)  # 闩在案
+        self.assertIn(KIND_STALLED, self.esc_kinds(tid))  # 既有升级通道
+        evs = [e for e in self.store.events_for_task(tid)
+               if e.event == "turn_resume"]
+        self.assertEqual(len(evs), RESUME_BUDGET)  # 尝试全留痕
+        self.assertTrue(all(not e.detail.get("injected") for e in evs))
