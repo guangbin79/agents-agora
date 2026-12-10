@@ -61,7 +61,8 @@ from agorad.healthsvc import HealthService
 from agorad.ledger_view import LedgerViewService  # Req: F215
 from agorad.mail import send_email  # Req: F207 邮件三件（core/health.send_email v3 新家）
 from agorad.messaging import MessagingService
-from agorad.tasksvc import TaskService, worker_generation  # Req: F231 reinject 世代记账
+# Req: F231 reinject 世代记账；F276 冻结句同源常量
+from agorad.tasksvc import BOOT_DONE_FREEZE, TaskService, worker_generation
 from agorad.timersvc import TimerService
 
 # F32 门环境消毒（压缩版）：剥服务自身态变量后显式副本传子进程
@@ -508,7 +509,8 @@ class Recover:
                     "继续任务页目标；done 前跑评审环出锚（.review-loop 双件），"
                     "post(kind=done, body=完整40位commit sha 纯串，无前缀无附言"
                     "——结论文本另发 kind=note)；零新增提交走 no-op 申报"
-                    "（question，body=no-op: 开头）")
+                    # Req: F276 done 后冻结协议（与首派 boot 同源一句）
+                    f"（question，body=no-op: 开头）\n{BOOT_DONE_FREEZE}")
             if t.state in ("verify_failed", "reopened"):
                 # Req: F265 续修态重建：说明当前状态＋提示补拉验证输出
                 boot += (f"\nstate: {t.state}（续修态）——先 check_mail "

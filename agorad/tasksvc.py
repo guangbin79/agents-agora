@@ -86,6 +86,13 @@ EV_WAIT_CLEARED = "wait_cleared"
 EV_WAIT_RESOLVED = "wait_resolved"
 EV_DEPENDENCY_STOPPED = "dependency_stopped"
 
+# Req: F276 done 后冻结协议——报完工（post(kind=done)）即工作树冻结；
+# 首派 BOOT 与 reinject BOOT 同源一句（compose.Recover.reinject 引用本
+# 常量），防两处文案漂移。
+BOOT_DONE_FREEZE = ("冻结: post(kind=done) 之后工作树即冻结——不再改文件、"
+                    "不再提交；评审环若在完工后再注入新一轮评审，直接结束"
+                    "回合，确有增量发现用 post(kind=note) 报备由派发方裁定")
+
 
 def _bad_timeout(v):
     """F51：正整数秒（bool 是 int 子类显式排除）；界按硬顶系数收。"""
@@ -579,6 +586,8 @@ class TaskService:
                 "交付: 结束前跑评审环出锚（.review-loop/.last-reviewed==分支HEAD 且 .review-base 在案），"
                 "post(kind=done, body=完整40位commit sha 纯串，无前缀无附言——结论文本另发 kind=note)；"
                 "零新增提交走 no-op 申报（question，body=no-op: 开头）\n"
+                # Req: F276 done 后冻结协议（首派与 reinject 同源一句）
+                f"{BOOT_DONE_FREEZE}\n"
                 f"goal: {t.goal}")
         try:
             # Req: F184/F191 harness 分流：非 opencode 走带 harness 面（
