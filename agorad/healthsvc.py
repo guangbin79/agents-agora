@@ -34,6 +34,10 @@ NOTIFY_EMAIL）＋邮件缝（emailer 注入，缺省无；Req: F241 邮件面�
 MAIL_ESCALATES 四类——stalled/env-gone/unpublished 仅 notify）；事件审计
 行同 UoW 落账。
 nudge：僵态拍人后 worker 自检提示注入恰一次（F70），失败不重试不阻断拍人。
+断点续作（Req: F274）：worker 会话回合被供应商侧错误打断（尾条 assistant
+带 provider.* error，至多其后一条同型 error 的 idle 收尾）且空闲——按退避
+自动注入「从断点继续」提示（预算封顶，正常活动重置退避；管理期内任务
+免判僵，fail_streak 与 F160 梯子口径不变；预算耗尽销账回落既有梯子）。
 
 驻留龄基线：v3 DeliveryState 无 v2 handoff_at/delivered_at 投影，以任务
 行 updated_ms（awaiting_external/delivered 落账时点）为龄——语义等价
@@ -105,6 +109,15 @@ CAP_MS = 86_400_000                  # 退避封顶 24h
 EXT_STALE_AFTER_MS = 30 * 60 * 1000  # awaiting_external 驻留超龄阈
 UNPUBLISHED_AFTER_MS = 60 * 60 * 1000  # managed 未出版超龄阈
 INFRA_GRACE_MS = 30 * 60 * 1000      # Req: F130 宽限窗缺省 1800s
+# Req: F274 断点续作退避：首档 2min（限流窗分钟级起，先给自愈留窗）、
+# 逐档 ×4、30min 封顶；预算 4 次（约 70min 静默续作窗，耗尽销账回落
+# F160 既有梯子——stalled 拍人→nudge→zombie 兜底，连败口径不变）
+RESUME_GAP0_MS = 2 * 60 * 1000
+RESUME_CAP_MS = 30 * 60 * 1000
+RESUME_BUDGET = 4
+RESUME_PROMPT = ("你上一回合被供应商侧错误中断（非你的过错）。请核对任务目标"
+                 "与现场状态，从断点继续推进；若再被打断，服务会按退避自动"
+                 "续作；若判断无法继续，post(kind=question) 上报并停手。")
 # Req: F160 连败达限口径（对齐 domain.fail_streak_bump 硬编码；v2 core
 # 禁兄弟 import 故本地字面量，v3 可直接引用域常量）
 _FAIL_STREAK_LIMIT = FAIL_STREAK_BLOCK
@@ -227,6 +240,13 @@ class HealthService:
         # ag-d17587 修正）；状态迁移离集/产出/换 worker/动作即销账
         # （仅 touch/busy 新鲜化离集不销——窗尽照判；崩溃回退＝梯子从头爬）
         self._nudged = {}
+        # Req: F274 断点续作账（内存态，崩溃回退＝episode 重开）：tid ->
+        # (已注入次数, 下次注入 deadline, 错误尾 ts, 布防时 worker_sid,
+        # 业务行 updated 基线, 任务链消息 ts 基线)——正常活动重置 deadline
+        self._resume = {}
+        # 预算耗尽闩（tid -> 耗尽时错误尾 ts）：同一错误尾不再重臂新
+        # episode；尾消（自愈）或新尾（再中断）即失效
+        self._resume_spent = {}
         # tid->(layer, commit, branch)：content-settled 已审备忘（评审环册B——
         # 边沿触发审计，防 merged/closed 驻留任务每轮 tick 重落事件无界增长）
         self._settled_audit = {}
@@ -254,6 +274,7 @@ class HealthService:
         tasks = {t.id: t for t in self._store.tasks_all()}
         oc_down = False
         busy = set()  # updated>idle＝回合进行中：本轮免判（doctor 口径减 busy）
+        resume_cands = {}  # Req: F274 空闲会话快照（断点续作探针原料）
         for tid, t in tasks.items():
             if t.state not in _ACTIVE or not t.worker_sid:
                 continue
@@ -289,7 +310,10 @@ class HealthService:
                 tm = data.get("time") or {}  # 缺形状→不 busy→照判（安全回退）
                 if (tm.get("updated") or 0) > (tm.get("idle") or 0):
                     busy.add(tid)
+                else:
+                    resume_cands[tid] = data  # Req: F274 空闲：续作候选
         if not oc_down:
+            self._resume_scan(tasks, resume_cands)  # Req: F274 先于判僵
             self._stale_scan(tasks, busy)
         self._delivery_watch(tasks)  # 与 oc 活性无关
         self._infra_backstop_scan(tasks)  # Req: F130 宽限兜底（同 v2 尾位）
@@ -402,8 +426,9 @@ class HealthService:
                         for x in tasks.values())
         cand = set()
         for tid, t in tasks.items():
-            if tid in busy or t.state not in _STALE_STATES or t.gate.in_gate:
-                continue
+            if tid in busy or tid in self._resume \
+                    or t.state not in _STALE_STATES or t.gate.in_gate:
+                continue  # Req: F274 续作管理期内免判僵（梯子不布防不误计）
             if t.gate.gate_resource and t.gate.gate_resource.get("waiting"):
                 continue
             if t.waiting_on and t.state == "running":
@@ -729,6 +754,147 @@ class HealthService:
         except (TypeError, ValueError):  # 坏 ts＝缺 ts：0 收敛不炸 tick
             return 0
         return v if math.isfinite(v) else 0  # nan/inf 绕得过 float()——同归 0
+
+    # ---- Req: F274 断点续作（供应商错误打断回合的自动恢复面） ----
+
+    def _resume_gap(self, count):
+        """已注入 count 次后的再注入退避（ms）：count=0 即首档 2min，此后
+        逐档 ×4 封顶 30min（_gap 同构；上限独立——续作窗远短于僵态梯子
+        退避）。"""
+        return min(RESUME_GAP0_MS * 4 ** min(count, 15), RESUME_CAP_MS)
+
+    def _turn_error(self, sid):
+        """F274 回合错误探针：回合被供应商侧错误打断 → (进度尾 ts, 错误型)。
+        判据（2026-12-10 派发方实证据修订：限流打断连写多行，带错 idle 后
+        6ms 可再落一条干净 idle——尾条不一定带 error，只看尾条必漏判）：
+        取最近一条真 user 行（[agora] 服务注入语不计边界）之后的本回合，
+        回合内出现过 error.type="provider.*"（assistant 或 idle 均算）、
+        其后无 assistant 产出（已自愈）、且回合进度尾（非 user 记录按
+        created 取 max，同毫秒并列须全为 idle）为 idle → 打断。判定只用
+        max＋并列集合，不依赖端点/seq 序——同毫秒多行不影响裁决。面缺席
+        （测试桩/dsh·pi 投影无 error 域）/读故障＝None fail-open 零行为。"""
+        fn = getattr(self._oc, "messages", None)
+        if not callable(fn) or not sid:
+            return None
+        try:
+            rows = fn(sid)
+        except Exception:
+            return None
+        if not isinstance(rows, list):
+            return None
+        seen, real_user_ts = [], None
+        for m in rows:
+            if not isinstance(m, dict):
+                continue
+            tm = m.get("time")
+            ts = tm.get("created") if isinstance(tm, dict) else None
+            if not (isinstance(ts, (int, float)) and math.isfinite(ts)):
+                continue
+            typ = m.get("type") or m.get("role")
+            if typ == "user":
+                text = m.get("text")
+                if not (isinstance(text, str)
+                        and text.startswith("[agora] ")) \
+                        and (real_user_ts is None or ts > real_user_ts):
+                    real_user_ts = ts
+                continue  # user 行定边界，不入回合进度
+            err = m.get("error")
+            et = err.get("type") if isinstance(err, dict) else None
+            seen.append((ts, typ, et))
+        turn = [r for r in seen
+                if real_user_ts is None or r[0] > real_user_ts]
+        errs = [(ts, et) for ts, typ, et in turn
+                if isinstance(et, str) and et.startswith("provider.")]
+        if not errs:
+            return None
+        err_ts, err_type = max(errs)
+        if any(typ == "assistant" and ts > err_ts for ts, typ, _ in turn):
+            return None  # 错误后已有 assistant 产出＝已自愈，不续作
+        tail_ts = max(ts for ts, _, _ in turn)
+        if not all(typ == "idle" for ts, typ, _ in turn if ts == tail_ts):
+            return None  # 进度尾非 idle（进行中/中止形）＝非打断尾
+        return tail_ts, err_type
+
+    def _resume_inject(self, tid):
+        """续作注入（独立包裹语，区别僵态自检/dispatcher prompt 两面）；
+        无 worker/注入异常 False（同轮不重试，下个退避窗再试）。"""
+        t = self._store.get_task(tid)
+        wsid = t.worker_sid if t is not None else None
+        if not wsid:
+            return False
+        try:
+            return bool(self._oc.inject(
+                wsid, f"[agora] 断点续作（任务 {tid}）：{RESUME_PROMPT}"))
+        except Exception:
+            return False
+
+    def _resume_scan(self, tasks, cands):
+        """Req: F274 断点续作主扫：空闲∧尾为供应商错误收尾的 worker 会话
+        按退避自动注入「从断点继续」提示；同一中断 episode 连续续作计预算
+        （RESUME_BUDGET 封顶），耗尽销账回落既有升级通道（stalled 拍人→
+        F160 梯，fail_streak 口径不变——管理期内任务在 _stale_scan 免拍，
+        梯子不布防即无从自动重派）。正常活动（任务链新消息/业务行更新）
+        重置退避 deadline、预算不耗；新错误尾（再中断）＝新 episode：预算
+        重置、首档重开。忙碌/死亡/oc 不可达轮不判（cands 外）；终态/
+        worker 易主/除籍出账。"""
+        now = self._now()
+        for tid, t in tasks.items():
+            book = self._resume.get(tid)
+            if t.state not in _ACTIVE or not t.worker_sid:
+                self._resume.pop(tid, None)  # 终态/除籍出账
+                self._resume_spent.pop(tid, None)
+                continue
+            if book is not None and book[3] != t.worker_sid:
+                self._resume.pop(tid, None)  # worker 易主：他车道接管
+                book = None
+            if tid not in cands:
+                continue  # busy/死亡：本轮不判（不误伤，现状口径）
+            hit = self._turn_error(t.worker_sid)
+            if hit is None:
+                self._resume.pop(tid, None)  # 错误尾已消＝episode 收口
+                self._resume_spent.pop(tid, None)  # 闩随尾消失效
+                continue
+            err_ts, err_type = hit
+            if (book is None or err_ts > book[2]) \
+                    and self._resume_spent.get(tid) != err_ts:
+                # 首次中断／再中断（新错误尾）：预算重置、首档等待
+                self._resume_spent.pop(tid, None)
+                self._resume[tid] = (0, now + RESUME_GAP0_MS, err_ts,
+                                     t.worker_sid, t.updated_ms or 0,
+                                     self._task_msg_ts(tid) or 0)
+                continue
+            if book is None:
+                continue  # 预算耗尽闩在案：同尾不再续作（已落既有通道）
+            count, next_ms, _ets, wsid, upd_base, msg_base = book
+            if now < next_ms:
+                continue
+            msg_ts = self._task_msg_ts(tid) or 0
+            if msg_ts > msg_base or (t.updated_ms or 0) > upd_base:
+                # 正常活动：退避重置（deadline 自当下重开）
+                self._resume[tid] = (count, now + self._resume_gap(count),
+                                     err_ts, wsid, t.updated_ms or 0, msg_ts)
+                continue
+            if count >= RESUME_BUDGET:
+                # 预算耗尽：销账回落既有升级通道（本轮 stale 照常拍）；闩
+                # 记该错误尾——同尾不重臂新 episode（下轮直接免判）
+                self._resume.pop(tid, None)
+                self._resume_spent[tid] = err_ts
+                continue
+            if self._resume_inject(tid):
+                self._resume[tid] = (count + 1,
+                                     now + self._resume_gap(count + 1),
+                                     err_ts, wsid, upd_base, msg_base)
+                try:  # 审计尽力而为（F54）：注入已达不回填
+                    with self._store.uow():
+                        self._store.append_event(self._ev(
+                            now, "health", "turn_resume", tid,
+                            {"count": count + 1, "error": err_type}))
+                except Exception:
+                    pass
+        for tid in [k for k in self._resume if k not in tasks]:
+            del self._resume[tid]  # 除籍出账（防长驻无界增长）
+        for tid in [k for k in self._resume_spent if k not in tasks]:
+            del self._resume_spent[tid]
 
     # ---- Req: F130 verify_infra 驻留宽限兜底（v2 _infra_backstop_scan 平移） ----
 
