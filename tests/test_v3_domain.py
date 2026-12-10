@@ -185,7 +185,7 @@ class TestDeliveryPolicy(unittest.TestCase):
                 (domain.Delivery.NOTIFY_EMAIL, True, False), kind)
 
     def test_loud_escalates_wake(self):
-        for kind in ("quality", "gatefiles", "reinject-fail",
+        for kind in ("quality", "reinject-fail",  # F269 去 gatefiles 死成员
                      "dispatcher-dead"):
             d = POLICY.decision("escalate", escalate_kind=kind)
             self.assertEqual((d.mode, d.email), (domain.Delivery.WAKE, False),

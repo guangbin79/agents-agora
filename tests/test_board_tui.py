@@ -155,6 +155,13 @@ class TestBuildRows(unittest.TestCase):
         events = [r for r in rows if r.kind == "event"]
         self.assertEqual([r.note for r in events],
                          ["quality", "dispatcher-dead", "stalled"])
+        # F269 新收编三类：账本实存 70 unpublished／2 external-stale 曾不亮
+        ev2 = [{"event": "escalate", "task": "t1", "kind": k}
+               for k in ("zombie", "external-stale", "unpublished")]
+        rows = build_rows(snap(t1=trow()), ev2, now=NOW)
+        events = [r for r in rows if r.kind == "event"]
+        self.assertEqual([r.note for r in events],
+                         ["zombie", "external-stale", "unpublished"])
         self.assertTrue(all(r.domain == "warn" for r in events))
         self.assertEqual(events[0].tid, "t1")  # 紧随其任务行
 

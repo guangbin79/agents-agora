@@ -462,7 +462,7 @@ class DeliveryPolicy:
                                  "verify-infra", "external-stale",
                                  "unpublished", "zombie"})
     ESCALATES = QUIET_ESCALATES | frozenset(
-        {"quality", "gatefiles", "reinject-fail", "dispatcher-dead"})
+        {"quality", "reinject-fail", "dispatcher-dead"})  # F269 去死成员 gatefiles（全仓无生产者）
     # 终态邮件集（F63）；60s 窗只吞 merged→closed 门尾相邻对
     TERMINAL_EMAIL_STATES = frozenset({"merged", "closed", "blocked", "cancelled"})
     EMAIL_WINDOW_S = 60
