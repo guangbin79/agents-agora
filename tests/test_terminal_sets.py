@@ -57,6 +57,29 @@ def _assign_value_lines(py, name):
     return lines
 
 
+def _state_notin_triples(py):
+    """行级豁免锚：文件内形如 `<name>.state not in (<冻结三态>)` 的
+    Compare 比较元组行号集。只锚既有同形位点（结构定位，抗行漂移）；
+    折算收编后此集自然清空，同文件新增位点不入豁免（守卫照抓）。"""
+    tree = ast.parse(py.read_text(encoding="utf-8"))
+    out = set()
+    for node in ast.walk(tree):
+        if not (isinstance(node, ast.Compare) and len(node.ops) == 1
+                and isinstance(node.ops[0], ast.NotIn)):
+            continue
+        if not (isinstance(node.left, ast.Attribute)
+                and node.left.attr == "state"):
+            continue
+        for comp in node.comparators:
+            if not isinstance(comp, (ast.Tuple, ast.Set, ast.List)):
+                continue
+            vals = [e.value for e in comp.elts
+                    if isinstance(e, ast.Constant)]
+            if len(comp.elts) == len(vals) == 3 and set(vals) == _FROZEN:
+                out.add(comp.lineno)
+    return out
+
+
 class TestSourceGuard(unittest.TestCase):
     """Req: F270 (a)——冻结三态字面量零副本（定义处＋显式豁免除外）。"""
 
@@ -71,9 +94,11 @@ class TestSourceGuard(unittest.TestCase):
                    for ln in _assign_value_lines(
                        ROOT / "agorad" / "tasksvc.py", "_AFTER_OK")}
         # F270 边界：serverv3.py no-op 归档同值元组——paths 未含
-        # serverv3.py，越界未批；收编前此文件禁止新增第二处
-        exempt |= {hit for hit in _triple_containers(
-            ROOT / "agorad" / "serverv3.py")}
+        # serverv3.py，越界未批；行级精确豁免只锚既有位点（结构定位），
+        # 收编前同文件其他新增位点不入豁免（守卫照抓）
+        exempt |= {("agorad/serverv3.py", ln)
+                   for ln in _state_notin_triples(
+                       ROOT / "agorad" / "serverv3.py")}
         hits = []
         for py in sorted((ROOT / "agorad").rglob("*.py")):
             hits.extend(_triple_containers(py))
