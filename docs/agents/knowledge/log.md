@@ -60,3 +60,6 @@
 ## [2026-12-10] ingest | interface-surfaces
 - 接口审计收尾沉淀（Req: F273，ag-1e5497）：modules/interface-surfaces.md 新页——接口面清单（MCP 25 工具＝22 canonical＋3 别名、HTTP 三面、CLI 16 动词、TUI、插件与 shim、文件与配置面、能力可达矩阵）、正交/闭合/自洽三标尺取证法、Bug 经验 19 条（F259–F272＋F274/F276–F279，症状/根因/修法/预防）、决策 5 条（F259/F260/F264/F268/F271 派发方裁定）、低优先 13 条＋执行期缺口 5 条（以部署为生效前提）；index 冲突标记两处（12+1 工具面、维护者 enforce 通道）＋模块行登记；三个模块页加 See also
 - Types: Module Info/Strategy/Bug Experience/Decision
+- [2026-12-10] fix | interface-surfaces
+- 断点续作「唤醒即被拒」烧预算退避递增落地（Req: F280，ag-aa2c9b）：healthsvc _resume_scan 续作账记注入时刻＋_progress_since 产出探针——注入后零成功产出的新错误尾不再重臂（尝试照算退避续走，仅前移错误尾；闩后零产出同样不重臂），有进展才重置预算回首档，耗尽销账落闩回落既有梯子；interface-surfaces.md 该缺口条目标注已修复（待部署生效）＋「生效前提」按派发方更正 x1b 改为已核实部署事实（18:57 重启，service.json started=18:57:46、载荷 mtime 18:57:36）
+- Types: Bug Experience

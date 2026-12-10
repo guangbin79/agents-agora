@@ -867,6 +867,32 @@ class HealthService:
             return None  # 进度尾非 idle（进行中/中止形）＝非打断尾
         return tail_ts, err_type
 
+    def _progress_since(self, sid, ts):
+        """Req: F280 注入时刻起有无成功产出（非错误 assistant 行或工具
+        调用）——续作尝试「被拒」与「有进展」的分界。面缺席/读故障＝
+        None（fail-open：不误判被拒，宁漏杀不误杀同款）。"""
+        fn = getattr(self._oc, "messages", None)
+        if not callable(fn) or not sid:
+            return None
+        try:
+            rows = fn(sid)
+        except Exception:
+            return None
+        if not isinstance(rows, list):
+            return None
+        for m in rows:
+            if not isinstance(m, dict):
+                continue
+            tm = m.get("time")
+            t = tm.get("created") if isinstance(tm, dict) else None
+            if not (isinstance(t, (int, float)) and math.isfinite(t)) \
+                    or t <= ts:
+                continue
+            typ = m.get("type") or m.get("role")
+            if typ in ("assistant", "tool") and not m.get("error"):
+                return True
+        return False
+
     def _resume_inject(self, tid):
         """续作注入（独立包裹语，区别僵态自检/dispatcher prompt 两面）；
         无 worker/注入异常 False（同轮不重试，下个退避窗再试）。"""
@@ -886,8 +912,10 @@ class HealthService:
         （RESUME_BUDGET，尝试制——注入失败同烧），耗尽销账＋spent 闩落
         既有升级通道（stalled→F160 梯，口径不变；管理期内 _stale_scan
         免拍＋_zombie_scan 让道）。正常活动重置退避 deadline 不耗预算；
-        新错误尾＝新 episode（预算重置、首档重开）。忙碌/死亡/oc_down
-        轮不判；终态/worker 易主/除籍出账。"""
+        有进展的再中断＝新 episode（Req: F280：自上次注入起无成功产出
+        的「唤醒即被拒」不重臂——尝试照算、退避续走，仅前移错误尾；
+        闩后新尾零产出同样不重臂）。忙碌/死亡/oc_down 轮不判；
+        终态/worker 易主/除籍出账。"""
         now = self._now()
         for tid, t in tasks.items():
             book = self._resume.get(tid)
@@ -908,22 +936,35 @@ class HealthService:
             err_ts, err_type = hit
             if (book is None or err_ts > book[2]) \
                     and self._resume_spent.get(tid) != err_ts:
-                # 首次中断／再中断（新错误尾）：预算重置、首档等待
+                if book is not None and book[6] is not None and \
+                        self._progress_since(t.worker_sid,
+                                             book[6]) is False:
+                    # Req: F280 被拒：注入后新错误尾且零成功产出——尝试
+                    # 照算（预算/退避不重置），仅前移错误尾
+                    self._resume[tid] = book[:2] + (err_ts,) + book[3:]
+                    continue
+                if book is None and self._resume_spent.get(tid) is not None \
+                        and self._progress_since(
+                            t.worker_sid,
+                            self._resume_spent.get(tid)) is False:
+                    continue  # Req: F280 闩后新尾零产出：不重臂（豁免已解除）
+                # 首次中断／有进展的再中断（新错误尾）：预算重置、首档等待
                 self._resume_spent.pop(tid, None)
                 self._resume[tid] = (0, now + RESUME_GAP0_MS, err_ts,
                                      t.worker_sid, t.updated_ms or 0,
-                                     self._task_msg_ts(tid) or 0)
+                                     self._task_msg_ts(tid) or 0, None)
                 continue
             if book is None:
                 continue  # 预算耗尽闩在案：同尾不再续作（已落既有通道）
-            count, next_ms, _ets, wsid, upd_base, msg_base = book
+            count, next_ms, _ets, wsid, upd_base, msg_base, inj_ts = book
             if now < next_ms:
                 continue
             msg_ts = self._task_msg_ts(tid) or 0
             if msg_ts > msg_base or (t.updated_ms or 0) > upd_base:
                 # 正常活动：退避重置（deadline 自当下重开）
                 self._resume[tid] = (count, now + self._resume_gap(count),
-                                     err_ts, wsid, t.updated_ms or 0, msg_ts)
+                                     err_ts, wsid, t.updated_ms or 0, msg_ts,
+                                     inj_ts)
                 continue
             if count >= RESUME_BUDGET:
                 # 预算耗尽：销账回落既有升级通道（本轮 stale 照常拍）；闩
@@ -935,7 +976,7 @@ class HealthService:
             # 预算计尝试非仅成功（终闸 B 册：注入面持续失败不得把 stale
             # 豁免钉死——失败同样烧预算，账销落回既有通道）；审计带结果
             self._resume[tid] = (count + 1, now + self._resume_gap(count + 1),
-                                 err_ts, wsid, upd_base, msg_base)
+                                 err_ts, wsid, upd_base, msg_base, now)
             try:  # 审计尽力而为（F54）
                 with self._store.uow():
                     self._store.append_event(self._ev(

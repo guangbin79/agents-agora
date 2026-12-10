@@ -359,3 +359,83 @@ class TestAutoResume(_Base):  # Req: F274 断言清单 a–g
                if e.event == "turn_resume"]
         self.assertEqual(len(evs), RESUME_BUDGET)  # 尝试全留痕
         self.assertTrue(all(not e.detail.get("injected") for e in evs))
+
+
+class TestRejectedAfterWake(_Base):  # Req: F280 唤醒后即被拒面
+    def reject(self, at):
+        """Req: F280 唤醒即被拒：续作回合刚起就被供应商拒绝（新错误尾，
+        自注入起无成功产出）；会话仍空闲（updated==idle）。"""
+        self.oc.sessions[WORKER]["time"] = {"created": 0, "updated": at + 16,
+                                            "idle": at + 16}
+        self.oc.msgs[WORKER] = [idle_ok(at + 16), idle_err(at + 10),
+                                asst_err(at)] + self.oc.msgs[WORKER]
+
+    def test_a_rejected_burns_budget_with_backoff(self):  # Req: F280 a
+        tid = self.seed()
+        t0 = self.clock.ms
+        self.err_tail(tid, t0)
+        self.health.tick()  # 布防：首档自当下起算
+        fires = []
+        for _ in range(120):  # 2h 以 1min 步进回放（派发方证据场景一）
+            self.clock.ms += MIN
+            self.health.tick()
+            if len(self.resumes()) > len(fires):
+                fires.append(self.clock.ms)
+                self.reject(self.clock.ms + 30_000)  # 唤醒 30s 即被拒
+        self.assertEqual(len(fires), RESUME_BUDGET)  # 注入停在预算值
+        self.assertEqual(fires[0] - t0, 2 * MIN)  # 首档布防窗
+        self.assertEqual([b - a for a, b in zip(fires, fires[1:])],
+                         [8 * MIN, 30 * MIN, 30 * MIN])  # 退避递增封顶
+        evs = [e.detail["count"] for e in self.store.events_for_task(tid)
+               if e.event == "turn_resume"]  # Req: F280 f 尝试序号
+        self.assertEqual(evs, [1, 2, 3, RESUME_BUDGET])
+        self.assertNotIn(tid, self.health._resume)  # 耗尽销账
+        self.assertTrue(self.health._resume_spent)  # 耗尽闩落
+
+    def test_b_stale_resumes_after_exhaustion(self):  # Req: F280 b
+        tid = self.seed()
+        self.err_tail(tid, self.clock.ms)
+        fired = 0
+        for _ in range(120):
+            self.clock.ms += MIN
+            self.health.tick()
+            if len(self.resumes()) > fired:
+                fired = len(self.resumes())
+                self.reject(self.clock.ms + 30_000)
+        self.assertEqual(fired, RESUME_BUDGET)  # 2h 内耗尽（非无限续作）
+        self.assertNotIn(tid, self.health._resume)  # 管理期豁免解除
+        self.assertIn(KIND_STALLED, self.esc_kinds(tid))  # 判僵照常拍
+        self.assertIn(tid, self.health._nudged)  # F160 梯子布防
+        for _ in range(30):  # 耗尽后持续被拒：不重臂新 episode
+            self.clock.ms += MIN
+            self.health.tick()
+            self.reject(self.clock.ms + 30_000)
+        self.assertEqual(len(self.resumes()), RESUME_BUDGET)
+
+    def test_c_progress_resets_budget_and_backoff(self):  # Req: F280 c
+        tid = self.seed()
+        t0 = self.clock.ms
+        self.err_tail(tid, t0)
+        self.health.tick()  # 布防
+        self.clock.ms += 2 * MIN
+        self.health.tick()  # 注入 #1
+        self.assertEqual(len(self.resumes()), 1)
+        mid = self.clock.ms + MIN  # 唤醒后有成功产出，随后再被打断
+        self.oc.sessions[WORKER]["time"] = {"created": 0, "updated": mid + 40,
+                                            "idle": mid + 40}
+        self.oc.msgs[WORKER] = [idle_err(mid + 40), asst_err(mid + 30),
+                                asst_ok(mid)]
+        self.clock.ms += 3 * MIN
+        self.health.tick()  # 扫到新错误尾：有进展＝新一轮（重置）
+        self.clock.ms += 2 * MIN
+        self.health.tick()
+        self.assertEqual(len(self.resumes()), 2)  # 重置后首档到期即注入
+        t2 = self.clock.ms
+        self.reject(t2 + 30_000)  # #2 后再被拒（自注入起无产出）
+        for _ in range(7):
+            self.clock.ms += MIN
+            self.health.tick()
+        self.assertEqual(len(self.resumes()), 2)  # 被拒不重置：2min 窗不注入
+        self.clock.ms += MIN  # ×4 退避到期
+        self.health.tick()
+        self.assertEqual(len(self.resumes()), 3)

@@ -2,7 +2,10 @@
 
 > Last updated: 2026-12-10
 > 收尾沉淀（Req: F273，ag-1e5497）：2026-12-10 全接口审计的修复单 F259–F272 与执行期单 F274/F276–F279 全部合并后的主干状态。素材真源＝plaza `wiki/orch/interface-audit-fix-20261210.md`（20 张单背景／裁定／留痕）、`./docs/reqs/entries/F259.md`–`F272.md` 与 `F274/F276/F277/F278/F279.md`、经验记录 `~/.agent-experiences/experiences/20261210-101919-0950.md`。
-- **生效前提**：以上修复均已合并本地主干，部署态 agorad 仍是旧载荷——本页描述的行为以派发方重跑 `./install.sh` 部署为生效前提，勿当已生效。
+- **生效前提**（2026-12-10 派发方更正 x1b，已核实部署事实）：
+  - 2026-12-10 18:57 广场收干自动化执行 `./install.sh` 并重启 agorad（`systemctl --user restart agorad`，新进程 18:57:43）；部署目录载荷（`$AGORA_HOME/.agora/agorad/`）写入时刻 18:57:36，`$AGORA_HOME/.agora/service.json` 所记进程 started＝18:57:46。
+  - 已在运行代码里：18:57 之前合并的全部——审计修复 F259–F267 与同弧 F269/F271、执行期单 F274（断点续作）、F276（完工后冻结）、F277、F278（指针守卫），以及另一条线的 F275。
+  - 已合并主干、尚未部署：F268（root 凭据生命周期，21:45 合并）、F270（终态集单源）、F272（schema）、F279（会话归属）、F280（续作被拒烧预算）——生效仍以部署为前提。
 - Key files: ./agorad/、./agora、./board_tui.py、./agora-plugin/、./dsh-shim/、./pi-shim/
 - See also: [multi-harness](multi-harness.md)（危险工具门三宿主接线）、[session-lifecycle](session-lifecycle.md)（续修态重建与断点续作）、[dispatcher-orch-cli](dispatcher-orch-cli.md)（编排面与 CLI 通道）、[installer](installer.md)（部署＝生效开关）
 
@@ -222,7 +225,7 @@
 
 ### 执行期已知缺口（2026-12-10 飞行中发现，未收口）
 
-- 断点续作的预算与退避只在 worker 无响应时生效——「唤醒后被供应商再次拒绝且其间无产出」按新 episode 重置预算回首档，持续限流下无限续作且不升级；续修单待用户裁定是否建。Source: ./docs/reqs/entries/F274.md（编排单留痕 17:42）
+- 断点续作的预算与退避只在 worker 无响应时生效——「唤醒后被供应商再次拒绝且其间无产出」按新 episode 重置预算回首档，持续限流下无限续作且不升级；续修单待用户裁定是否建。**已由 F280 修复，已合并主干，待部署生效**（注入时刻起零成功产出的新错误尾不再重臂，尝试烧预算退避递增）。Source: ./docs/reqs/entries/F274.md（编排单留痕 17:42）；修复条目 Source: ./docs/reqs/entries/F280.md
 - 指针守卫只挡「新 home 非现存目录」——AGORA_HOME 指向真实存在的临时目录、宿主直拉 MCP 壳仍会覆盖指针。Source: ./docs/reqs/entries/F278.md
 - 巡检 20 分钟僵态判定不识别「挂起定时器的等待」（x4 被误报一次）；「复活」以会话记录新鲜度（20min 窗）判定——重启后未被恢复的会话被误认一次，恢复回落僵态梯子（延迟不丢任务）。Source: ./docs/reqs/entries/F279.md（编排单留痕 16:38、18:41）
 - 需求号预留没有跨线可见的登记面——两线各自查主干当时无撞号仍相撞（F275 撞号、x2 改号 F279 即实例）。Source: ./docs/reqs/entries/F279.md（编排单留痕 18:53）
