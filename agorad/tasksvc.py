@@ -553,6 +553,13 @@ class TaskService:
                     self._reclaim_env(tid, env, actor_sid, "tasksvc:dispatch_materialize")  # Req: ag-0e6ca3
                 self._reject(tid, actor_sid, "conflict",
                              f"checkout_materialize: {e}")
+        # Req: F184/F191 harness 归一（F263 提前到 boot 构造前——工具名按宿主取用）
+        hs = t.harness or "opencode"
+        # Req: F263 BOOT 审批工具名按宿主：opencode 插件面＝agora_approval_request；
+        # dsh/pi MCP 面＝mcp__agora__approval_request（容器事件档工具名形
+        # mcp__agora__check_mail 实证）；文案其余部分逐字不动。
+        approval_tool = ("agora_approval_request" if hs == "opencode"
+                         else "mcp__agora__approval_request")
         boot = (f"[agora] {tid}: {t.title}\nenv: {env}\n"
                 f"page: wiki/tasks/{tid}.md\n"
                 # Req: F172 (F173 类型化协作面引导——repo_board 写法纪律；
@@ -564,7 +571,7 @@ class TaskService:
                 # Req: F225 危险工具审批协议三步（B 档5 协议式——门上 hash 绑定；
                 # spec 原样照录而非 worker 自算 hash——LLM 无法可靠计算 hash，绑定语义归服务侧）
                 "危险工具: 遇危险类工具调用（git push/rm/git reset --hard 等——被门拦即知）："
-                "①agora_approval_request 登记审批（business_action=动作描述，spec={tool,input} 按拟调用的工具名与参数原样照录）"
+                f"①{approval_tool} 登记审批（business_action=动作描述，spec={{tool,input}} 按拟调用的工具名与参数原样照录）"
                 "②发完即结束回合，等批准经消息回流 ③批准后按原 spec 逐字重发调用并附批准引用"
                 "（input._approval=<approval id>；bash 亦可用 AGORA_APPROVAL=<id> 命令前缀）\n"
                 # Req: F234 done 协议前置（协议知识随 boot 下发——不再只存
@@ -576,7 +583,7 @@ class TaskService:
         try:
             # Req: F184/F191 harness 分流：非 opencode 走带 harness 面（
             # opencode 路径逐字不动——oc 注入桩零 churn）；路由归 HarnessRouter（compose）。
-            hs = t.harness or "opencode"
+            # （F263：hs 归一提前到 boot 构造前，此处复用）
             # Req: F231/F223 前代容器收割（create 前清名——B 册 W1）：重派/
             # 旁路对非 oc 宿主先终止旧容器（确定性名蹲占即 docker run 硬冲突，
             # 不清则 F160 梯子对 dsh/pi 永久卡死）——oc 终止面 F223 语义对等

@@ -27,7 +27,14 @@ import { reportDeny } from "../agora-plugin/core/audit.ts"
 import {
   shouldBlock, fold, isWriteTool, readishGated, enforceRelevant, questionGate,
   NO_CRED_HINT,
+  // Req: F263 危险门判定与 opencode 版同源（core 单源，禁拷贝）
+  dangerGate, approvalDenyHint,
 } from "../agora-plugin/core/hook.ts"
+import {
+  // Req: F263 危险类目/引用提取/spec 归一/服务核验/代执行上报（core 单源）
+  approvalRefOf, commandOf, dangerCategory, notifyApprovalExecuted, specOf,
+  verifyApproval,
+} from "../agora-plugin/core/danger.ts"
 import { isDormant } from "../agora-plugin/scope.ts"
 
 export const name = "agora-dsh-shim"
@@ -161,8 +168,14 @@ export function apply(ctx: unknown): void {
 
     const mapped = coreToolName(tool)
     const targets = targetsOf(exec.arguments)
+    // Req: F263 危险类目一次判定两用（index.ts 同款）：拉旗预过滤＋门判定
+    //（纯函数零 HTTP——命中才付 pullEnforce/pullCredential 开销）。
+    const dInput = (exec.arguments && typeof exec.arguments === "object"
+      && !Array.isArray(exec.arguments)
+      ? (exec.arguments as Record<string, unknown>) : {})
+    const dangerous = dangerCategory(tool, dInput)
     const relevant = enforceRelevant(mapped)
-    const on = relevant ? await pullEnforce() : false
+    const on = (relevant || dangerous !== null) ? await pullEnforce() : false
     // memo 只记「真读数」（R2 ①）：非判定类工具的 false 短路不是旗读数——写入
     // 会让 guard 在 30s 窗内据假 off 放行；跳过写入＝guard 回落凭据核验（安全向）。
     if (relevant) enforceMemo.set(sid, { on, at: Date.now() })
@@ -175,7 +188,8 @@ export function apply(ctx: unknown): void {
     // ＋agora_* 附牌面（不论旗）；半条缓存（缺 token 或缺 envDir）＝未命中。
     if (
       (!cred?.token || !cred.envDir) && lift?.ok &&
-      (isAgora || (on && (isWriteTool(mapped) || targets.some((t) => readishGated(mapped, t)))))
+      (isAgora || dangerous !== null ||
+        (on && (isWriteTool(mapped) || targets.some((t) => readishGated(mapped, t)))))
     ) {
       pull = await pullCredential(sid, lift.port)
       if (pull.cred) cred = pull.cred
@@ -191,6 +205,30 @@ export function apply(ctx: unknown): void {
       if (hint) {
         hitTarget = t
         break
+      }
+    }
+    // Req: F263 危险门接线（与 index.ts 同序）：写闸拒因优先，无写面拒因才进
+    // 危险门——worker＋危险＋无引用→拒并给协议引导（零 HTTP）；携引用→服务
+    // 核验 approved∧match 才放行；批准方携引用执行＝代执行上报（尽力而为）。
+    if (!hint && on) {
+      const cmd = commandOf(tool, dInput)
+      const approvalRef = cmd !== null ? approvalRefOf(dInput, cmd) : null
+      const dv = dangerGate(cred, dangerous, approvalRef, pull?.reason ?? null)
+      if (dv.kind === "deny") {
+        // F263/W-1：APPROVAL_HINT 写死 opencode 面工具名——dsh 工具面为
+        // mcp__agora__ 前缀（BOOT 分流同口径），拒因按宿主改写防扑空。
+        hint = dv.hint.replaceAll(
+          "agora_approval_request", "mcp__agora__approval_request")
+      } else if (dv.kind === "verify") {
+        const r = lift?.ok
+          ? await verifyApproval(lift.port, dv.approval, cred?.tid, specOf(tool, dInput))
+          : null
+        if (!r || r.status !== "approved" || !r.match) {
+          hint = approvalDenyHint(r, dv.approval)
+        }
+      } else if (dv.kind === "pass" && approvalRef && dangerous !== null) {
+        notifyApprovalExecuted(lift?.ok ? lift.port : null, approvalRef,
+          cred?.tid, specOf(tool, dInput), sid)
       }
     }
     if (hint) {

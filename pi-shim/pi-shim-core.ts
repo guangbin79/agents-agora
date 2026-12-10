@@ -36,7 +36,14 @@ import {
 import { reportDeny } from "../agora-plugin/core/audit.ts"
 import {
   shouldBlock, fold, isWriteTool, readishGated, enforceRelevant, questionGate,
+  // Req: F263 危险门判定与 opencode/dsh 版同源（core 单源，禁拷贝）
+  dangerGate, approvalDenyHint,
 } from "../agora-plugin/core/hook.ts"
+import {
+  // Req: F263 危险类目/引用提取/spec 归一/服务核验/代执行上报（core 单源）
+  approvalRefOf, commandOf, dangerCategory, notifyApprovalExecuted, specOf,
+  verifyApproval,
+} from "../agora-plugin/core/danger.ts"
 import { isDormant } from "../agora-plugin/scope.ts"
 
 /** pi 工具面与共享核心判定类同名直通（read/bash/edit/write——pi 与 opencode
@@ -164,8 +171,11 @@ export default function (pi: PiApi): void {
         )
 
       const targets = targetsOf(input)
+      // Req: F263 危险类目一次判定两用（index.ts 同款）：拉旗预过滤＋门判定
+      //（纯函数零 HTTP——命中才付 pullEnforce/pullCredential 开销）。
+      const dangerous = dangerCategory(tool, input)
       const relevant = enforceRelevant(tool)
-      const on = relevant ? await pullEnforce() : false
+      const on = (relevant || dangerous !== null) ? await pullEnforce() : false
       let lift: LiftResult | null = null
       if (on || ownAgora) lift = await ensureOnce()
       if (ownAgora && lift && !lift.ok) resetLift() // 冷启动自愈：败态即复位 memo（LIFT_RECOVER 承诺）
@@ -175,7 +185,8 @@ export default function (pi: PiApi): void {
       // 消费）＋agora_* 附牌面（不论旗）；半条缓存（缺 token 或缺 envDir）＝未命中。
       if (
         (!cred?.token || !cred.envDir) && lift?.ok &&
-        (ownAgora || (on && (isWriteTool(tool) || targets.some((t) => readishGated(tool, t)))))
+        (ownAgora || dangerous !== null ||
+          (on && (isWriteTool(tool) || targets.some((t) => readishGated(tool, t)))))
       ) {
         pull = await pullCredential(sid, lift.port)
         if (pull.cred) cred = pull.cred
@@ -200,6 +211,30 @@ export default function (pi: PiApi): void {
         if (hint) {
           hitTarget = t
           break
+        }
+      }
+      // Req: F263 危险门接线（与 index.ts 同序）：写闸拒因优先，无写面拒因才进
+      // 危险门——worker＋危险＋无引用→拒并给协议引导（零 HTTP）；携引用→服务
+      // 核验 approved∧match 才放行；批准方携引用执行＝代执行上报（尽力而为）。
+      if (!hint && on) {
+        const cmd = commandOf(tool, input)
+        const approvalRef = cmd !== null ? approvalRefOf(input, cmd) : null
+        const dv = dangerGate(cred, dangerous, approvalRef, pull?.reason ?? null)
+        if (dv.kind === "deny") {
+          // F263/W-1：APPROVAL_HINT 写死 opencode 面工具名——pi 工具面为
+          // mcp__agora__ 前缀（BOOT 分流同口径），拒因按宿主改写防扑空。
+          hint = dv.hint.replaceAll(
+            "agora_approval_request", "mcp__agora__approval_request")
+        } else if (dv.kind === "verify") {
+          const r = lift?.ok
+            ? await verifyApproval(lift.port, dv.approval, cred?.tid, specOf(tool, input))
+            : null
+          if (!r || r.status !== "approved" || !r.match) {
+            hint = approvalDenyHint(r, dv.approval)
+          }
+        } else if (dv.kind === "pass" && approvalRef && dangerous !== null) {
+          notifyApprovalExecuted(lift?.ok ? lift.port : null, approvalRef,
+            cred?.tid, specOf(tool, input), sid)
         }
       }
       if (hint) {
