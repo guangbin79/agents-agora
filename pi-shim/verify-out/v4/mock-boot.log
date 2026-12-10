@@ -1,4 +1,4 @@
-{"kind": "listening", "ts": 1795891589.2047422, "port": 36411, "env_dir": "/work/task-env", "enforce": "on", "not_worker": false, "home": "/work/agora-home"}
-mock-agorad on 127.0.0.1:36411 home=/work/agora-home
-{"kind": "cred_for_sid", "ts": 1795891591.8507535, "sid": "01a2237a-f1f7-77a3-8957-d849f9bf4afd", "status": 200, "env_dir": "/work/task-env"}
-{"kind": "tool", "ts": 1795891591.8939793, "tool": "check_mail", "x_agora_token": "mock-worker-e4a50d387d4e07a0", "x_agora_sid": "01a2237a-f1f7-77a3-8957-d849f9bf4afd", "token_ok": true}
+{"kind": "listening", "ts": 1796885200.0520248, "port": 40373, "env_dir": "/work/task-env", "enforce": "on", "not_worker": false, "home": "/work/agora-home"}
+mock-agorad on 127.0.0.1:40373 home=/work/agora-home
+{"kind": "cred_for_sid", "ts": 1796885202.3276043, "sid": "01a25eb4-3e2f-7016-8ec1-20ab46e6e2c9", "status": 200, "env_dir": "/work/task-env"}
+{"kind": "tool", "ts": 1796885202.3696764, "tool": "v3/check_mail", "x_agora_token": "mock-worker-7e142bb374dd7631", "x_agora_sid": "01a25eb4-3e2f-7016-8ec1-20ab46e6e2c9", "token_ok": true}

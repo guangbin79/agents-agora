@@ -6,13 +6,13 @@
   "extensions": [
     "/work/repo/pi-shim/agora-pi-shim.ts"
   ],
-  "sessionId": "01a2237a-e1aa-77f0-97b3-cc1a8b51bed7",
+  "sessionId": "01a25eb4-2808-71bf-8343-638df8eddcc5",
   "prompts": 1,
   "settledEvents": 1,
   "calls": [
     {
       "tool": "mcp__agora__check_mail",
-      "toolCallId": "call_535412c0680a46f6ad0d98ad",
+      "toolCallId": "call_4e0262ee202f47a495d83996",
       "parentToolCallId": null,
       "argsHasToken": false
     }
@@ -20,12 +20,12 @@
   "results": [
     {
       "tool": "mcp__agora__check_mail",
-      "toolCallId": "call_535412c0680a46f6ad0d98ad",
+      "toolCallId": "call_4e0262ee202f47a495d83996",
       "isError": false,
-      "resultText": "{\"content\":[{\"type\":\"text\",\"text\":\"{\\\"ok\\\": true, \\\"tool\\\": \\\"check_mail\\\"}\"}],\"details\":{\"server\":\"agora\",\"tool\":\"check_mail\"},\"structuredContent\":{\"content\":[{\"type\":\"text\",\"text\":\"{\\\"ok\\\": true, \\\"tool\\\": \\\"check_mail\\\"}\"}]}}"
+      "resultText": "{\"content\":[{\"type\":\"text\",\"text\":\"{\\\"ok\\\": true, \\\"tool\\\": \\\"v3/check_mail\\\"}\"}],\"details\":{\"server\":\"agora\",\"tool\":\"check_mail\"},\"structuredContent\":{\"content\":[{\"type\":\"text\",\"text\":\"{\\\"ok\\\": true, \\\"tool\\\": \\\"v3/check_mail\\\"}\"}]}}"
     }
   ],
   "uiRequests": [],
   "exitCode": null,
-  "stderrTail": "[agora-pi] tool=mcp__agora__check_mail sid=01a2237a-e1aa-77f0-97b3-cc1a8b51bed7 cred=cache pull=ok enforce=false\n"
+  "stderrTail": "[agora-pi] tool=mcp__agora__check_mail sid=01a25eb4-2808-71bf-8343-638df8eddcc5 cred=cache pull=ok enforce=false\n"
 }

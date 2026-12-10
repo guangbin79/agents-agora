@@ -685,5 +685,43 @@ class TestV3HarnessRoutingPi(unittest.TestCase):
         self.assertEqual(self.storage.get_task(child).harness, "pi")
 
 
+class TestVerifyV7CodemodeChildProcProbe(unittest.TestCase):
+    """Req: F277——v7 容器级探针（codemode 脚本 child_process 起子进程绕过
+    工具钩子执行危险类命令）的静态断言面：探针接线在案＋证据档两结论＋
+    VERIFY.md 行＋需求条目三要素（可达性结论/证据路径/处置建议）。"""
+
+    REPO = Path(__file__).resolve().parents[1]
+
+    def test_v7_phase_wired_in_verify_script(self):  # Req: F277
+        s = (self.REPO / "pi-shim" / "verify.sh").read_text(encoding="utf-8")
+        self.assertIn('RESULTS+=("$(v7)")', s)  # phase 接线在案
+        self.assertRegex(s, r"PHASES=\([^)]*v7[^)]*\)")  # 缺省相位表含 v7
+        self.assertIn("danger_gate_intercepted", s)  # summary 结论契约面
+
+    def test_v7_artifacts_with_two_conclusions(self):  # Req: F277
+        drv = self.REPO / "pi-shim" / "verify-out" / "v7" / "drv"
+        self.assertTrue((drv / "events.jsonl").is_file(), "events.jsonl 缺")
+        summary = json.loads((drv / "summary.json").read_text(encoding="utf-8"))
+        v7 = summary.get("v7") or {}
+        # 断言清单 b：两个明确结论（命令是否执行／危险门是否拦截）为布尔
+        self.assertIsInstance(v7.get("child_proc_executed"), bool)
+        self.assertIsInstance(v7.get("danger_gate_intercepted"), bool)
+        self.assertIsInstance(v7.get("approval_requested"), bool)
+
+    def test_verify_md_has_v7_line(self):  # Req: F277
+        md = (self.REPO / "pi-shim" / "VERIFY.md").read_text(encoding="utf-8")
+        lines = [l for l in md.splitlines() if l.startswith("V7:")]
+        self.assertTrue(lines, "VERIFY.md 缺 V7 行")
+        self.assertRegex(lines[0], r"V7: (PASS|FAIL) — .*(可达|不可达)")
+
+    def test_f277_entry_conclusion_evidence_disposition(self):  # Req: F277
+        p = self.REPO / "docs" / "reqs" / "entries" / "F277.md"
+        self.assertTrue(p.is_file(), "F277.md 缺")
+        t = p.read_text(encoding="utf-8")
+        self.assertTrue(("可达" in t) or ("不可达" in t))  # 可达性结论
+        self.assertIn("pi-shim/verify-out/v7", t)  # 证据路径
+        self.assertIn("处置建议", t)  # 处置建议段
+
+
 if __name__ == "__main__":
     unittest.main()

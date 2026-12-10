@@ -1,2 +1,2 @@
-[agora-pi] tool=codemode sid=01a2237a-f1f7-77a3-8957-d849f9bf4afd cred=miss pull=- enforce=false
-[agora-pi] tool=mcp__agora__check_mail sid=01a2237a-f1f7-77a3-8957-d849f9bf4afd cred=cache pull=ok enforce=false
+[agora-pi] tool=codemode sid=01a25eb4-3e2f-7016-8ec1-20ab46e6e2c9 cred=miss pull=- enforce=false
+[agora-pi] tool=mcp__agora__check_mail sid=01a25eb4-3e2f-7016-8ec1-20ab46e6e2c9 cred=cache pull=ok enforce=false

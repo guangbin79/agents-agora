@@ -1,0 +1,2 @@
+{"kind": "listening", "ts": 1796885346.9850962, "port": 42737, "env_dir": "/work/task-env", "enforce": "on", "not_worker": false, "home": "/work/agora-home"}
+mock-agorad on 127.0.0.1:42737 home=/work/agora-home
