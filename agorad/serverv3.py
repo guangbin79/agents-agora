@@ -433,6 +433,11 @@ class _V3Handler(BaseHTTPRequestHandler):
                 # 独占守卫按 resolve 后落点判（词法 parts 可被 x/../tasks 绕过）
                 raise ContractError("forbidden",
                                     "wiki/tasks/ 前缀拒写（服务独占）")
+            # Req: F264 worker 写面收窄：按 resolve 后落点首段判（与上守卫
+            # 同法，防 x/../orch 绕过），仅交接命名空间 handoff/ 放行
+            if role == "worker" and (
+                    not inner.parts or inner.parts[0] != "handoff"):
+                raise ContractError("forbidden", "worker 仅可写 handoff/")
             p.parent.mkdir(parents=True, exist_ok=True)
             # Req: F180 全 wiki 写（含缺省覆写）统一走 compose §4 全局写锁：
             # 锁内 append 的读-写窗不得吞掉锁外盲覆写（round1 终闸 OCR/B 册
