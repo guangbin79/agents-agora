@@ -24,9 +24,11 @@ backend＝git（缺省即 git，未知 fail-closed，选择集中 _select_storag
 失联 fail-closed）。
 
 边界：timer/approval 服务本体归 T14/T16（传输层占位）；真实 OpenCode
-接线归 T17；wiki 任务页常驻渲染（v2 page_writer 面）不在本任务断言面
-（§8 任务页可从库重建，T13b/T17 再议）；verify 卫生闸（F99）v3 服务面
+接线归 T17；verify 卫生闸（F99）v3 服务面
 未铺，doctor.findings 恒空（usage 经济投影 F57 已随 Req: F211 铺就）。
+Req: F259——wiki 任务页常驻渲染（v2 page_writer 面）已恢复：TaskPages
+经视图入口扇出消费 GitStore on_commit（F215 单槽位零改动）＋启动补渲染，
+页面非权威派生件，版式单源归 access/pages.py。
 """
 import dataclasses
 import json
@@ -43,6 +45,7 @@ from agorad.access import anchors
 from agorad.access.dsh import Dsh, HarnessRouter  # Req: F184
 from agorad.access.gitx import untracked_seg_ok  # Req: F236 段判定（git 子进程面归 access——v3 应用层零 git 子进程自起）
 from agorad.access.gate_resources import GateResources  # Req: F206 F116
+from agorad.access.pages import write_task_page  # Req: F259 页面版式单源
 from agorad.access.pi import Pi  # Req: F191
 from agorad.approvalsvc import ApprovalService  # Req: F210
 from agorad.authsvc import ROOT_SID, AuthService
@@ -593,6 +596,154 @@ class Recover:
         return True
 
 
+def task_page_snap(t):
+    """Req: F259 Task 行 → 任务页投影 dict（write_task_page 模板单源消费）：
+    after 折叠空格串（v2 页面行口径）；verify/门投影取页面版式键集。"""
+    v = t.verify
+    snap = {"id": t.id, "state": t.state, "chain_depth": t.chain_depth,
+            "title": t.title, "goal": t.goal, "req_id": t.req_id,
+            "project_dir": t.project_dir, "env_dir": t.env_dir,
+            "dispatcher_sid": t.dispatcher_sid, "worker_sid": t.worker_sid,
+            "after": " ".join(t.after), "waiting_on": t.waiting_on,
+            "created": epoch_seconds(t.created_ms or 0),
+            "verify": {"cmd": v.cmd, "state": v.state,
+                       "registered_by": v.registered_by,
+                       "registered_at": epoch_seconds(v.registered_at_ms)
+                       if v.registered_at_ms else None,
+                       "timeout": v.timeout_s,
+                       "timeout_source": v.timeout_source}}
+    if t.gate.gate_resource is not None:
+        snap["gate_resource"] = dict(t.gate.gate_resource)
+    a = t.gate.gate_artifact
+    if a is not None:  # 键集＝pages._projection 消费面
+        snap["gate_artifact"] = {
+            k: getattr(a, k) for k in ("path", "phase", "rc", "failure_kind",
+                                       "duration_s", "bytes")}
+    return snap
+
+
+# F259 补渲染跳过集＝冻结尾态（状态机 done/merged 后仍有出边，但重建
+# worker 永不被指向冻结尾态页；行再变更时提交钩自然重渲染自愈）
+_PAGE_FROZEN = frozenset({"done", "merged", "closed", "cancelled"})
+
+
+class TaskPages:
+    """Req: F259 任务页跟随渲染（v2 page_writer 面 v3 恢复接线）。
+
+    单一渲染路径：消费 GitStore on_commit 提交载荷（经视图入口扇出——
+    F215 单槽位第二消费者不另占槽）→ tid 去重队列 → 后台单写线程按渲染
+    时刻账本现值整页覆写；提交直达的行渲染后向引用它的页面单跳传播
+    （F44 关联段跨页跟随）。UoW 事务线程只入队（零文件 IO）；渲染失败
+    留痕一次不阻塞记账（该行下次变更或重启补渲染自愈）。start() 补渲染
+    全部非冻结任务（覆盖存量与重启；终态任务页不补）。"""
+
+    def __init__(self, store, home, *, clock=None):
+        self._store, self._home = store, str(home)
+        self._clock = clock or (lambda: epoch_ms(time.time()))
+        self._q = queue.Queue()
+        self._wake = threading.Event()
+        self._stop = threading.Event()
+        self._lock = threading.Lock()
+        self._queued = set()
+        self._committed = set()  # 提交直达的 tid（传播标记——关联页单跳跟随）
+        self._thread = None
+        self._started = False
+        self._failed = False
+
+    def start(self):
+        if self._started:
+            return self
+        self._thread = threading.Thread(target=self._writer, daemon=True,
+                                        name="v3-task-pages")
+        self._thread.start()
+        self._started = True  # 评审环 S1：线程起活才认启动——半启动态
+        # （线程创建抛）不吸队列，notify 早退零泄漏，页面留待重启补渲染
+        for t in self._store.tasks_all():
+            if t.state not in _PAGE_FROZEN:
+                self._enqueue(t.id)
+        return self
+
+    def close(self):
+        if not self._started:
+            return
+        self._stop.set()
+        self._wake.set()
+        self._q.put(None)
+        if self._thread is not None:
+            self._thread.join(timeout=5)
+
+    def notify(self, commit, entries):
+        """提交钩（UoW 事务线程内调用——只入队零 IO，永不抛）。"""
+        try:
+            if not self._started:  # 评审环 S1：半启动/未启动不吸队列
+                return
+            for p, _blob in entries:
+                # objects/tasks/<hh>/<hh>/<tid>/<v>.json——bucket 两级 hex
+                parts = p.split("/")
+                if parts[:2] == ["objects", "tasks"] and len(parts) > 5:
+                    self._enqueue(parts[4], from_commit=True)
+        except Exception:
+            pass  # 回调失败零影响主事务（记账不回头，F215 同款）
+
+    def _enqueue(self, tid, from_commit=False):
+        with self._lock:
+            first = tid not in self._queued
+            self._queued.add(tid)
+            if from_commit:
+                self._committed.add(tid)
+        if first:
+            self._q.put(tid)
+        self._wake.set()
+
+    def _writer(self):
+        while True:
+            tid = self._q.get()
+            if tid is None:
+                return
+            with self._lock:
+                self._queued.discard(tid)
+                propagate = tid in self._committed
+                self._committed.discard(tid)
+            self._wake.clear()
+            try:
+                self._render(tid, propagate=propagate)
+                if self._failed:
+                    self._failed = False
+                    self._log(f"recovered ({tid})")
+            except Exception as exc:
+                if self._stop.is_set():
+                    return
+                if not self._failed:
+                    self._failed = True
+                    self._log(f"render failed ({tid}): {exc}"
+                              "——记账不受影响；该行下次变更或重启补渲染自愈")
+
+    def _render(self, tid, propagate=False):
+        t = self._store.get_task(tid)
+        if t is None:
+            return  # 除籍无页可写
+        tasks = {x.id: task_page_snap(x) for x in self._store.tasks_all()}
+        events = [{"ts": epoch_seconds(e.ts_ms), "event": e.event,
+                   "note": (e.detail or {}).get("note")}
+                  for e in self._store.events_for_task(tid)]
+        write_task_page(self._home, tid, task_page_snap(t),
+                        tasks=tasks, events=events)
+        if not propagate:
+            return
+        # F44 关联段跨页单跳传播：引用本行的页面（父/子/后继/waiting_on
+        # 依赖）跟随重渲染；传播渲染不再级联——有界收敛不乒乓
+        for p in self._store.tasks_all():
+            if p.id == tid:
+                continue
+            if ((t.worker_sid and p.dispatcher_sid == t.worker_sid)
+                    or (t.dispatcher_sid and p.worker_sid == t.dispatcher_sid)
+                    or tid in p.after or p.waiting_on == tid):
+                self._enqueue(p.id)
+
+    def _log(self, msg):
+        print(f"agorad-v3 task pages: {msg}", file=sys.stderr, flush=True)
+
+
 class V3Stack:
     """v3 全栈（storage schema→services 全接线）；单实例＝单 home。"""
 
@@ -632,6 +783,22 @@ class V3Stack:
         # agent 可读 view/ 树；提交后回调钩＋增量写线程（记账永不等待视图）
         self.ledger_view = LedgerViewService(self.storage, self.home,
                                               clock=self.clock)
+        # Req: F259 任务页跟随渲染（版式单源 access/pages.py）。on_commit
+        # 是单槽位（F215 视图占用）——第二消费者经视图入口扇出：notify
+        # 换装实例属性，ledger_view.start 的 `on_commit = self.notify` 与
+        # 恒等消费者（test_v3_ledger_view 生命周期锚）均解析到扇出面；
+        # 槽位摘除归 V3Stack.close（self._page_hook 认领）。
+        self.task_pages = TaskPages(self.storage, self.home,
+                                    clock=self.clock)
+        base_notify, pages_notify = (self.ledger_view.notify,
+                                     self.task_pages.notify)
+
+        def _page_hook(commit, entries):  # 视图先（F215 语义零变化）
+            base_notify(commit, entries)
+            pages_notify(commit, entries)
+
+        self.ledger_view.notify = _page_hook
+        self._page_hook = _page_hook
         if emailer is None and (pathlib.Path(self.home) / ".agora"
                                 / "email.json").is_file():
             # Req: F207 邮件三件生产装配：email.json 在案即接线（缺省 None
@@ -743,6 +910,11 @@ class V3Stack:
             except Exception as e:
                 print(f"agorad-v3 ledger view start failed: {e}",
                       file=sys.stderr, flush=True)
+        try:  # Req: F259 任务页跟随（槽位挂接归视图 start，本面只补渲染）
+            self.task_pages.start()
+        except Exception as e:
+            print(f"agorad-v3 task pages start failed: {e}",
+                  file=sys.stderr, flush=True)
         for t in self.storage.tasks_all():
             if t.state == "done":
                 self.enqueue(t.id)  # 重启重排（v2 make_server 同款）
@@ -886,6 +1058,9 @@ class V3Stack:
         self._stop.set()
         if self.ledger_view is not None:
             self.ledger_view.close()  # Req: F215——摘钩停车先于库收口
+        if getattr(self.storage, "on_commit", None) is self._page_hook:
+            self.storage.on_commit = None  # Req: F259——扇出面认领的槽位
+        self.task_pages.close()  # Req: F259——停车先于库收口
         self._gate_q.put(None)
         if self._worker is not None:
             self._worker.join(timeout=5)
