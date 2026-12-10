@@ -542,7 +542,7 @@ class TestBindDispatcher(_Base):  # 断言4
 
 class TestRoleMatrix(_Base):  # 断言5
     def test_cross_product_per_contracts(self):
-        self.assertEqual(len(CATALOG), 21)  # 20 服务工具＋sleep（marks＝Req: F190）
+        self.assertEqual(len(CATALOG), 22)  # 21 服务工具＋sleep（marks＝Req: F190，staff_board＝Req: F275）
         for tool, spec in CATALOG.items():
             self.assertTrue(self.auth.may("root", tool), tool)
             self.assertEqual(self.auth.may("worker", tool),

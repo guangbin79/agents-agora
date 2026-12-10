@@ -458,7 +458,11 @@ class DeliveryPolicy:
     KINDS = frozenset({"note", "question", "answer", "done", "verify",
                        "verify_reject", "peer", "process", "result",
                        "escalate", "timer", "approval", "milestone",
-                       "cancel", "credential"})  # credential=reinject 兜底
+                       "cancel", "credential",  # credential=reinject 兜底
+                       # Req: F275：coord 缺省即 WAKE（下方缺省分支）；
+                       # staff_note 走独立 staff 板静默落库不经投递面——
+                       # 入封闭集仅为 decision 完备性，生产路径零触达
+                       "coord", "staff_note"})
     # （v2 recover 同 kind；决策缺省 WAKE——dispatch 面不入 ValueError）
     # 七类 quiet escalate：通知通道＋邮件例外（health.escalate 口径平移；
     # Req: F160 zombie＝梯子到顶，v2 同走通知通道唤醒＋邮件）

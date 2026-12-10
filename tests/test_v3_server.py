@@ -433,7 +433,7 @@ class TestAssembly(_Base):  # 断言1
 
 class TestV3Routes(_Base):  # 断言2
     def test_catalog_tools_exposed(self):
-        self.assertEqual(len(CANON), 20)  # Req: F190 marks
+        self.assertEqual(len(CANON), 21)  # Req: F190 marks＋F275 staff_board
         for name in sorted(CANON):
             body = ({"goal": "g", "project_dir": "/repo",
                      "verify_cmd": "true"} if name == "task_create"
@@ -446,7 +446,8 @@ class TestV3Routes(_Base):  # 断言2
                     else {"path": "x.md", "text": "t"} if name == "wiki_write"
                     else {"path": "x.md"} if name == "wiki_read"
                     else {"on": True} if name == "enforce"
-                    else {"repo": "/repo"} if name == "repo_board"
+                    else {"repo": "/repo"}
+                    if name in ("repo_board", "staff_board")
                     else {"target": "worker", "seconds": 5})
             s, b = self.call(f"v3/{name}", body, self.root)
             self.assertFalse(s == 404 and b == {"error": "not found"},
@@ -1309,7 +1310,7 @@ class TestMcpShell(_ChainBase):  # 断言4
             tools = json.loads(r.read())["tools"]
         names = {t["name"] for t in tools}
         self.assertEqual(names, CANON | {"sleep"} | ALIASES)
-        self.assertEqual(len(names), 24)  # 20 服务端＋sleep＋3 旧别名（Req: F190 marks）
+        self.assertEqual(len(names), 25)  # 21 服务端＋sleep＋3 旧别名（Req: F190 marks＋F275 staff_board）
         schema = next(t for t in tools if t["name"] == "task_create")[
             "inputSchema"]
         self.assertIn("goal", schema["properties"])

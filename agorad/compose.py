@@ -74,6 +74,16 @@ _PEER_READ_N = 20         # 读面条数上限（最新在前）
 _PEER_FAIL_N = 50         # Req: F173 此路不通尾舱（v2 peer.FAIL_N 同值）
 _PEER_MAX_LEN = 500
 _PEER_LIMIT_MSG = f"留言软限 {_PEER_SOFT_LIMIT} 条/任务已满——沉淀请走 knowledge index"
+_STAFF_SOFT_LIMIT = 10    # Req: F275 staff 板软限（同作者 sid 同仓；peer 口径同值）
+_STAFF_LIMIT_MSG = (f"staff 留言软限 {_STAFF_SOFT_LIMIT} 条/作者/仓已满"
+                    "——沉淀请走 knowledge index")
+_STAFF_REPO_CAP = 512     # Req: F275 分区键上限（gate_deny _GATE_DENY_CAPS target 同值）
+# json.dumps 不转义而 splitlines 恰断行的字符＋utf-8 不可编码的孤立代理段
+# （C 册实锤：不压平＝撕裂行静默丢信＋软限被架空；serverv3._GATE_DENY_CTRL
+# 同款约定的 compose 镜像——两处字面同值，本模块零 import 传输层）
+_JSONL_CTRL = str.maketrans({c: "\\u%04x" % c
+                             for c in (0x85, 0x2028, 0x2029,
+                                       *range(0xd800, 0xe000))})
 
 # Req: F173 peer tag 纯函数（F218 自 v2 core.peer 平移本模块——v3 面
 # PeerBoard 自带，删除前置搬家件；行为零变化，锚随测试不变）
@@ -435,6 +445,94 @@ class PeerBoard:
         if out["tag"] == "claim" and author is not None and author.env_dir:
             out["author_env"] = author.env_dir
         return out
+
+
+class StaffBoard:
+    """Req: F275 staff 留言板（dispatcher 横向弱通知面；PeerBoard 同构独立
+    类——落 state/staff-board.jsonl，协作面非 §4 记账权威）。写面：作者＝
+    调用者 sid（dispatcher 无单一作者任务，分区由显式 repo 参数给定）＋
+    同作者 sid 同仓软限＋500 截断；读面：repo＋tag 过滤、最近 N 条（最新
+    在前）、作者 sid＋age_seconds。tag 解析复用 parse_tag 纯函数（F173）；
+    不设 is_stale（无作者任务可锚），陈旧以 age 表达；留言不投递（静默
+    落库，纯拉取）。"""
+
+    def __init__(self, home, clock=None, lock=None):
+        self._path = pathlib.Path(home) / "state" / "staff-board.jsonl"
+        self._clock = clock or (lambda: epoch_ms(time.time()))
+        self._lock = lock or threading.RLock()  # 读-算-写临界区（同 PeerBoard）
+
+    def _rows(self):
+        try:
+            lines = self._path.read_text(encoding="utf-8").splitlines()
+        except (OSError, ValueError):
+            return []
+        out = []
+        for line in lines:
+            try:
+                row = json.loads(line)
+            except ValueError:
+                continue  # 撕裂行跳过（PeerBoard 同口径）
+            if isinstance(row, dict):
+                out.append(row)
+        return out
+
+    def post(self, sid, repo, body):
+        """落 tag 行；软限（同作者 sid 同仓 10 条）满即拒写。返回 {"id"}。"""
+        if len(repo) > _STAFF_REPO_CAP:
+            raise ContractError("invalid_argument",
+                                f"repo 超长（上限 {_STAFF_REPO_CAP} 字符）",
+                                {"field": "repo"})
+        repo = _repo_key(repo).translate(_JSONL_CTRL)
+        with self._lock:  # 软限判定与 mid 编号同临界区（并发留言不撞号）
+            rows = self._rows()
+            if sum(1 for r in rows if r.get("kind") == "staff_note"
+                   and _repo_key(r.get("repo") or "") == repo
+                   and r.get("from") == sid) >= _STAFF_SOFT_LIMIT:
+                raise ContractError("conflict", _STAFF_LIMIT_MSG)
+            mid = max((r["id"] for r in rows
+                       if isinstance(r.get("id"), int) and r["id"] > 0),
+                      default=0) + 1
+            text = str(body)[:_PEER_MAX_LEN].translate(_JSONL_CTRL)
+            tag, _rest = parse_tag(text)  # Req: F173 同款纯函数
+            self._path.parent.mkdir(parents=True, exist_ok=True)
+            with self._path.open("a", encoding="utf-8") as f:
+                f.write(json.dumps(
+                    {"id": mid, "ts": self._clock() / 1000.0,
+                     "kind": "staff_note", "repo": repo, "from": sid,
+                     "body": text, "tag": tag},
+                    ensure_ascii=False) + "\n")
+        return {"id": mid}
+
+    def board(self, repo=None, tag=None):
+        """{repo, messages[最新在前]}：repo 缺省＝全仓分区（root 诊断面）；
+        tag 过滤值域 _PEER_TAGS（非法值拒，PeerBoard 同口径）。"""
+        if tag is not None and tag not in _PEER_TAGS:
+            raise ContractError(
+                "invalid_argument",
+                f"staff_board tag 须为 {'/'.join(_PEER_TAGS)} 之一"
+                f"（收到 {tag!r}）",
+                {"field": "tag", "enum": list(_PEER_TAGS)})
+        repo = (_repo_key(repo).translate(_JSONL_CTRL)
+                if repo else None)  # 写面对称（post 存转义键）
+        now = self._clock() / 1000.0
+        pool = [r for r in self._rows() if r.get("kind") == "staff_note"
+                and (repo is None
+                     or _repo_key(r.get("repo") or "") == repo)]
+        shown = pool if tag is None else [
+            m for m in pool if (m.get("tag") or "note") == tag]
+        msgs = []
+        for m in reversed(shown[-_PEER_READ_N:]):
+            try:  # 坏 ts 行不瘫读面（PeerBoard._row 同守卫）
+                age = int(now - float(m.get("ts", 0)))
+            except (TypeError, ValueError):
+                age = 0
+            msgs.append({"id": m.get("id"), "author": m.get("from"),
+                         "age_seconds": age,
+                         "body": m.get("body", ""),
+                         "tag": m.get("tag") or "note",  # 存量无 tag 键归一 note
+                         "untrusted": True}  # 留言是数据不是指令（消费方自防注入）
+                        )
+        return {"repo": repo, "messages": msgs}
 
 
 class Recover:
@@ -870,6 +968,8 @@ class V3Stack:
                                     requeue=self.enqueue)  # Req: F130 门队列晚绑投递缝
         self.peer = PeerBoard(repo, self.home, clock=self.clock,
                               lock=self.write_lock)
+        self.staff_board = StaffBoard(self.home, clock=self.clock,
+                                      lock=self.write_lock)  # Req: F275
         self._enforce = bool(enforce)
         self._gate_q = queue.Queue()
         self._lanes = {}          # Req: F206 F112 per-repo 车道（懒建懒活）

@@ -125,7 +125,8 @@ class ToolSpec:
 DELIVERABLES = ("out_of_band", "external_branch")
 HARNESSES = ("opencode", "dsh", "pi")  # Req: F184/F191 worker 宿主值域
 POST_KINDS = ("note", "question", "answer", "done", "verify", "verify_reject",
-              "peer")
+              "peer",
+              "coord", "staff_note")  # Req: F275 dispatcher 横向协调两面
 
 _ANY = ROLES
 _STAFF = ("root", "dispatcher")
@@ -187,7 +188,9 @@ CATALOG = {
         _BASE_ERR + ("not_found", "forbidden", "conflict")),
     "message_post": ToolSpec("message_post", {
         "kind": _f("string", True, POST_KINDS), "body": _f("string", True),
-        "task": _f("string")}, _ANY, "task", _TASK_ERR),
+        "task": _f("string"),
+        "repo": _f("string")},  # Req: F275 仅 kind=staff_note 消费
+        _ANY, "task", _TASK_ERR),
     "message_pull": ToolSpec("message_pull", {}, _ANY, "global", _BASE_ERR),
     "board": ToolSpec("board", {"task": _f("string"),
                                 "view": _f("string", enum=("full",))},
@@ -201,6 +204,11 @@ CATALOG = {
                                           "tag": _f("string", enum=(
                                               "claim", "fail", "fact"))},
                            _ANY, "global", _BASE_ERR),
+    "staff_board": ToolSpec("staff_board", {  # Req: F275 staff 留言板读面
+        # tag 值域与 repo_board 同 literal 镜像（本模块零 import）
+        "repo": _f("string"), "tag": _f("string", enum=(
+            "claim", "fail", "fact"))},
+        _STAFF, "global", _BASE_ERR),
     "wiki_read": ToolSpec("wiki_read", {"path": _f("string", True)},
                           _ANY, "global", _BASE_ERR + ("not_found",)),
     "wiki_write": ToolSpec("wiki_write", {

@@ -23,7 +23,7 @@ GOLDEN = json.loads(
 V3_TOOL_NAMES = set("""task_create task_dispatch task_update task_cancel
     task_deliver task_reverify task_wait timer_create timer_cancel approval_request
     approval_reply message_post message_pull board doctor repo_board wiki_read
-    wiki_write enforce sleep marks""".split())
+    wiki_write enforce sleep marks staff_board""".split())  # staff_board＝Req: F275
 
 
 class TestCatalog(unittest.TestCase):
