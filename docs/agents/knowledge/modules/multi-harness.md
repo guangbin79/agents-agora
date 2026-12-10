@@ -8,7 +8,7 @@
 - 三 harness 全链在线（F191 收官）：dispatch→BOOT/credential→受闸作业→容器内自主 commit→F111 双件锚→done→verify→merge；opencode＝原生调度面，dsh/pi＝容器化 worker
 - 十单序列：F176 核心显式化→dsh 弧（F181 探针→F182 shim→F184 服务侧→F187 git 面）→pi 弧（F185 探针→F189 shim→F191 服务侧）→F190 marks 面＋ag-097794 插件换用（tmux-opencode-sessions 仓）
 - Key files: ./agora-plugin/core/（共享判定核心）、./dsh-shim/、./pi-shim/、./agorad/access/dsh.py（Dsh 适配器＋HarnessRouter＋_gitdir_mount）、./agorad/access/pi.py（Pi 适配器）、./tests/e2e/dsh_worker_delivery.py、./tests/e2e/pi_worker_delivery.py
-- 同目录暂无其他模块页可互链；residue 语义跨仓详见 ~/.dotfiles/docs/agents/knowledge/modules/review-loop.md
+- 危险工具门三宿主接线与 BOOT 审批工具名分流（F263）沉淀见 [interface-surfaces](interface-surfaces.md)；residue 语义跨仓详见 ~/.dotfiles/docs/agents/knowledge/modules/review-loop.md
 
 ## Decisions
 

@@ -56,3 +56,7 @@
 ## [2026-12-06] ingest | dispatcher-orch-cli
 - 测试桩线程泄漏（Req: F254 补记，修复见 Req: F253 提交 f722129）：`WikiStub` 只调 `server_close` 不调 `shutdown`，服务循环在已关闭端口上空转，全量测试由约 9 分钟涨到约 46 分钟；修法为 `close()` 三步加两道守卫；四条教训落 modules/dispatcher-orch-cli.md 失败经验第 7 条
 - Types: Bug Experience
+
+## [2026-12-10] ingest | interface-surfaces
+- 接口审计收尾沉淀（Req: F273，ag-1e5497）：modules/interface-surfaces.md 新页——接口面清单（MCP 25 工具＝22 canonical＋3 别名、HTTP 三面、CLI 16 动词、TUI、插件与 shim、文件与配置面、能力可达矩阵）、正交/闭合/自洽三标尺取证法、Bug 经验 19 条（F259–F272＋F274/F276–F279，症状/根因/修法/预防）、决策 5 条（F259/F260/F264/F268/F271 派发方裁定）、低优先 13 条＋执行期缺口 5 条（以部署为生效前提）；index 冲突标记两处（12+1 工具面、维护者 enforce 通道）＋模块行登记；三个模块页加 See also
+- Types: Module Info/Strategy/Bug Experience/Decision

@@ -13,7 +13,7 @@
 - **board 手动 worker 提示**（F73）：board 任务行 `p` 直发 F70 同源自检、`P` 单行自定义（Esc 取消/空文本缺省）；任意选中任务可触发，不限制僵态；`/task_nudge` 是 board 内部端点不进 MCP 面——root 任意任务、router 血统派发方限己任务；无 worker 零注入零审计，实际注入尝试落 worker_nudge 审计（不落自定义正文）
 - **驻留 done 取消结算不变量**（F36）：cancel 按 in_gate 分流——门内排队（gate_tail 消费）、驻留（in_gate=False）直结（State.settle_parked_cancel）；否则 pending 悬挂至重启；新增「驻留 done」类出口须同步核查取消结算面
 - **三访问层**：agorad 内域核心＋oc（opencode API）＋store（账本）＋gitx（worktree）
-- **12+1 工具面**：12 服务端端点（httpd._TOOLS）＋壳层 wait＝MCP 面 13 工具（agora_mcp._TOOLS）
+- **12+1 工具面**：12 服务端端点（httpd._TOOLS）＋壳层 wait＝MCP 面 13 工具（agora_mcp._TOOLS）**〔过时 2026-12-10，F273 标记：v2 时代口径——现行 v3 MCP 面＝25 工具（22 canonical＋3 旧名别名，agorad/serverv3.py v3_mcp_tools），root-only 面经 CLI 可达，见 modules/interface-surfaces.md〕**
 - **会话牌认证**：root/dispatcher/worker 角色矩阵＋附牌链
 - **验收授权全局角色判定**（F37，2026-11-01）：worker 保留嵌套建单/派发，但 verify_cmd 写面（task_create 携带＋task_update 登记）一律按 token 全局 role 拒——子任务局部 dispatcher 归属不构成授权；建单 project_dir/target_branch 强制继承现役父任务，verify_pending 自旗拒且豁免旗不随父，verify 字典缺省随父——未获配置 dispatch 硬闸拒
 - **门记录豁免作用域约束**（F38，2026-11-01）：basename 级豁免（.omo/.req-gate/.review-loop）须配作用域腿——写目标 ∈ 当前 env（cred.envDir）或当前仓根才豁免，跨 env/跨仓一律拒；「路径含字样即放行」类豁免是投毒面，放宽只认工作区＋精确路径授权
@@ -54,7 +54,7 @@
 - **Python 地板=3.10**（PEP 604 实证）：str | None 运行时注解且无 __future__ import（access/oc.py、access/store.py）——3.8/3.9 导入即 TypeError；README/CI 以 3.10/3.12 为地板，勿回写 ≥3.8
 - **并发附牌单飞**（ag-6099ba）：Promise.all 并发 agora MCP 调用须共享 per-sid 在途 cred 拉取——否则次调落 30s 节流空窗（lastVerdict 尚空）回放 throttled→零牌即时拒，Promise.all 首拒取消在途首拉兄弟调用＝静默丢投（模型据单一 wiki 错误误读「已发成功」）；cred_pull 审计行有无＝拉取分支判决性探针；拒因文案须写明「未送达（非服务拒）」防误读
 - **Bun.spawn detached 等价 setsid**（F27 实证）：detached:true 子进程 sess≠父（POSIX 新会话/Windows 新进程组），插件拉起不依赖 setsid 包装；install.sh macOS 缺 setsid 走 nohup 兜底（击杀语义不变）
-- **维护者自编辑通道**（F27/task-305aff）：enforce ON 下 root 亦被拦（零信任）——维护者直改主检出＝root 拨 enforce off→编辑→on（MCP enforce 工具，审计留痕）；check_mail 附牌回落只回填 MCP 面、不回填 hook 面缓存（两缓存分离）
+- **维护者自编辑通道**（F27/task-305aff）：enforce ON 下 root 亦被拦（零信任）——维护者直改主检出＝root 拨 enforce off→编辑→on（MCP enforce 工具，审计留痕）**〔通道过时 2026-12-10，F260/F273 标记：enforce 经 MCP 主会话恒 403，现行通道＝CLI `agora enforce`（root 牌）——见 modules/interface-surfaces.md〕**；check_mail 附牌回落只回填 MCP 面、不回填 hook 面缓存（两缓存分离）
 - **wheel 数据面两坑＋argv 假象**（F31，53fb8ec）：importlib RECORD 是安装态，locate_file 以 site-packages 为基——兜底 Path(sys.prefix)/rel 双态通吃；data-files 目的地键须保源目录名（与 install.sh 布局名实冲突即 cp 落空）；python3 -c 的 argv[0] 是字面 -c，首参自 argv[1] 起
 - **O_CREAT mode 仅建时生效**（ag-20898a）：os.open(0o600) 对已存在件不收紧、O_TRUNC 只清内容——崩溃残留 0644 中转件被复用即「重写自愈」静默失效；权限敏感中转件建后必补 os.fchmod(fd, mode)，测试预置遗留终件＋遗留中转件两路断言
 - **rebase 冲突态检测须双 backend 目录**（F32/ag-4b300d）：sequencer 目录随 backend 分叉——merge 停 rebase-merge、apply 停 rebase-apply，单查其一即把真冲突误判环境病；定式＝rev-parse --git-path 两目录逐一探测，任一在位→abort→冲突，皆缺才按环境病上抛（分类先于动作）
@@ -80,3 +80,4 @@
 | session-lifecycle | 会话生命周期弧线（2026-11-29/30 实战）：判僵三级分诊、世代追踪零误判证据、陈旧 env 反噬族四杀弹道、八误报三查取证法、40min 慢恢复时序、服务重启预案清单（Req: F233） | ./docs/agents/knowledge/modules/session-lifecycle.md | ./docs/agents/knowledge/modules/ |
 | installer | install.sh 装机模型（ag-3ee03d 沉淀）：agorad 生命周期 v2（service 不入自启＋path 监听 service.json 拉起）、守卫三则幂等、bash 线性套件 grep 结构锚判别力、F218 legacy 分支保留裁定 | ./docs/agents/knowledge/modules/installer.md | ./docs/agents/knowledge/modules/ |
 | dispatcher-orch-cli | 编排计划助手全弧知识（F242–F250）：orch 族零写账本／apply 唯一建单入口／briefing 只读三面分治、关系三值失败语义、幂等键＋after 建后不可补、输出预算、失败经验六条（F249/F250/F248/F111 出处）、运维要点（Req: F251） | ./docs/agents/knowledge/modules/dispatcher-orch-cli.md | ./docs/agents/knowledge/modules/ |
+| interface-surfaces | 接口面全貌与 2026-12-10 审计弧（Req: F273）：MCP 25 工具／HTTP 三面／CLI 16 动词／TUI／插件与 shim／文件与配置面清单、正交闭合自洽三标尺取证法、Bug 经验 19 条（F259–F272＋F274/F276–F279）、派发方裁定 5 条、低优先 13 条＋执行期缺口 5 条（以部署为生效前提） | ./docs/agents/knowledge/modules/interface-surfaces.md | ./docs/agents/knowledge/modules/ |

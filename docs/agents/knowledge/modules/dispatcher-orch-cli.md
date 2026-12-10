@@ -3,7 +3,7 @@
 > Last updated: 2026-12-06
 > 归档（Req: F251，ag-9f9642）：F242–F250 九单（2026-12-04/05）——编排单数据面与 lint（F242）、CAS 写入（F243）、plan 推演（F244）、apply 落账（F245）、briefing（F246）、status --why 与 review（F247）、计时测试加固（F248）、真实账本实测缺陷修复（F249）、残留收口（F250）。素材真源＝设计文档 `docs/superpowers/specs/2026-12-04-dispatcher-orch-cli-design.md`（文末「实现后修订」小节即本次对齐）、需求条目 `docs/reqs/entries/F242–F250.md`、`./agora`（单文件约 2500 行）、`./tests/test_agora_orch.py`。
 - Key files: ./agora、./tests/test_agora_orch.py、./docs/superpowers/specs/2026-12-04-dispatcher-orch-cli-design.md
-- See also: [installer](installer.md)（部署＝重跑 install.sh 的机制面）
+- See also: [installer](installer.md)（部署＝重跑 install.sh 的机制面）、[interface-surfaces](interface-surfaces.md)（2026-12-10 审计落单坑位：task_create 文档扁平漂移 F261、task_deliver 技能陈旧 F262、CLI root 通道 F260）
 
 ## 机制
 
