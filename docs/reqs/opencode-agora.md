@@ -291,6 +291,7 @@ v2 全新开发，无数据迁移：任务状态从零开始。`~/plaza` wiki �
 - F257 重放批量读——cat-file --batch 单进程取回，打开期 git 子进程数与对象数解耦（2026-12-09） → entries/F257.md
 - F258 任务组跨链通知面——同组 note|question 放行，chain 语义零外溢（2026-12-09） → entries/F258.md
 - F259 任务页服务端渲染恢复——wiki/tasks/<tid>.md 随任务行变更保持当前态（2026-12-10） → entries/F259.md
+- F260 root-only 能力生产可达——CLI enforce 入口＋换号愈合经 root 通道触发（2026-12-10） → entries/F260.md
 - F263 危险工具审批闸 shim 全宿主生效＋BOOT 审批工具名按宿主分流（2026-12-10） → entries/F263.md
 - F271 接口面时间单位与游标语义约定成文＋钉测（2026-12-10） → entries/F271.md
 - ag-1488c5 审批 outcome 回流闭环——派发方代执行写回 pending→executed＋登记方回流（2026-12-08，HXNativeApp 三案三现） → entries/ag-1488c5.md
