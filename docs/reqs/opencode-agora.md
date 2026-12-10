@@ -292,6 +292,7 @@ v2 全新开发，无数据迁移：任务状态从零开始。`~/plaza` wiki �
 - F258 任务组跨链通知面——同组 note|question 放行，chain 语义零外溢（2026-12-09） → entries/F258.md
 - F259 任务页服务端渲染恢复——wiki/tasks/<tid>.md 随任务行变更保持当前态（2026-12-10） → entries/F259.md
 - F260 root-only 能力生产可达——CLI enforce 入口＋换号愈合经 root 通道触发（2026-12-10） → entries/F260.md
+- F261 task_create 文档写法统一 v3 nested——README 与技能零扁平残留（2026-12-12） → entries/F261.md
 - F263 危险工具审批闸 shim 全宿主生效＋BOOT 审批工具名按宿主分流（2026-12-10） → entries/F263.md
 - F269 board 高亮全部失控类别——_KINDS 与 domain ESCALATES 互锁（2026-12-10，ag-37daeb） → entries/F269.md
 - F271 接口面时间单位与游标语义约定成文＋钉测（2026-12-10） → entries/F271.md
