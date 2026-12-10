@@ -63,3 +63,6 @@
 - [2026-12-10] fix | interface-surfaces
 - 断点续作「唤醒即被拒」烧预算退避递增落地（Req: F280，ag-aa2c9b）：healthsvc _resume_scan 续作账记注入时刻＋_progress_since 产出探针——注入后零成功产出的新错误尾不再重臂（尝试照算退避续走，仅前移错误尾；闩后零产出同样不重臂），有进展才重置预算回首档，耗尽销账落闩回落既有梯子；interface-surfaces.md 该缺口条目标注已修复（待部署生效）＋「生效前提」按派发方更正 x1b 改为已核实部署事实（18:57 重启，service.json started=18:57:46、载荷 mtime 18:57:36）
 - Types: Bug Experience
+- [2026-12-10] deploy | interface-surfaces
+- 部署事实刷新（Req: F281，ag-9e8e7e）：「生效前提」追加 2026-12-10 23:38 部署事实三条（install.sh 23:36 退出 0；agorad 新进程 23:38:43 启动；来源＝service.json started 23:38:46＋载荷写入 23:36:13），F268/F270/F272/F279/F280 组 bullet 由「已合并主干、尚未部署」改为「已于 2026-12-10 23:38 部署生效」；执行期缺口第 1 条改「已由 F280 修复，已部署生效（2026-12-10 23:38）」
+- Types: Module Info
