@@ -293,6 +293,7 @@ v2 全新开发，无数据迁移：任务状态从零开始。`~/plaza` wiki �
 - F259 任务页服务端渲染恢复——wiki/tasks/<tid>.md 随任务行变更保持当前态（2026-12-10） → entries/F259.md
 - F260 root-only 能力生产可达——CLI enforce 入口＋换号愈合经 root 通道触发（2026-12-10） → entries/F260.md
 - F263 危险工具审批闸 shim 全宿主生效＋BOOT 审批工具名按宿主分流（2026-12-10） → entries/F263.md
+- F269 board 高亮全部失控类别——_KINDS 与 domain ESCALATES 互锁（2026-12-10，ag-37daeb） → entries/F269.md
 - F271 接口面时间单位与游标语义约定成文＋钉测（2026-12-10） → entries/F271.md
 - ag-1488c5 审批 outcome 回流闭环——派发方代执行写回 pending→executed＋登记方回流（2026-12-08，HXNativeApp 三案三现） → entries/ag-1488c5.md
 - ag-419ad3 board_tui 桶归属口径对齐服务端——失败桶漂移修复（2026-11-30） → entries/ag-419ad3.md
