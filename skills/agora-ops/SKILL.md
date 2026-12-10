@@ -26,13 +26,13 @@ MCP 路径的 `task_cancel` 无确认门（无 board-tui 式 y/n），确认纪�
 
 `enforce(on|off)` 是服务侧全局紧急阀，不是日常开关：
 
-- **权限**：仅主会话 root 牌可拨；worker/dispatcher 调用必拒，拒绝写 auth_denied 审计。开与关均写审计行——每次拨动有账。
+- **权限**：enforce 是 root 权限，经 CLI `agora enforce on|off`（root 牌直通，成功打印 `enforce on|off`；认牌失败/服务拒/不可达退出 2）；主会话经 MCP 调用恒 403（插件只附会话牌）。worker/dispatcher 调用必拒，拒绝写 auth_denied 审计。开与关均写审计行——每次拨动有账。
 - **旗标语义**：服务持旗、只内存持有，服务重启默认 on（off 不跨重启，无须回拨）。
 - **off 效果**：git 仓写拦截整体豁免，其余照常——agora_* 工具面、审计、名册、verify 门均不受影响。
 - **服务不可达**：旗标核验默认按 on 处理（安全向拒），off 关不掉这个兜底。
 - **与 F12 启用域正交**：off 是全局临时放开（紧急排障用，用完即拨回——重启也自动回 on）；休眠名册是按仓常驻关闸。两者互不替代。
 
-> 来源：F1（豁免面 enforce(off)／仅 root 牌／开/关写审计）／设计 B1/B3/§4.9（root 牌、重启默认 on＝auth.py:29）／F12（正交裁定）／agorad/core/auth.py:94-100（非 root 拒＋auth_denied）
+> 来源：F1（豁免面 enforce(off)／仅 root 牌／开/关写审计）／设计 B1/B3/§4.9（root 牌、重启默认 on＝auth.py:29）／F12（正交裁定）／agorad/core/auth.py:94-100（非 root 拒＋auth_denied）／F260（CLI agora enforce root 通道）
 
 ## 3. 启用域名册
 

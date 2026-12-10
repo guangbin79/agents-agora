@@ -65,6 +65,9 @@ _GATE_DENY_CTRL = str.maketrans({c: "\\u%04x" % c
 _GATE_DENY_WINDOW_S = 30.0  # 服务端节流窗（内存态——gt-a18ef6：追加禁 O(调用数) 无界）
 _GATE_DENY_LOCK = threading.Lock()  # ThreadingHTTPServer 并发下节流内存态互斥
 
+_TASK_TOOLS = frozenset(("task_dispatch", "task_cancel", "task_update",
+                         "task_wait", "task_reverify", "task_deliver"))
+
 _TOOL_DESC = {
     "task_create": "登记任务（todo）（dispatcher/root；worker 建嵌套子任务）"
                    "——execution.harness 选 worker 宿主（opencode 缺省/"
@@ -95,7 +98,7 @@ _TOOL_DESC = {
     "wiki_read": "读 wiki 页（响应含 hash＝页文本 sha256，CAS 基准）",
     "wiki_write": "写 wiki 页（wiki/tasks/ 前缀服务独占；mode=append 服务端"
                   "存储锁内追加，expected_hash 不匹配 409 拒写）",
-    "enforce": "拨强制旗（仅 root）",
+    "enforce": "拨强制旗（仅 root；主会话请用 CLI agora enforce——MCP 恒 403）",
     "sleep": "本地休眠指定秒数（壳层本地执行，不经服务端 /v3）",
 }
 
@@ -314,6 +317,8 @@ class _V3Handler(BaseHTTPRequestHandler):
             if row is None:
                 raise ContractError("not_found", f"task {tid} 不存在",
                                     {"task": tid})
+        if name in _TASK_TOOLS:  # Req: F260 换号愈合公共前置（六任务工具）
+            row = self._heal_dispatcher(sid, role, row)
         if not stack.auth.may(role, name, task_exists=row is not None):
             self._deny(sid, role, name, tid)
         stack.health.touch(sid)
@@ -460,6 +465,17 @@ class _V3Handler(BaseHTTPRequestHandler):
             return {"enforce_on": stack.set_enforce(params["on"])}
         raise ContractError("invalid_argument", f"未知工具: {name}")
 
+    def _heal_dispatcher(self, sid, role, row):
+        """Req: F260 F21 换号愈合判定（原 _message_post 内联上提共用）：
+        root 调用方非本任务链边 ⇒ bind_dispatcher（登记 dispatcher 已死才
+        改绑，守卫全在 authsvc：活号/oc 不可达/已占 sid/终态行/daemon 行
+        一律不动），返回（可能改绑后的）任务行。非 root 牌零动作。"""
+        if (role == "root" and row is not None
+                and not self._is_chain_dispatcher(sid, row)):
+            self.stack.auth.bind_dispatcher(role, sid, row)
+            return self.stack.storage.get_task(row.id)
+        return row
+
     def _is_chain_dispatcher(self, sid, row):
         """Req: F167 v2 Router.is_dispatcher 同口径：sid==登记
         dispatcher_sid，或现持牌血统含旧 dispatcher_sid（F16 dispatcher
@@ -505,10 +521,7 @@ class _V3Handler(BaseHTTPRequestHandler):
                                  str(body))
             stack.enqueue(tid)  # 门体后台串行
             return {"result": "accepted"}
-        if (role == "root" and row is not None
-                and not self._is_chain_dispatcher(sid, row)):
-            stack.auth.bind_dispatcher(role, sid, row)  # F21 换号愈合
-            row = stack.storage.get_task(tid)
+        row = self._heal_dispatcher(sid, role, row)  # F21 换号愈合（F260 判定上提共用）
         if (row.worker_sid != sid
                 and not self._is_chain_dispatcher(sid, row)):
             # Req: F258 任务组跨链通知面：同组（双方均非空且相等）持牌成员

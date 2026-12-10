@@ -361,11 +361,14 @@ class AuthService:
                      if t.dispatcher_sid == d]
             if not any(t is not None and t.state in _ACTIVE for t in fresh):
                 return  # 探活窗内已全数结案：无消费方不换牌（TOCTOU 复检）
-            self._rebind_locked(d, sid)
+            if self._rebind_locked(d, sid) is None:
+                return  # 事务内复检：凭据已先被并发愈合者搬走——其 uow 已连行改绑，
+                # 本事务零覆写（评审环 B-W2：忽略 None＝行绑无凭据 sid，链卡死）
             now = self._now()
             for t in fresh:
-                if t is None or t.state not in _ACTIVE:
-                    continue  # 终态行冻结不覆写（TOCTOU 复检）
+                if (t is None or t.state not in _ACTIVE
+                        or t.dispatcher_sid != d):
+                    continue  # 终态行冻结＋快照过期行（已易主）不覆写（TOCTOU 复检）
                 self._store.upsert_task(dataclasses.replace(
                     t, dispatcher_sid=sid, updated_ms=now))
                 self._store.append_event(self._ev(

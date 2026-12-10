@@ -119,6 +119,14 @@ def _call(base, token, path, body, timeout=_HTTP_TIMEOUT, headers=None):
         raise Transient(str(e)) from None
 
 
+def _session_headers():
+    """Req: F260 会话头（OPENCODE_SESSION_ID→X-Agora-Sid，run_apply 同形）：
+    root 通道换号愈合触发面＋审计 actor 记会话 sid；无会话 id＝不带头
+    （daemon/脚本语义不变）；纯空白 sid 视为无头（脏值不入改绑面）。"""
+    sid = os.environ.get("OPENCODE_SESSION_ID", "").strip()
+    return {"X-Agora-Sid": sid} if sid else {}
+
+
 def fetch(base, token, tid):
     """POST /board 单任务视图 → (state, commit)。报因尾附 tid（看门狗聚合 stderr 可归任务）。"""
     try:
@@ -197,7 +205,7 @@ def _redispatch(tid):
     def go(base, token):
         try:
             _call(base, token, "/task_dispatch", {"task": tid},
-                  timeout=_DISPATCH_TIMEOUT)
+                  timeout=_DISPATCH_TIMEOUT, headers=_session_headers())
         except Transient as e:
             if isinstance(e, Rejected):
                 raise Fail(str(e)) from None
@@ -215,7 +223,8 @@ def run_dispatch(a):
         raise Fail("root 牌缺失")
     try:
         _call(base, token, "/task_dispatch", {"task": a.task_id},
-              timeout=_DISPATCH_TIMEOUT)  # 派发重活＞轮询预算：5s 级超时＝假失败真在飞
+              timeout=_DISPATCH_TIMEOUT,  # 派发重活＞轮询预算：5s 级超时＝假失败真在飞
+              headers=_session_headers())
     except Transient as e:
         if isinstance(e, Rejected):  # 派发被拒（F23 硬闸/quota）＝终局，拒因 exit 2
             raise
@@ -238,7 +247,9 @@ def run_reverify(a):
     base, token = discover()
     if not token:
         raise Fail("root 牌缺失")
-    _call(base, token, "/reverify", {"task": a.task_id})
+    _call(base, token, "/reverify", {"task": a.task_id},
+          timeout=_DISPATCH_TIMEOUT,  # 评审环 B-2：愈合前置探活最坏 ~20s（oc 10s×两跳含 401 重试）——5s 缺省＝假失败真已执行
+          headers=_session_headers())
     print(f"reverify {a.task_id}: requeued")
     return 0
 
@@ -254,7 +265,9 @@ def run_cancel(a):
     body = {"task": a.task_id}
     if a.force:
         body["force"] = True  # F28 busy 强杀确认透传；缺省不带键（服务端口径）
-    r = _call(base, token, "/task_cancel", body)  # Fail/Rejected/Transient→main exit 2
+    r = _call(base, token, "/task_cancel", body,
+              timeout=_DISPATCH_TIMEOUT,  # 评审环 B-2：同 reverify——可触发愈合探活，5s 假失败面
+              headers=_session_headers())  # Fail/Rejected/Transient→main exit 2
     n, reason = r.get("cancelled", 0), r.get("reason", "")
     line = f"cancel {a.task_id}: cancelled={n}" + (f" reason={reason}" if reason else "")
     if reason == "worker_busy":
@@ -262,6 +275,19 @@ def run_cancel(a):
         return 1
     print(line)
     return 0 if n or reason == "dependency_skip_confirmed" else 1
+
+
+def run_enforce(a):
+    """F260 enforce 开关 root 通道：薄代理 agorad 既有 /enforce 端点——
+    enforce 是 root 权限（contracts roles=("root",)），插件只附会话牌、
+    主会话经 MCP 调用恒 403；CLI 持 root 牌直通。单跳不重试：认牌失败/
+    服务拒/不可达均终局 exit 2（拒因 stderr）。"""
+    base, token = discover()
+    if not token:
+        raise Fail("root 牌缺失")
+    _call(base, token, "/enforce", {"on": a.state == "on"})
+    print(f"enforce {a.state}")
+    return 0
 
 
 def status_view(tid, task, stale_ids, now):
@@ -2372,6 +2398,17 @@ def _parser():
     rv.add_argument("task_id", metavar="task-id",
                     help="任务 id（ag-xxxxxx 或历史 task-/gt-xxxxxx）")
     rv.set_defaults(fn=run_reverify)
+    e = sub.add_parser(
+        "enforce", help="拨 enforce 强制阀 on|off（root 通道，F260）",
+        description="enforce 强制阀开关（F260 root 通道）：薄代理 agorad 既有"
+                    " /enforce 端点——enforce 是 root 权限，主会话经 MCP 调用"
+                    "恒 403；本动词持 root 牌直通（服务重启默认 on）。",
+        epilog="退出码：0＝成功（打印 enforce on|off）\n"
+               "2＝认牌失败（401/403）/服务拒/服务不可达（拒因走 stderr）",
+        formatter_class=argparse.RawDescriptionHelpFormatter)
+    e.add_argument("state", choices=("on", "off"), metavar="on|off",
+                   help="on＝开阀（默认态）；off＝关阀（git 仓写拦截整体豁免）")
+    e.set_defaults(fn=run_enforce)
     app = sub.add_parser(
         "apply", help="照单落账：按编排单批量建单＋回填 tid＋回读核对 after（缺省 dry-run）",
         description="照单落账（F245，放顶层——orch 族不碰账本）：按 wiki 编排单"

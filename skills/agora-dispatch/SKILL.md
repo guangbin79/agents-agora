@@ -75,7 +75,7 @@ verify 是唯一质量闸（无人把关，兜底＝原子回滚＋审计）。�
 - 失控是失控子集的实时副本，汇总是全集：自愈层（verify_failed/reopened 恢复）静默，只进汇总。
 - 下级消息即处置：收到 worker 任何 post（question/停手回报/勘误/verify 提案）→ 当回合必须产出动作（答复/汇报用户/升级），禁只记账不处置，处置结论回贴任务页留痕（溯源：2026-11-03 ag-960d63 worker 按预案停手回报，dispatcher 收讯未处置，用户询问才补位）。
 - 派发即挂看门狗（F64 dispatch 一体）：`agora dispatch <tid> --timeout <秒>` 一条命令（shell 工具 background:true）——派发＋阻塞等终态，无可遗忘步骤；退出通知＝终态唤醒本会话（唯一跨回合可靠唤醒，禁回合内 sleep 轮询等终态）；`--timeout` 按任务预期寿命给足（缺省已 3600），退出后 `agora status <tid>` 判读终态再处置。
-- **派发之后看三样（Req: F247）**：`agora briefing` 一眼看「需要你处置」与在飞全景（判读、最近里程碑、`可派`、各单波次进度）；前驱终态唤醒后只派标了`可派`的任务，「顺序违背」当回合处置。某任务失败或要取消前，先 `agora orch plan <page> --impact <label>` 看波及面；重派前 `agora status <tid> --why` 看最近的门拒证据；单上任务全部终态后 `agora orch review <page> --note` 复盘留痕。接盘／续任先跑 `agora briefing`；换班三步：旧会话 `agora orch note <page> --type 换班 "…"` → 新会话 `agora briefing --sid <旧sid>` → 新会话对任务的首个动作触发 F21 换号愈合。
+- **派发之后看三样（Req: F247）**：`agora briefing` 一眼看「需要你处置」与在飞全景（判读、最近里程碑、`可派`、各单波次进度）；前驱终态唤醒后只派标了`可派`的任务，「顺序违背」当回合处置。某任务失败或要取消前，先 `agora orch plan <page> --impact <label>` 看波及面；重派前 `agora status <tid> --why` 看最近的门拒证据；单上任务全部终态后 `agora orch review <page> --note` 复盘留痕。接盘／续任先跑 `agora briefing`；换班三步：旧会话 `agora orch note <page> --type 换班 "…"` → 新会话 `agora briefing --sid <旧sid>` → 新会话对旧任务的首个 `agora dispatch|cancel|reverify`（root 牌＋OPENCODE_SESSION_ID 随请求附 X-Agora-Sid）自动触发 F21 换号愈合：判死旧号即改绑；MCP 任务工具调用持 dispatcher 牌不愈合（heal 恒要求 root，F260）。
 
 > 来源：F5/F10/§2＋2026-10-28 僵态三裁定（自动提醒/免判口径/last_seen 只 worker 刷）＋F15（env 活性融合）＋F28（status 三态）＋F70（僵态自检提示）；agorad/core/health.py（边沿判僵/busy 免决/stalled 免通知/worker prompt 自检）；设计 §4.4/§4.7；e2e R25-A（失控[quality] 注入主会话＋escalate 审计）＋F61（wait 超时外部定义）＋2026-11-07 ag-57a6d6 看门狗首例实证＋F64（dispatch/watch 一体化正交）
 
@@ -114,7 +114,7 @@ verify 是唯一质量闸（无人把关，兜底＝原子回滚＋审计）。�
 - **不直写仓**：无凭据 edit/write 必被闸拒（拒因含派发引导）；bash 不拦但同属禁手——兜底是 verify 门＋审计＋纪律。
 - **危险类工具先批后用（Req: F225）**：git push／rm／git reset --hard 等危险类调用被插件门拦（写闸姊妹腿）——worker 走 approval_request 协议（登记 spec→结束回合等批准→携 _approval 按原 spec 重发），hash 绑定走服务权威查询；主会话不受限（你是批准方，勿代 worker 批自己）。
 - **不手动合并**：无 merge 工具，合并仅由服务自动门执行（ff-only）。
-- **不拨 enforce**：on/off 是人的权限（仅 root 牌），非 root 调用必拒 403＋auth_denied 审计。
+- **不拨 enforce**：enforce 是 root 权限，经 CLI `agora enforce`；主会话经 MCP 调用恒 403＋auth_denied 审计（agent 侧无从直拨）。
 - **不删任务记录**：只许 cancel／closed，无删除面。
 - **不上外部巡检**：无 cron、无独立巡检进程——巡检恒＝服务内置 health tick。僵态分层处置：拍人＋worker nudge（F70）归 tick；nudge 后退避窗零产出＝服务自动重派（F160/F205 梯子，连败达限升级 zombie 不再自动重开）；梯子外的终局裁量（cancel／改 goal 重派／放任）仍归人或上级。
 - **休眠仓里 agora 不可用**：名册（`$AGORA_HOME/.agora/inactive-repos`）中的仓，其仓内会话的 agora_* 工具一律拒"此仓未启用 agora"；休眠拦仓内会话不拦派发——目标仓在册仍可从活跃仓会话派发（worker env 路径对不上名册行，闸照常活跃），无需报人手改。
