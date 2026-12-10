@@ -301,6 +301,7 @@ v2 全新开发，无数据迁移：任务状态从零开始。`~/plaza` wiki �
 - F267 门内排队取消响应区分——reason=queued 标注排队受理，CLI 对排队退出 0（2026-12-10） → entries/F267.md
 - F269 board 高亮全部失控类别——_KINDS 与 domain ESCALATES 互锁（2026-12-10，ag-37daeb） → entries/F269.md
 - F271 接口面时间单位与游标语义约定成文＋钉测（2026-12-10） → entries/F271.md
+- F272 MCP tools/list inputSchema 自解释＋approval_request.task 契约必填（2026-12-10） → entries/F272.md
 - F274 供应商错误打断回合的断点续作面——自动续上、不计质量失败（2026-12-10） → entries/F274.md
 - F275 dispatcher 横向协调面——coord 推送＋staff 留言板（2026-12-10） → entries/F275.md
 - F276 done 后工作树冻结协议入 BOOT——报完工即冻结，续改一律 note 报备（2026-12-10） → entries/F276.md
