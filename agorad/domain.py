@@ -311,7 +311,7 @@ class MailCursor:
     """会话消费进度（设计 §5：新 sid＝0 全量血统补拉——换号恢复承重墙）。"""
 
     sid: str
-    last_read_ms: int = 0
+    last_read_ms: int = 0  # 实存消息 id（历史命名，勿按毫秒解读）
 
 
 @dataclasses.dataclass(frozen=True)
