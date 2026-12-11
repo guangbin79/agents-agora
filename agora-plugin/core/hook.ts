@@ -16,7 +16,7 @@ export const DISPATCH_HINT =
 export const NO_CRED_HINT =
   "被拦：无凭据缓存——可经真实 prompt 通道重注 BOOT+credential 自愈（配方见任务页），或 post(kind=question) 求派发方。";
 export const READ_HINT =
-  "被拦：tasks.jsonl 与 messages/ 属账本面，请走工具面（board/check_mail）；events.jsonl 与 wiki 可直接读。主会话不受此限。";
+  "被拦：state/ 子树属账本面——消息走 message_pull（旧名 check_mail），任务现状走 wiki_read 读 tasks/<tid>.md；wiki 与 view/ 可直接读。主会话不受此限。";
 export const GATE_SCOPE_HINT =
   "被拦：门记录目录（.omo/.req-gate/.review-loop/.superpowers）写入仅限当前任务 env 或当前仓根——跨 env/跨仓目标不豁免（F38 W-1）。";
 export const QUESTION_HINT =

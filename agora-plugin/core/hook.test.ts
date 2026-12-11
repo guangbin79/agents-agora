@@ -190,6 +190,13 @@ describe("shouldBlock 判定链", () => {
     expect(shouldBlock("read", join(home, "state", "tasks.jsonl"), plain, rootCred, true)).toBeNull();
   });
 
+  test("F296 READ_HINT 指向 worker 真实可用面（无 board/旧账本文件，含 message_pull）", () => {
+    // Req: F296 board 对 worker 403、tasks/events.jsonl 已不存在——拒因文案与 v3 面对齐
+    expect(READ_HINT).not.toMatch(/board|tasks\.jsonl|events\.jsonl/);
+    expect(READ_HINT).toMatch(/message_pull/);
+    expect(READ_HINT).toMatch(/wiki_read/);
+  });
+
   test("bash 写 git 仓不拦（接受面：同机直写由 verify 门＋审计兜底）", () => {
     // Req: F1
     expect(shouldBlock("bash", join(repo, "a.md"), plain, null, true)).toBeNull();

@@ -689,7 +689,7 @@ class TaskService:
                 if self._msg is not None:  # 凭据指针随迁移同事务落消息
                     msg, _ = self._msg.record(
                         ts_ms=now, from_sid=actor_sid, to_sid=wsid, task_id=tid,
-                        kind="process",
+                        kind="credential",  # Req: F296 与重注入同形（信封门只放行 credential）
                         body=f"[agora] credential {tid}\nfile: {cred_path}",
                         dedup_key=f"credential:{tid}:{wsid}")
         except _GuardConflict as exc:  # 卫兵拒：补审计行（原报因保持）

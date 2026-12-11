@@ -542,6 +542,18 @@ class TestDispatch(_Base):  # 断言5
         self.assertTrue(any(sid == "ses-w1"
                             for sid, *_ in self.oc.injects))  # 凭据消息已投
 
+    def test_first_dispatch_credential_pointer_kind(self):  # Req: F296
+        """首派凭据指针落库 kind=credential（与重注入同形——inject 信封门
+        只放行 credential 信封，旧 process 形整条跳过致指针读牌从不生效）。"""
+        tid = self.mk(verify={"cmd": "true"})
+        self.svc.dispatch(tid, DISPATCHER, "dispatcher")
+        m = [x for x in self.messaging.pull("ses-w1")
+             if x.dedup_key == f"credential:{tid}:ses-w1"][0]
+        self.assertEqual(m.kind, "credential")
+        body = self.text(m)
+        self.assertIn(f"[agora] credential {tid}", body)
+        self.assertIn("file: ", body)
+
     def test_redispatch_resets_fail_streak_and_failed_delivery(self):
         tid = self.seed(
             "ag-r1", state="blocked", fail_streak=3,

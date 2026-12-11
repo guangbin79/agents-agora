@@ -1055,7 +1055,8 @@ class TestGroupCrossChainNote(_Base):  # Req: F258 任务组跨链通知面（A2
             self.assertEqual((s, b["error"]["code"]),
                              (400, "invalid_argument"), kind)
         self.assertEqual([m.kind for m in self._msgs(self.tid_b)
-                          if m.kind != "process"], [])  # 全程零落库零注入
+                          if m.kind != "credential"],
+                         [])  # 全程零落库零注入（credential=首派凭据指针 F296）
         self.assertFalse([i for i in self.oc.injects if i[2] == "x"])
 
     def test_missing_or_different_group_unchanged_reject(self):  # A4
@@ -1077,7 +1078,7 @@ class TestGroupCrossChainNote(_Base):  # Req: F258 任务组跨链通知面（A2
             self.assertEqual((s, b["error"]["code"]),
                              (400, "invalid_argument"), (task, tok))
         self.assertEqual([m.kind for m in self._msgs(tid_c)
-                          if m.kind != "process"], [])
+                          if m.kind != "credential"], [])  # credential=首派凭据指针（F296）
         self.assertEqual(self._msgs(self.tid_b, "note"), [])
         self.assertFalse([i for i in self.oc.injects if i[2] == "x"])
 

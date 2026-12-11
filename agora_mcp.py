@@ -198,15 +198,20 @@ def handle(msg):
 
 
 def _tools_call(rid, params):
+    args = params.get("arguments")
+    if args is not None and not isinstance(args, dict):
+        # Req: F296 非对象 arguments 回协议错带原请求 id（旧态：sleep 分支
+        # AttributeError 落 id=null 的 -32603，普通工具误报 -32001 缺 _token）
+        return _err(rid, -32602, "arguments 须为 JSON 对象")
+    args = args or {}  # 缺席/null 同空对象（行为与现状一致）
     name = params.get("name")
     if name == "sleep":  # 壳层本地休眠（Code Mode 无 setTimeout 的补偿）
-        secs = max(0, min(params.get("arguments", {}).get("seconds", 30), 120))
+        secs = max(0, min(args.get("seconds", 30), 120))
         time.sleep(secs)
         return {"jsonrpc": "2.0", "id": rid,
                 "result": {"content": [{"type": "text",
                                         "text": json.dumps({"ok": True, "waited": secs})}]}}
-    args = params.get("arguments")
-    if not isinstance(args, dict) or not args.get("_token"):
+    if not args.get("_token"):
         return _err(rid, -32001, "缺 _token（插件未附牌）——本次调用未送达 agorad（非服务拒），稍候重试即自愈")
     try:
         tools = _v3_tools()  # 冷启动容错同 tools/list（Req: F230）

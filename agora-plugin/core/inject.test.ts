@@ -223,6 +223,27 @@ describe("onInject 单消息双标记自举", () => {
     });
   });
 
+  test("⑯F296 首派同形：credential 信封＋指针→缓存有牌；process 信封同形仍跳过", () => {
+    // Req: F296 服务侧首派信封 kind 改 credential 后可过信封门（旧 process 形整条跳过＝指针读牌从不生效）
+    withHome((home) => {
+      const file = makeCred(home, "ag-f296", JSON.stringify({ token: "tok-f296" }) + "\n");
+      const ptr = `[agora] credential ag-f296\nfile: ${file}`;
+      onInject({
+        sessionID: "s-inj-f296-cred",
+        text: `[agora] task ag-f296 credential from ses-disp\n${ptr}`,
+      });
+      expect(getCredential("s-inj-f296-cred")?.token).toBe("tok-f296");
+      expect(getCredential("s-inj-f296-cred")?.tid).toBe("ag-f296");
+      const seeded: Cred = { token: "tok-keep", sid: "s-inj-f296-proc", role: "worker", tid: "t-keep", envDir: "/env-keep" };
+      cacheCredential(seeded);
+      onInject({
+        sessionID: "s-inj-f296-proc",
+        text: `[agora] task ag-f296 process from ses-disp\n${ptr}`,
+      });
+      expect(getCredential("s-inj-f296-proc")).toEqual(seeded); // 信封门不放松
+    });
+  });
+
   test("⑮BOOT-only 注入不 wipe 既有缓存 token（无 credential→prev 回落）", () => {
     // Req: F46 H-8 评审环：legacy 无 credential 路 undefined→prev 回落语义保持
     // （BOOT 先行 credential 后至/重注入 boot 不得清掉已在手 token）

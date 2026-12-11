@@ -207,6 +207,35 @@ class V3StackShellTest(unittest.TestCase):
         self.assertEqual(r["error"]["code"], agora_mcp.ERROR_CODES[401])
         self.assertIn("_token", r["error"]["message"])
 
+    def test_arguments_non_object_protocol_error(self):  # Req: F296
+        """tools/call arguments 非对象→-32602 带原请求 id、不触服务：
+        sleep 与普通工具各试数组/字符串；AGORAD_URL 指死端口（触服务即
+        -32000 服务不可达，与 -32602 可判别）。"""
+        os.environ["AGORAD_URL"] = "http://127.0.0.1:1"
+        for rid, (name, bad) in enumerate(
+                (("sleep", [5]), ("sleep", "5"), ("board", [1]),
+                 ("board", "junk")), start=7):
+            r = self.rpc("tools/call", {"name": name, "arguments": bad},
+                         rid=rid)
+            self.assertEqual(r["id"], rid)
+            self.assertEqual(r["error"]["code"], -32602)
+            self.assertIn("JSON 对象", r["error"]["message"])
+
+    def test_arguments_null_and_absent_unchanged(self):  # Req: F296
+        """arguments=null：sleep 按缺省秒数成功（有意行为变化——旧态回
+        id=null 的 -32603）；普通工具 null/缺席与现状一致 -32001 缺 _token。"""
+        with mock.patch.object(agora_mcp.time, "sleep", lambda s: None):
+            r = self.rpc("tools/call", {"name": "sleep", "arguments": None},
+                         rid=3)
+        self.assertEqual(r["id"], 3)
+        self.assertEqual(json.loads(r["result"]["content"][0]["text"]),
+                         {"ok": True, "waited": 30})
+        r = self.rpc("tools/call", {"name": "board", "arguments": None},
+                     rid=4)
+        self.assertEqual(r["error"]["code"], -32001)  # 缺 _token（现状一致）
+        r = self.rpc("tools/call", {"name": "board"}, rid=5)  # 缺席同空对象
+        self.assertEqual(r["error"]["code"], -32001)
+
     def test_service_json_discovery_on_v3(self):  # Req: F213（发现面）
         os.environ.pop("AGORAD_URL", None)
         os.environ["AGORA_HOME"] = str(self.tmp)
