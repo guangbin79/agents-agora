@@ -12,16 +12,31 @@ import { agoraHome } from "./hook.ts";
 import { AGORAD_TIMEOUT_MS, agoradUrl } from "./lift.ts";
 
 export type AgoraRole = "root" | "dispatcher" | "worker";
-export type Cred = { token: string; sid: string; role: AgoraRole; tid?: string; envDir?: string };
+export type Cred = { token: string; sid: string; role: AgoraRole; tid?: string; envDir?: string; cachedAt?: number };
 
 const cache = new Map<string, Cred>(); // sid → cred
 
+// Req: F298 缓存生命周期：条目超龄惰性逐出（留在 Map 供合并续 envDir/tid
+// 与防 role 翻转判定），下次判定走既有拉取路径自愈；fail-closed 窗 ≤1h。
+const CACHE_TTL_MS = 3_600_000;
+
 export function cacheCredential(cred: Cred): void {
-  cache.set(cred.sid, cred);
+  const prev = cache.get(cred.sid);
+  cache.set(cred.sid, { ...cred,
+    // F298 重注入/首派凭据指针文本不带 env:/tid——逐出后 prev 若空，
+    // worker 写闸因缺 envDir 恒拒且不触发重拉：undefined 沿既有条目续。
+    tid: cred.tid ?? prev?.tid,
+    envDir: cred.envDir ?? prev?.envDir,
+    cachedAt: Date.now(),
+  });
 }
 
 export function getCredential(sid: string): Cred | undefined {
-  return cache.get(sid);
+  const c = cache.get(sid);
+  if (c?.cachedAt !== undefined && Date.now() - c.cachedAt >= CACHE_TTL_MS) {
+    return undefined; // 惰性逐出：条目留在 Map，不删
+  }
+  return c;
 }
 
 // 拉取节流：每 sid 每窗至多一拉（未命中也计窗，保护 agorad）；按 sid 而非进程级
@@ -124,6 +139,11 @@ export async function pullCredential(sid: string, port: number): Promise<PullRes
       });
       if (r.status === 404) {
         lastVerdict.set(sid, "not_worker"); // 非在飞 worker：常态未命中（窗内回放防降级）
+        // F298 防 role 翻转：任务终态后服务端已删 worker 牌，仍存活的 worker
+        // 会话逐出重拉得 404——不换 dispatcher 牌（抬权），按取不到牌处理。
+        if (cache.get(sid)?.role === "worker") {
+          return { reason: "not_worker", cred: null };
+        }
         // lift 换牌（ag-32a5e2）：主会话判定即以 root 头换本会话牌入缓存——后续 agorad
         // 调用附会话牌（审计/邮件路由归各自 sid），root 牌本体退出附牌面。
         const issued = await exchangeCredential(sid, port);

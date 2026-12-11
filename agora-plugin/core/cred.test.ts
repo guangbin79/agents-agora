@@ -2,13 +2,15 @@
  * F159 两形读牌红测——readRootToken：v2 install 纯文本 / v3 authsvc JSON
  * {token}（agora CLI/board_tui 同形）；坏形（非对象 JSON/缺 token 键/空串）
  * 一律 null 安全向；缺文件 null。
+ * Req: F298 — 会话牌缓存生命周期：cachedAt 惰性逐出＋合并续 envDir/tid＋
+ * 防 role 翻转（worker＋404 不换牌）。
  */
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { readRootToken } from "./cred.ts";
+import { cacheCredential, getCredential, pullCredential, readRootToken, resetCredPull } from "./cred.ts";
 
 let root: string;
 let home: string;
@@ -49,5 +51,58 @@ describe("readRootToken 两形读牌（F159）", () => {
     }
     rmSync(tokPath(), { force: true });
     expect(readRootToken()).toBeNull(); // 缺文件同安全向
+  });
+});
+
+const HOUR = 3_600_000;
+
+describe("会话牌缓存生命周期（F298）", () => {
+  test("e: cacheCredential 带 cachedAt；超 1 小时惰性逐出返回 undefined", () => {
+    resetCredPull();
+    const realNow = Date.now;
+    cacheCredential({ token: "t1", sid: "ses-evict", role: "dispatcher" });
+    expect(getCredential("ses-evict")?.cachedAt).toBeGreaterThan(0); // Req: F298 e
+    Date.now = () => realNow() + HOUR + 1; // 拨过 1 小时
+    expect(getCredential("ses-evict")).toBeUndefined(); // 逐出：fail-closed
+    Date.now = realNow;
+    expect(getCredential("ses-evict")?.token).toBe("t1"); // 条目留在 Map（惰性）
+  });
+
+  test("h: 逐出后续环境位：envDir/tid undefined 沿既有条目（含已逐出）合并", () => {
+    const realNow = Date.now;
+    cacheCredential({ token: "tw", sid: "ses-merge", role: "worker",
+                      tid: "ag-t9", envDir: "/env9" });
+    Date.now = () => realNow() + HOUR + 1; // 旧条目逐出
+    cacheCredential({ token: "tw2", sid: "ses-merge", role: "worker" }); // 指针文本无 env:/tid
+    Date.now = realNow;
+    const c = getCredential("ses-merge");
+    expect(c?.token).toBe("tw2");
+    expect(c?.envDir).toBe("/env9"); // Req: F298 h
+    expect(c?.tid).toBe("ag-t9");
+  });
+
+  test("i: 防 role 翻转——旧条目 worker＋404 不换牌；dispatcher 照常两跳", async () => {
+    writeFileSync(tokPath(), '{"token":"root-t"}\n');
+    const realFetch = global.fetch;
+    let calls = 0;
+    global.fetch = (async () => {
+      calls++;
+      return new Response("{}", { status: 404 });
+    }) as typeof fetch;
+    try {
+      cacheCredential({ token: "tw", sid: "ses-flip", role: "worker",
+                        tid: "ag-t", envDir: "/e" });
+      const r1 = await pullCredential("ses-flip", 1); // Req: F298 i
+      expect(r1.reason).toBe("not_worker");
+      expect(r1.cred).toBeNull(); // 不发起换牌
+      expect(calls).toBe(1);
+      cacheCredential({ token: "td", sid: "ses-disp-ok", role: "dispatcher" });
+      const r2 = await pullCredential("ses-disp-ok", 1);
+      expect(calls).toBe(3); // 照常：404 拉取＋换牌两跳
+      expect(r2.cred).toBeNull();
+    } finally {
+      global.fetch = realFetch;
+      resetCredPull();
+    }
   });
 });

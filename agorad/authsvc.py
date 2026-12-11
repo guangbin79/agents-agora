@@ -32,6 +32,7 @@ import hmac
 import json
 import os
 import pathlib
+import re
 import secrets
 import time
 import typing
@@ -42,6 +43,13 @@ from agorad.domain import (ACTIVE_TASK_STATES, Credential, Event, Task,
 
 LINEAGE_CAP = 16  # 血统封顶（gt-83185d R1）：最近 16 条曾用名，FIFO 最旧出局
 ROOT_SID = "root"  # root 牌钉死 daemon 身份（ag-f80309 B 案）
+
+# Req: F298 会话牌生命周期：回收龄（构造 gc_days 可注入供测试）
+SESSION_CRED_TTL_DAYS = 30
+# opencode 会话号形态——tasksvc._KILL_SID_RE 字面镜像（本模块不 import
+# tasksvc；tests/test_session_cred_gc.py 互锁两侧同一组样例判定一致）
+_SESSION_SID_RE = re.compile(r"ses[-_][0-9A-Za-z]+")
+EV_SESSION_CRED_REVOKED = "session_cred_revoked"
 
 # v2 may() task 域单列工具（语义保持）：dispatcher 须有任务行；归属终审归服务。
 # 自 CATALOG.ownership 派生（fail-closed：新 task 域工具自动入闸）减 v2 语义
@@ -85,11 +93,13 @@ class OcProbe(typing.Protocol):
 class AuthService:
     """牌面/血统/绑定/角色矩阵；内存索引随 DB 变更后整体重载。"""
 
-    def __init__(self, store: AuthRepo, *, home="", clock=None, oc=None):
+    def __init__(self, store: AuthRepo, *, home="", clock=None, oc=None,
+                 gc_days=SESSION_CRED_TTL_DAYS):
         self._store = store
         self._home = str(home)
         self._clock = clock or (lambda: epoch_ms(time.time()))
         self._oc = oc
+        self._gc_days = gc_days  # Req: F298 会话牌回收龄
         self._creds: list[Credential] = []
         self._reload()
 
@@ -252,26 +262,56 @@ class AuthService:
                     self._write_secret(root_file, root_cred.token)  # DB 权威回写
                 except OSError:
                     pass
-        if not credsdir.is_dir():
-            return n
-        tokens = {c.token for c in self._creds}
-        for p in sorted(credsdir.glob("*.token")):
-            try:
-                data = json.loads(p.read_text(encoding="utf-8"))
-            except OSError:
-                continue  # 读失败≠孤儿：留判下轮，免误删活牌文件（R1 B5）
-            except ValueError:
-                data = None  # 撕裂/坏 JSON＝孤儿（清）
-            token = data.get("token") if isinstance(data, dict) else None
-            if isinstance(token, str) and token in tokens:
-                # 非字符串牌值（撕裂/bit-rot）＝孤儿——不可哈希值防 TypeError
-                # 炸整轮清扫（R2）
-                t = self._store.get_task(p.stem)
-                if t is None or t.state not in _FROZEN:
-                    continue  # 在册活任务/非任务键（dispatcher 牌）文件：留
-            p.unlink(missing_ok=True)
-            n += 1
+        if credsdir.is_dir():
+            tokens = {c.token for c in self._creds}
+            for p in sorted(credsdir.glob("*.token")):
+                try:
+                    data = json.loads(p.read_text(encoding="utf-8"))
+                except OSError:
+                    continue  # 读失败≠孤儿：留判下轮，免误删活牌文件（R1 B5）
+                except ValueError:
+                    data = None  # 撕裂/坏 JSON＝孤儿（清）
+                token = data.get("token") if isinstance(data, dict) else None
+                if isinstance(token, str) and token in tokens:
+                    # 非字符串牌值（撕裂/bit-rot）＝孤儿——不可哈希值防 TypeError
+                    # 炸整轮清扫（R2）
+                    t = self._store.get_task(p.stem)
+                    if t is None or t.state not in _FROZEN:
+                        continue  # 在册活任务/非任务键（dispatcher 牌）文件：留
+                p.unlink(missing_ok=True)
+                n += 1
+        n += self._sweep_session_creds()  # Req: F298 超龄会话牌回收
         return n
+
+    def _sweep_session_creds(self) -> int:
+        """Req: F298 会话牌回收：opencode 会话牌无任务终态回收面（仅手动
+        revoke），累积无界且 identify 线性扫描成本随牌数增长。启动清扫回收：
+        非 worker（task_id 空）＋会话号形态（_SESSION_SID_RE 镜像）＋创建
+        超龄——删账本行并清 credentials/<sid>.token 文件；恰一条审计事件
+        只记条数。root／worker／非会话号身份一律不动；单项删除失败不阻断
+        清扫（该牌留判下轮）。"""
+        cutoff = self._now() - self._gc_days * 86_400_000
+        dead = 0
+        for c in self._creds:
+            if (c.task_id or c.created_ms is None or c.created_ms >= cutoff
+                    or not _SESSION_SID_RE.fullmatch(c.sid)):
+                continue
+            try:
+                with self._store.uow():
+                    if self._store.delete_credential(c.sid):
+                        dead += 1
+                        (pathlib.Path(self._home) / "credentials"
+                         / f"{c.sid}.token").unlink(missing_ok=True)
+            except Exception:
+                pass  # 删除失败不阻断清扫
+        if not dead:
+            return 0
+        with self._store.uow():
+            self._store.append_event(Event(
+                seq=0, ts_ms=self._now(), actor=ROOT_SID,
+                event=EV_SESSION_CRED_REVOKED, detail={"count": dead}))
+        self._reload()
+        return dead
 
     # ---- 角色矩阵（Contracts 角色声明为准）----
 
