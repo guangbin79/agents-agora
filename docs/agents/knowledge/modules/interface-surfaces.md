@@ -45,7 +45,7 @@
 - AST 零调用方扫描须剥 `#` 注释与 docstring 行再数引用——纯 grep 把注释提及当调用（stop_after_failed「grep 4 命中、剥注释后零调用」）
 - 每条疑似死面用真实夹具（tests.test_v3_server._Base、真实 GateDeliveryService）跑成可观察事实，再决定立不立单
 - 找「何时丢的」用 git 考古：`git log -S'<符号>'` 定位删旧栈提交，`git show <commit>^:` 读平移前接线
-- 测试全绿不作面可达证据——单测直调死函数套件照样绿（stop_after_failed 有 18 处测试引用）
+- 测试全绿不作面可达证据——单测直调死函数套件照样绿（stop_after_failed、ensure_clean 合计 18 处测试引用）
 
 ## Bug 经验
 
