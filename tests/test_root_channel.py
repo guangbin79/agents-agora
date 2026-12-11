@@ -275,14 +275,15 @@ class TestCliEnforce(_Base):
 
 
 class TestCliSessionHeader(unittest.TestCase):
-    """断言 g：三动词带 OPENCODE_SESSION_ID 时请求附 X-Agora-Sid（取数缝桩）。"""
+    """断言 g：四动词带 OPENCODE_SESSION_ID 时请求附 X-Agora-Sid（取数缝桩）。"""
 
     SID = "ses-cli-f260"
 
-    def test_three_verbs_carry_session_header(self):  # Req: F260 g
+    def test_three_verbs_carry_session_header(self):  # Req: F260 g; F295 c 补 enforce
         for argv, path in ((["dispatch", "ag-f260t1"], "task_dispatch"),
                            (["cancel", "ag-f260t1"], "task_cancel"),
-                           (["reverify", "ag-f260t1"], "reverify")):
+                           (["reverify", "ag-f260t1"], "reverify"),
+                           (["enforce", "on"], "enforce")):
             with self.subTest(verb=argv[0]):
                 srv = _HdrStubSrv()
                 self.addCleanup(srv.stop)

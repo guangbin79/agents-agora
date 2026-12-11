@@ -74,6 +74,33 @@ class TestRootRotateEndpoint(_Base):
         self.assertEqual(len(_events(self, "root_rotated")), 1)  # 事件审计
 
 
+class TestRootOpsAuditActor(_Base):
+    """Req: F295 b：enforce/root_rotate 审计 actor＝操作者会话（root 牌带
+    X-Agora-Sid 时即 _bind_caller 归属 sid）；无头调用 actor="root"。"""
+
+    SID = "ses-ops-f295"
+
+    def test_actor_follows_session_header(self):  # Req: F295 b
+        s, b = self.call("enforce", {"on": True}, self.root, sid=self.SID)
+        self.assertEqual((s, b), (200, {"enforce_on": True}))
+        s, b = self.call("root_rotate", {}, self.root, sid=self.SID)
+        self.assertEqual((s, b), (200, {"rotated": True}))
+        acts = {e.event: e.actor for e in self.stack.storage.events_all()
+                if e.event in ("enforce_on", "root_rotated")}
+        self.assertEqual(acts, {"enforce_on": self.SID,
+                                "root_rotated": self.SID})
+
+    def test_headless_actor_is_root(self):  # Req: F295 b
+        self.assertEqual(self.call("enforce", {"on": True}, self.root),
+                         (200, {"enforce_on": True}))
+        self.assertEqual(self.call("root_rotate", {}, self.root),
+                         (200, {"rotated": True}))
+        acts = {e.event: e.actor for e in self.stack.storage.events_all()
+                if e.event in ("enforce_on", "root_rotated")}
+        self.assertEqual(acts, {"enforce_on": "root",
+                                "root_rotated": "root"})
+
+
 class TestCredRevokeEndpoint(_Base):
     """断言 b：/cred_revoke 目标牌即废＋不存在 sid revoked=false。"""
 

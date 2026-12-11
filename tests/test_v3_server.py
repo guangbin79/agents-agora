@@ -743,7 +743,31 @@ class TestDoctorProfiles(_Base):  # 断言3 条件键（verify_profiles 注入�
         self.assertEqual(prof["profiles"][0]["timeout"], 120)
 
 
-class TestNudgeAlarm(_Base):  # A-F1：legacy 内部面机械锚（task_nudge/task_alarm）
+class TestNudgeAlarm(_ChainBase):  # A-F1：legacy 内部面机械锚（task_nudge/task_alarm）
+    def test_nudge_frozen_states_not_active(self):  # Req: F295 a
+        tid, wsid, wtok = self.green_chain()
+        state = self.wait_state(tid, ("merged", "closed"))
+        before = len(self.oc.injects)
+        s, b = self.call("task_nudge", {"task": tid}, self.root)
+        self.assertEqual((s, b), (200, {"nudged": False,
+                                        "reason": "not_active"}))
+        self.assertEqual(len(self.oc.injects), before)  # 冻结态零注入
+        if state == "merged":  # merged 短驻留：闭到 closed 再补一针
+            self.wait_state(tid, ("closed",))
+            s, b = self.call("task_nudge", {"task": tid}, self.root)
+            self.assertEqual((s, b), (200, {"nudged": False,
+                                            "reason": "not_active"}))
+        tid2 = self.mk()  # cancelled 同闸（须有 worker：无 worker 先回 no_worker）
+        self.dispatch(tid2)
+        before = len(self.oc.injects)  # dispatch 自带 boot 注入：闸后零新增
+        s, b = self.call("task_cancel", {"task": tid2}, self.root)
+        self.assertEqual(s, 200, b)
+        before = len(self.oc.injects)  # cancel 自带 worker 通知：nudge 零新增
+        s, b = self.call("task_nudge", {"task": tid2}, self.root)
+        self.assertEqual((s, b), (200, {"nudged": False,
+                                        "reason": "not_active"}))
+        self.assertEqual(len(self.oc.injects), before)
+
     def test_nudge_paths(self):
         tid = self.mk()
         wsid, wtok = self.dispatch(tid)

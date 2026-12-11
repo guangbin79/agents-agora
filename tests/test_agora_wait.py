@@ -99,8 +99,15 @@ class _Srv:
         self.srv.server_close()
 
 
-def _detail_stub(task, stale=(), code=200, drop_stale=False):
-    """F28 status 双端点 stub：POST /board 单任务视图＋/doctor（僵态候选）。"""
+_UNSET = object()  # Req: F295 classification 键缺席（旧 daemon）标记
+
+
+def _detail_stub(task, stale=(), code=200, drop_stale=False,
+                 classification=_UNSET, seen=None):
+    """F28 status 双端点 stub：POST /board 单任务视图＋/doctor（僵态候选）。
+    Req: F295：classification 传值＝/board 响应附服务端判读键；paths 记录
+    各请求路径（/doctor 只许回落路径请求）。"""
+    seen = [] if seen is None else seen
 
     class H(http.server.BaseHTTPRequestHandler):
         def log_message(self, *a):
@@ -108,14 +115,17 @@ def _detail_stub(task, stale=(), code=200, drop_stale=False):
 
         def do_POST(self):
             self.rfile.read(int(self.headers.get("Content-Length", 0)))
+            seen.append(self.path.strip("/"))
             if code != 200:
                 self.send_response(code)
                 self.send_header("Content-Length", "0")
                 self.end_headers()
                 return
             if self.path.strip("/") == "board":
-                data = json.dumps({"task": task, "events": [],
-                                   "done_body": None})
+                payload = {"task": task, "events": [], "done_body": None}
+                if classification is not _UNSET:  # Req: F295 服务端判读键
+                    payload["classification"] = classification
+                data = json.dumps(payload)
             elif drop_stale:  # 旧 daemon 版本偏差：/doctor 无 stale_candidates 键
                 data = json.dumps({"age_rank": [], "last_seen_rank": [],
                                    "env": []})
@@ -132,10 +142,12 @@ def _detail_stub(task, stale=(), code=200, drop_stale=False):
 
 
 class _DetailSrv:
-    def __init__(self, task, stale=(), code=200, drop_stale=False):
-        self.srv = http.server.HTTPServer(("127.0.0.1", 0),
-                                          _detail_stub(task, stale, code,
-                                                       drop_stale))
+    def __init__(self, task, stale=(), code=200, drop_stale=False,
+                 classification=_UNSET):
+        self.paths = seen = []
+        self.srv = http.server.HTTPServer(
+            ("127.0.0.1", 0),
+            _detail_stub(task, stale, code, drop_stale, classification, seen))
         threading.Thread(target=self.srv.serve_forever, daemon=True).start()
 
     @property
@@ -885,6 +897,41 @@ class TestStatus(unittest.TestCase):
         v = agora.status_view("t1", self._task("running", self.NOW - 90),
                               set(), self.NOW)
         self.assertEqual(v["last_seen_ago"], 90)
+
+    def test_status_view_server_classification_priority(self):  # Req: F295 d
+        # 键在＝直接采用（queued 新取值；None 表无判读）；键缺席回旧推导
+        row = self._task("done", None, worker=None)
+        self.assertIsNone(agora.status_view("t1", row, set(), self.NOW)["class"])
+        self.assertEqual(agora.status_view(
+            "t1", dict(row, classification="queued"), set(), self.NOW)["class"],
+            "queued")
+        busy = self._task("running", self.NOW - 3600)
+        self.assertEqual(agora.status_view("t1", busy, set(), self.NOW)["class"],
+                         "busy_round")  # 键缺席＝旧推导
+        self.assertEqual(agora.status_view(
+            "t1", dict(busy, classification="fresh"), set(), self.NOW)["class"],
+            "fresh")  # 服务端判读优先于客户端推导
+        self.assertIsNone(agora.status_view(
+            "t1", dict(busy, classification=None), set(), self.NOW)["class"])
+
+    def test_status_cli_server_classification(self):  # Req: F295 d
+        srv = _DetailSrv(self._task("done", None, worker=None),
+                         classification="queued")
+        try:
+            p = run_cli(["status", "t1"], mkhome(srv.port))
+            self.assertEqual((p.returncode, p.stdout.strip()),
+                             (0, "t1 state=done last_seen=- class=queued"))
+            self.assertNotIn("doctor", srv.paths)  # 服务端判读在＝不请求 /doctor
+        finally:
+            srv.stop()
+        srv = _DetailSrv(self._task("merged", None), classification=None)
+        try:
+            p = run_cli(["status", "t1"], mkhome(srv.port))
+            self.assertEqual((p.returncode, p.stdout.strip()),
+                             (0, "t1 state=merged last_seen=- class=-"))
+            self.assertNotIn("doctor", srv.paths)
+        finally:
+            srv.stop()
 
     def test_status_cli_text_and_json(self):  # Req: F28
         srv = _DetailSrv(self._task("running", time.time() - 60))  # fresh

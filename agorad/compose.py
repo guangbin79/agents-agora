@@ -1238,12 +1238,13 @@ class V3Stack:
     def enforce_on(self):
         return self._enforce
 
-    def set_enforce(self, on):
-        """仅 root 生效（may 矩阵前置）；开/关审计（v2 Auth 同款）。"""
+    def set_enforce(self, on, actor="root"):
+        """仅 root 生效（may 矩阵前置）；开/关审计（v2 Auth 同款）。
+        Req: F295 actor＝调用方会话（serverv3 传 _identify 归属 sid）。"""
         self._enforce = bool(on)
         with self.repo.uow():
             self.repo.append_event(Event(
-                seq=0, ts_ms=self.clock(), actor="root",
+                seq=0, ts_ms=self.clock(), actor=actor,
                 event="enforce_on" if self._enforce else "enforce_off"))
         return self._enforce
 

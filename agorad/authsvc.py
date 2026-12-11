@@ -202,8 +202,9 @@ class AuthService:
         self._reload()
         return ok
 
-    def rotate_root(self):
-        """doctor 一键轮换：旧 root 牌即废，新牌钉死 sid="root"；事件审计。
+    def rotate_root(self, actor="root"):
+        """doctor 一键轮换：旧 root 牌即废，新牌钉死 sid="root"；事件审计
+        （Req: F295 actor＝操作者会话，serverv3 root 通道传入）。
         签发铁则同 issue：secret 文件先落盘后 DB 提交（崩窗＝孤儿新文件，
         sweep 对账回写 DB 权威牌）；文件写败＝零 DB 变更（旧牌续用）。"""
         token = secrets.token_hex(16)
@@ -216,7 +217,7 @@ class AuthService:
                     sid=ROOT_SID, token=token,
                     created_ms=self._now()))
                 self._store.append_event(Event(
-                    seq=0, ts_ms=self._now(), actor="root",
+                    seq=0, ts_ms=self._now(), actor=actor,
                     event=EV_ROOT_ROTATED, detail={"revoked": revoked}))
         finally:
             self._reload()  # DB 权威先收敛内存（文件写败亦不残陈旧牌面）

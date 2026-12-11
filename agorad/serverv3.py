@@ -42,7 +42,7 @@ from agorad.contracts import (API_VERSION, CATALOG, ContractError,
                               TASK_CREATE_TOP, http_status, make_error,
                               validate_params, validate_task_create)
 from agorad.adapter import doctor as doctor_view
-from agorad.domain import ACTIVE_TASK_STATES, Event
+from agorad.domain import ACTIVE_TASK_STATES, Event, FROZEN_TASK_STATES
 from agorad.gatedelivery import dirty_face_warning  # ag-9a680b 派发前脏仓预警
 from agorad.authsvc import ROOT_SID, AuthService  # F268 sid 形态校验/钉死位单源
 from agorad.healthsvc import KIND_STALLED
@@ -52,6 +52,7 @@ _VERSION = "1.0.0"  # Req: F223 对齐 pyproject 单源（main._VERSION；import
 _SERVICE_JSON = ".agora/service.json"
 _PULL_STATES = ACTIVE_TASK_STATES  # v2 cred 拉取面在飞口径（Req: F290 单源引用）
 _ACTIVE = ACTIVE_TASK_STATES  # Req: F290 单源引用（在飞六态）
+_FROZEN = FROZEN_TASK_STATES  # Req: F295 冻结三态单源引用（nudge 终态闸）
 
 # Req: F176 /gate_deny 字段校验面（v2 httpd 同构双件）：类型/长度上限/控制符
 # 压平（F49 同款口径——DEL/C1/Unicode 行界显式 \uXXXX 转义，恰一行不可伪造；
@@ -481,7 +482,7 @@ class _V3Handler(BaseHTTPRequestHandler):
                         p.write_text(params["text"], encoding="utf-8")
             return {"ok": True}
         if name == "enforce":
-            return {"enforce_on": stack.set_enforce(params["on"])}
+            return {"enforce_on": stack.set_enforce(params["on"], actor=sid)}
         raise ContractError("invalid_argument", f"未知工具: {name}")
 
     def _heal_dispatcher(self, sid, role, row):
@@ -710,6 +711,8 @@ class _V3Handler(BaseHTTPRequestHandler):
                                 f"{sid}->{tid}: prompt 仅 root/任务派发方")
         if not row.worker_sid:
             return {"nudged": False, "reason": "no_worker"}
+        if row.state in _FROZEN:  # Req: F295 终态闸（_task_alarm 同口径）
+            return {"nudged": False, "reason": "not_active"}
         text = body.get("body")
         if text is None:
             text = ""
@@ -749,10 +752,11 @@ class _V3Handler(BaseHTTPRequestHandler):
 
     def _root_rotate(self, sid, role):
         """F268 root 牌轮换（root-only）：rotate_root 旧牌即废、新牌只落
-        root.token 文件（不进响应体）；root_rotated 事件行在 authsvc 落。"""
+        root.token 文件（不进响应体）；root_rotated 事件行在 authsvc 落
+        （Req: F295 actor＝操作者会话 sid，无头仍 "root"）。"""
         if role != "root":
             self._deny(sid, role, "root_rotate", None)
-        self.stack.auth.rotate_root()
+        self.stack.auth.rotate_root(actor=sid)
         return {"rotated": True}
 
     def _cred_revoke(self, sid, role, body):
