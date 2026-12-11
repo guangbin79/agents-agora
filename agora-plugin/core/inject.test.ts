@@ -38,6 +38,7 @@ describe("onInject 单消息双标记自举", () => {
     onInject({ sessionID: "s-inj-boot", text: "[agora] gt-t1: 任务标题\npage: p.md\nenv: /env-one\ncontract: x" });
     expect(getCredential("s-inj-boot")).toEqual({
       token: "", sid: "s-inj-boot", role: "worker", tid: "gt-t1", envDir: "/env-one",
+      cachedAt: expect.any(Number), // Req: F298
     });
   });
 
@@ -48,6 +49,7 @@ describe("onInject 单消息双标记自举", () => {
     onInject({ sessionID: "s-inj-cred", text: "[agora] credential t-new\ntoken: tok-new" });
     expect(getCredential("s-inj-cred")).toEqual({
       token: "tok-new", sid: "s-inj-cred", role: "worker", tid: "t-new", envDir: "/env-inherit",
+      cachedAt: expect.any(Number), // Req: F298
     });
   });
 
@@ -59,6 +61,7 @@ describe("onInject 单消息双标记自举", () => {
     });
     expect(getCredential("s-inj-both")).toEqual({
       token: "tok-both", sid: "s-inj-both", role: "worker", tid: "gt-t3", envDir: "/env-both",
+      cachedAt: expect.any(Number), // Req: F298
     });
   });
 
@@ -67,7 +70,7 @@ describe("onInject 单消息双标记自举", () => {
     const seeded: Cred = { token: "tok-keep", sid: "s-inj-plain", role: "worker", tid: "t-keep", envDir: "/env-keep" };
     cacheCredential(seeded);
     onInject({ sessionID: "s-inj-plain", text: "普通消息，无任何标记" });
-    expect(getCredential("s-inj-plain")).toEqual(seeded);
+    expect(getCredential("s-inj-plain")).toEqual({ ...seeded, cachedAt: expect.any(Number) }); // Req: F298
   });
 
   test("⑤dotfiles daemon 逐字前缀（issue#222 生产者真实字节）→一次缓存三值齐", () => {
@@ -79,6 +82,7 @@ describe("onInject 单消息双标记自举", () => {
     expect(getCredential("s-inj-dotfiles")).toEqual({
       token: "b4f8e2a1c6d395708fa1b2c3d4e5f678", sid: "s-inj-dotfiles", role: "worker",
       tid: "task-issue-222", envDir: "/home/guangbin/Documents/TitanNavi",
+      cachedAt: expect.any(Number), // Req: F298
     });
   });
 
@@ -93,6 +97,7 @@ describe("onInject 单消息双标记自举", () => {
       });
       expect(getCredential("s-inj-ptr")).toEqual({
         token: "tok-ptr", sid: "s-inj-ptr", role: "worker", tid: "ag-ptr", envDir: "/env-ptr",
+        cachedAt: expect.any(Number), // Req: F298
       });
     });
   });
@@ -107,6 +112,7 @@ describe("onInject 单消息双标记自举", () => {
       });
       expect(getCredential("s-inj-ptr-miss")).toEqual({
         token: "", sid: "s-inj-ptr-miss", role: "worker", tid: "ag-miss", envDir: "/env-miss",
+        cachedAt: expect.any(Number), // Req: F298
       });
     });
   });
@@ -160,6 +166,7 @@ describe("onInject 单消息双标记自举", () => {
     });
     expect(getCredential("s-inj-mail")).toEqual({
       token: "tok-rootish", sid: "s-inj-mail", role: "worker", tid: "t0", envDir: "/env0",
+      cachedAt: expect.any(Number), // Req: F298
     }); // 缓存一字不动
   });
 
@@ -172,6 +179,7 @@ describe("onInject 单消息双标记自举", () => {
     });
     expect(getCredential("s-inj-boot-mail")).toEqual({
       token: "tok-keep", sid: "s-inj-boot-mail", role: "worker", tid: "t0", envDir: "/env-keep",
+      cachedAt: expect.any(Number), // Req: F298
     }); // envDir 不被 "/" 覆写
   });
 
@@ -207,6 +215,7 @@ describe("onInject 单消息双标记自举", () => {
       });
       expect(getCredential("s-inj-cross")).toEqual({
         token: "", sid: "s-inj-cross", role: "worker", tid: "ag-a", envDir: "/env-a",
+        cachedAt: expect.any(Number), // Req: F298
       });
     });
   });
@@ -240,7 +249,7 @@ describe("onInject 单消息双标记自举", () => {
         sessionID: "s-inj-f296-proc",
         text: `[agora] task ag-f296 process from ses-disp\n${ptr}`,
       });
-      expect(getCredential("s-inj-f296-proc")).toEqual(seeded); // 信封门不放松
+      expect(getCredential("s-inj-f296-proc")).toEqual({ ...seeded, cachedAt: expect.any(Number) }); // Req: F298 // 信封门不放松
     });
   });
 
@@ -251,6 +260,7 @@ describe("onInject 单消息双标记自举", () => {
     onInject({ sessionID: "s-inj-bootonly", text: "[agora] gt-t9: boot 先行\npage: p.md\nenv: /env-nine" });
     expect(getCredential("s-inj-bootonly")).toEqual({
       token: "tok-hold", sid: "s-inj-bootonly", role: "worker", tid: "gt-t9", envDir: "/env-nine",
+      cachedAt: expect.any(Number), // Req: F298
     });
   });
 });
