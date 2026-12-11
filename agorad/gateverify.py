@@ -292,6 +292,7 @@ class StreakKeeper(typing.Protocol):
     """tasksvc.TaskService 结构化满足（连败自动 blocked 语义单源复用）。"""
 
     def bump_fail_streak(self, tid, *, actor="gate"): ...
+    def stop_after_failed(self, tid): ...  # Req: F285 质量连败停 after 后继链
 
 
 class DiskArtifactSink:
@@ -599,7 +600,7 @@ class GateVerifyService:
         if self._tasksvc is not None:
             r = self._tasksvc.bump_fail_streak(tid)  # ≥3 自动 blocked＋消息
             if r.get("state") == "blocked":
-                self._escalate(tid, "quality", f"任务 {tid} 受理连败 blocked")
+                self._quality_blocked(tid, f"任务 {tid} 受理连败 blocked")
         return self._deny(tid, code, message)
 
     # ---- 门体（上篇：探针→env verify→门审/锚复验→集成复跑） ----
@@ -1563,7 +1564,7 @@ class GateVerifyService:
         if self._tasksvc is not None:
             r = self._tasksvc.bump_fail_streak(tid)
             if r.get("state") == "blocked":
-                self._escalate(tid, "quality", f"任务 {tid} 质量三连败 blocked")
+                self._quality_blocked(tid, f"任务 {tid} 质量三连败 blocked")
 
     def _result(self, tid, body):
         """dispatcher 结果单行（kind=result 唤醒通道）；尽力而为。"""
@@ -1597,6 +1598,22 @@ class GateVerifyService:
                            escalate_kind=kind)
         except Exception:
             pass
+
+    def _quality_blocked(self, tid, raw):
+        """质量连败 blocked 公共尾（Req: F285，v2 on_blocked 同位）：先升级
+        通知，再自动停整条 after 后继链（stop_after_failed 打
+        dependency_failed:<tid>＋dependency_stopped 事件）。顺序固定——
+        取消不随通知病跳过；取消单独尽力而为（败落一行审计不断门尾）。"""
+        self._escalate(tid, "quality", raw)
+        if self._tasksvc is None:
+            return
+        try:
+            self._tasksvc.stop_after_failed(tid)
+        except Exception:
+            try:
+                self._audit(tid, "dependency_stop_failed", raw=raw[:300])
+            except Exception:
+                pass  # 审计面尽力而为（F54 同口径：观测面病不断门尾）
 
     def _revoke(self, tid, task):
         """终局撤牌（DB 行＋secret 文件）＋env 回收（败留痕不断终局）。
