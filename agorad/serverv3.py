@@ -42,7 +42,7 @@ from agorad.contracts import (API_VERSION, CATALOG, ContractError,
                               TASK_CREATE_TOP, http_status, make_error,
                               validate_params, validate_task_create)
 from agorad.adapter import doctor as doctor_view
-from agorad.domain import Event
+from agorad.domain import ACTIVE_TASK_STATES, Event
 from agorad.gatedelivery import dirty_face_warning  # ag-9a680b 派发前脏仓预警
 from agorad.authsvc import ROOT_SID, AuthService  # F268 sid 形态校验/钉死位单源
 from agorad.healthsvc import KIND_STALLED
@@ -50,10 +50,8 @@ from agorad.messaging import parse_noop  # Req: F174 前缀判定
 
 _VERSION = "1.0.0"  # Req: F223 对齐 pyproject 单源（main._VERSION；import 会环——main 装配引本模块）
 _SERVICE_JSON = ".agora/service.json"
-_PULL_STATES = frozenset({"dispatched", "running", "done", "verify_failed",
-                          "reopened", "blocked"})  # v2 cred 拉取面在飞口径
-_ACTIVE = frozenset({"dispatched", "running", "done", "verify_failed",
-                     "reopened", "blocked"})
+_PULL_STATES = ACTIVE_TASK_STATES  # v2 cred 拉取面在飞口径（Req: F290 单源引用）
+_ACTIVE = ACTIVE_TASK_STATES  # Req: F290 单源引用（在飞六态）
 
 # Req: F176 /gate_deny 字段校验面（v2 httpd 同构双件）：类型/长度上限/控制符
 # 压平（F49 同款口径——DEL/C1/Unicode 行界显式 \uXXXX 转义，恰一行不可伪造；

@@ -62,6 +62,21 @@ TERMINAL_MAIL_STATES = frozenset({"merged", "closed", "blocked"})
 # Recover._REINJECTABLE 与 health tick 重注入判定共用同一对象
 REBUILDABLE_TASK_STATES = frozenset({"dispatched", "running",
                                      "verify_failed", "reopened"})
+# Req: F290 在飞六态单源：cred 拉取面、换号自愈、ghost/僵尸扫描、
+# 留言板在飞过滤共用同一对象（tasksvc/authsvc/healthsvc/serverv3 副本收编）
+ACTIVE_TASK_STATES = frozenset({"dispatched", "running", "done",
+                                "verify_failed", "reopened", "blocked"})
+# Req: F290 判僵候选态单源：＝在飞六态去掉 blocked（blocked 已拍人
+# 不重拍，doctor 口径）；adapter marks 判僵与 healthsvc 停表共用同一对象
+STALE_TASK_STATES = frozenset({"dispatched", "running", "done",
+                               "verify_failed", "reopened"})
+# Req: F290 等待/通知终态集单源：＝冻结三态∪{blocked}（F124 解析终态
+# 与终态通知共用同一对象；与 FROZEN_TASK_STATES 语义不同勿并）
+WAIT_DONE_STATES = frozenset({"merged", "closed", "cancelled", "blocked"})
+# Req: F290 判僵阈单源（毫秒，20min）：tasksvc 重派判僵与 healthsvc
+# 停表共用；秒制副本（adapter._STALE_AFTER、./agora _STALE_AFTER——仅
+# stdlib 禁 import）换算互锁由 tests/test_state_sets.py 锚定
+STALE_AFTER_MS = 20 * 60 * 1000
 FAIL_STREAK_BLOCK = 3  # 连败≥3 自动 blocked（自动边，非手工迁移）
 
 

@@ -52,8 +52,10 @@ import sys
 import time
 import typing
 
-from agorad.domain import (FAIL_STREAK_BLOCK, Credential, Event,
-                           REBUILDABLE_TASK_STATES, Task, epoch_ms)
+from agorad.domain import (ACTIVE_TASK_STATES, FAIL_STREAK_BLOCK, Credential,
+                           Event, REBUILDABLE_TASK_STATES, STALE_AFTER_MS,
+                           STALE_TASK_STATES, Task, WAIT_DONE_STATES,
+                           epoch_ms)
 
 KIND_STALLED = "stalled"
 KIND_ENV_GONE = "env-gone"
@@ -104,7 +106,6 @@ SELF_CHECK_PROMPT = ("核对任务目标、当前动作与程序状态。若正�
 
 _UNTRUSTED = "---- 不可信原文 ----"
 _RAW_MAX = 500
-STALE_AFTER_MS = 20 * 60 * 1000      # 判僵阈（doctor 同口径 20min）
 GAP0_MS = 1_200_000                  # 重复升级退避首档（4×tick 节奏）
 CAP_MS = 86_400_000                  # 退避封顶 24h
 EXT_STALE_AFTER_MS = 30 * 60 * 1000  # awaiting_external 驻留超龄阈
@@ -133,12 +134,10 @@ _FAIL_STREAK_LIMIT = FAIL_STREAK_BLOCK
 # 分层白名单仅 domain，禁兄弟 import，approvalsvc.ROOT_SID_DEFAULT 同款）
 _ROOT_SID = "root"
 
-_ACTIVE = frozenset({"dispatched", "running", "done", "verify_failed",
-                     "reopened", "blocked"})
+_ACTIVE = ACTIVE_TASK_STATES  # Req: F290 单源引用（在飞六态）
 _IN_FLIGHT = frozenset({"dispatched", "running"})  # 嵌套在飞判定（dispatcher-dead 升级判据）；tick 重注入判定引 domain.REBUILDABLE_TASK_STATES（Req: F265 单源）
-_STALE_STATES = frozenset({"dispatched", "running", "done", "verify_failed",
-                           "reopened"})  # blocked 已拍人不重拍（doctor 口径）
-_WAIT_DONE = frozenset({"merged", "closed", "cancelled", "blocked"})
+_STALE_STATES = STALE_TASK_STATES  # blocked 已拍人不重拍（doctor 口径；Req: F290 单源）
+_WAIT_DONE = WAIT_DONE_STATES  # Req: F290 单源引用
 
 
 def _env_activity(env_dir):

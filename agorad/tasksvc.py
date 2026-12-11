@@ -34,8 +34,9 @@ from agorad.contracts import ContractError
 from agorad.domain import (Credential, DeliveryState, Event, InvalidTransition,
                            Task, VerifySpec, bump_fail_streak, epoch_ms,
                            reset_fail_streak, task_transition,
-                           dispatch_secret_key, FROZEN_TASK_STATES,
-                           TERMINAL_MAIL_STATES)
+                           dispatch_secret_key, ACTIVE_TASK_STATES,
+                           FROZEN_TASK_STATES, STALE_AFTER_MS,
+                           TERMINAL_MAIL_STATES, WAIT_DONE_STATES)
 
 
 def worker_generation(oc):
@@ -53,15 +54,14 @@ def worker_generation(oc):
 
 _MAX_DEPTH = 3
 _QUOTA = 6  # F41/F45：池并发配额
-_ACTIVE = frozenset({"dispatched", "running", "done", "verify_failed",
-                     "reopened", "blocked"})
+_ACTIVE = ACTIVE_TASK_STATES  # Req: F290 单源引用（在飞六态）
 _AFTER_OK = frozenset({"merged", "closed", "cancelled"})  # cancelled 须非 dependency_failed
 _FROZEN = FROZEN_TASK_STATES    # Req: F270 冻结集引用——cancel 不触碰（merged 不逆转）
-_WAIT_DONE = frozenset({"merged", "closed", "cancelled", "blocked"})  # F124 解析终态集
-_TERMINAL_NOTIFY = frozenset({"merged", "closed", "blocked", "cancelled"})
-# Req: F160 stalled running 重派判僵阈（doctor 同口径 20min，与 healthsvc
-# STALE_AFTER_MS 同值；分层禁兄弟 import 故本地字面量，注入可覆盖）
-_STALE_AFTER_MS = 20 * 60 * 1000
+_WAIT_DONE = WAIT_DONE_STATES  # F124 解析终态集（Req: F290 单源引用）
+_TERMINAL_NOTIFY = WAIT_DONE_STATES  # Req: F290 同一对象（终态通知）
+# Req: F160 stalled running 重派判僵阈（doctor 同口径 20min；Req: F290
+# 改引 domain.STALE_AFTER_MS 单源，注入可覆盖）
+_STALE_AFTER_MS = STALE_AFTER_MS
 _REQ_DOC = pathlib.Path("docs") / "reqs" / "opencode-agora.md"
 _REQ_ENTRIES = pathlib.Path("docs") / "reqs" / "entries"  # Req: F193
 _REQ_ID_RE = re.compile(r"F[0-9]+")

@@ -15,7 +15,8 @@ from pathlib import Path
 from agorad.contracts import (ERROR_TABLE, ROLES, LEGACY_TO_V3, ContractError,
                               http_status, mcp_code, validate_params,
                               validate_task_create, task_create_v2_to_nested)
-from agorad.domain import FROZEN_TASK_STATES, epoch_seconds
+from agorad.domain import (FROZEN_TASK_STATES, STALE_AFTER_MS,
+                           STALE_TASK_STATES, epoch_seconds)
 
 # ---- 请求向（v2 边缘 → v3 服务面） ----
 
@@ -75,8 +76,8 @@ def _seconds(ms):
 _MERGED = {"merged", "closed"}
 # Req: F190 marks 面排除集＝真终态；Req: F270 冻结集引用（单源）
 _MARKS_SKIP = FROZEN_TASK_STATES
-_STALE_AFTER = 1200
-_STALE_STATES = {"dispatched", "running", "done", "verify_failed", "reopened"}
+_STALE_AFTER = STALE_AFTER_MS // 1000  # Req: F290 单源换算（秒）
+_STALE_STATES = STALE_TASK_STATES  # Req: F290 单源引用（frozenset；用法仅成员判定）
 _VERIFY_HYGIENE_STATES = frozenset(
     {"todo", "dispatched", "running", "done", "verify_failed", "reopened",
      "blocked"})

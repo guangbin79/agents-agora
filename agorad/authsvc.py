@@ -37,8 +37,8 @@ import time
 import typing
 
 from agorad.contracts import CATALOG, ContractError, ROLES
-from agorad.domain import (Credential, Event, Task, epoch_ms,
-                           FROZEN_TASK_STATES)
+from agorad.domain import (ACTIVE_TASK_STATES, Credential, Event, Task,
+                           epoch_ms, FROZEN_TASK_STATES)
 
 LINEAGE_CAP = 16  # 血统封顶（gt-83185d R1）：最近 16 条曾用名，FIFO 最旧出局
 ROOT_SID = "root"  # root 牌钉死 daemon 身份（ag-f80309 B 案）
@@ -52,9 +52,8 @@ _TASK_ROW_OPTIONAL = frozenset({"task_dispatch", "message_post"})
 TASK_DOMAIN = (frozenset(n for n, s in CATALOG.items()
                          if s.ownership == "task")
                - _TASK_ROW_OPTIONAL)
-# 换号自愈口径活动态（词汇对齐 tasksvc._ACTIVE；终态行冻结不覆写）
-_ACTIVE = frozenset({"dispatched", "running", "done", "verify_failed",
-                     "reopened", "blocked"})
+# 换号自愈口径活动态（Req: F290 单源引用；终态行冻结不覆写）
+_ACTIVE = ACTIVE_TASK_STATES
 _NESTED_OPEN = _ACTIVE | {"todo"}  # 已建未派行＝绑定相关行：保 worker 所有权＋dispatcher 愈合（F286）
 _FROZEN = FROZEN_TASK_STATES  # Req: F270 冻结集引用（血统绑定/撤牌判定）
 
