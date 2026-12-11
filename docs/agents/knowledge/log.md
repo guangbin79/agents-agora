@@ -66,3 +66,6 @@
 - [2026-12-10] deploy | interface-surfaces
 - 部署事实刷新（Req: F281，ag-9e8e7e）：「生效前提」追加 2026-12-10 23:38 部署事实三条（install.sh 23:36 退出 0；agorad 新进程 23:38:43 启动；来源＝service.json started 23:38:46＋载荷写入 23:36:13），F268/F270/F272/F279/F280 组 bullet 由「已合并主干、尚未部署」改为「已于 2026-12-10 23:38 部署生效」；执行期缺口第 1 条改「已由 F280 修复，已部署生效（2026-12-10 23:38）」
 - Types: Module Info
+- [2026-12-11] deploy | approvals
+- 审批失配对照部署生效（Req: F282）：approvalsvc.check match=false 回 detail（tool 双名/键集/值不一致键名；值不回传防探针）＋四模式分流（registered_spec_missing/incoming_spec_malformed/task_mismatch/spec_mismatch）；插件 approvalDenyHint 渲染对照（旧服务回退原文案）；APPROVAL_HINT 点名 tool 须为工具真名（如 shell_execute）。install.sh 12:33 退出 0，agorad 新进程 12:33:14 启动（service.json pid 1270706），部署载荷含 _spec_diff，briefing/approval_check 面核验正常；重启窗口＝全池在飞 0（ag-894a48/ag-b447b9 出终态后）
+- Types: Strategy
