@@ -73,3 +73,6 @@
 ## [2026-12-11] ingest | interface-surfaces
 - 接口二审弧知识沉淀（Req: F293，ag-f06939）：modules/interface-surfaces.md——页首刷 2026-12-11、面清单复核（MCP 25＝21 服务端＋sleep＋3 旧名、CLI 16 动词不变）、策略补「审计取证四件」、Bug 经验补四条（F285 after 链停链接线丢失／F286 愈合漏 todo／F287 doctor 读投影断链／F288 审批文案缺 task，各含症状根因修法预防＋Source）、未收口清单按「审计发现与处置对照」重写（已修写 F 号、低优先 13 条与二审遗留逐条保留、F285 链式取消裁定）、部署与推送事实标派发方实测；modules/dispatcher-orch-cli.md——失败经验补第 8 条（同仓并行 pkill 误伤门内 verify，F292）、运维要点补同仓串行过门看门狗超时条、关系语义行标 F285 恢复；knowledge-index.md——架构决策补二审弧一行、BOOT 钉死命令条旧覆盖缺口注标已收口（F292）、12+1 工具面标记口径复核、模块行两条更新
 - Types: Module Info/Strategy/Bug Experience
+## [2026-12-12] ingest | dispatch-decomposition
+- Added dispatch decomposition rebalance module (Req: F308): single-layer flat dispatch, orch hard discipline with regress takeover line (F307), quick lane retired (F306), goal-writing restraint plus contract delegation, acceptance-command left shift (F294/F305), verify layering with read-only done closing; 443-task ledger evidence table and five lessons.
+- Types: Decision/Strategy

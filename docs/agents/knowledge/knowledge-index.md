@@ -1,6 +1,7 @@
 # opencode-agora 项目知识索引
 
 > 2026-10-27 首次归档（三天全弧：需求→设计→三计划→实装→狗粮）
+> Last updated: 2026-12-12（F308 派发分解失衡收口，新增 dispatch-decomposition 模块）
 
 ## 架构决策
 
@@ -82,3 +83,4 @@
 | installer | install.sh 装机模型（ag-3ee03d 沉淀）：agorad 生命周期 v2（service 不入自启＋path 监听 service.json 拉起）、守卫三则幂等、bash 线性套件 grep 结构锚判别力、F218 legacy 分支保留裁定 | ./docs/agents/knowledge/modules/installer.md | ./docs/agents/knowledge/modules/ |
 | dispatcher-orch-cli | 编排计划助手全弧知识（F242–F250）：orch 族零写账本／apply 唯一建单入口／briefing 只读三面分治、关系三值失败语义（F285 接线恢复标注）、幂等键＋after 建后不可补、输出预算、失败经验八条（含同仓并行 pkill 误伤门内 verify，F292）、运维要点（Req: F251/F293） | ./docs/agents/knowledge/modules/dispatcher-orch-cli.md | ./docs/agents/knowledge/modules/ |
 | interface-surfaces | 接口面全貌与 2026-12-10/12-11 两次审计弧（Req: F273/F293）：MCP 25 工具（21 服务端＋sleep＋3 旧名）／HTTP 三面／CLI 16 动词／TUI／插件与 shim／文件与配置面清单、三标尺＋审计取证四件、Bug 经验 23 条（F259–F272＋F274/F276–F279＋F285–F288）、派发方裁定 5 条、未收口清单（低优先 13 条＋2026-12-11 二审遗留逐条＋部署推送事实派发方实测） | ./docs/agents/knowledge/modules/interface-surfaces.md | ./docs/agents/knowledge/modules/ |
+| dispatch-decomposition | 派发分解失衡收口全弧（2026-12-11/12，Req: F308）：单层扁平派发、orch 硬纪律＋regress 承接单（F307）、quick 退役（F306）、goal 写什么＋契约放权、验收命令左移（F294/F305）、verify 分层与只读收口；443 单账本证据表与教训五条 | ./docs/agents/knowledge/modules/dispatch-decomposition.md | ./docs/agents/knowledge/modules/ |
