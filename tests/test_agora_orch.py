@@ -40,8 +40,14 @@ _REL_HEAD = "| a | b | 关系 | 理由 |\n|---|---|---|---|"
 def tail(body): return body + "\n" + TAIL
 
 
-def page(task_rows=(), rel_rows=(), goal_pairs=(), notes=("- 2026-12-04 10:12 裁决 | 示例",), with_block=True):
-    """拼一张编排单：块 → （有关系行才出）关系节 → goals → （notes 非 None 才出）留痕；节间空一行。"""
+_FRESH_NOTES = object()  # Req: F283 page 缺省哨兵（当下时间戳留痕）；None＝无留痕节（原语义）
+def page(task_rows=(), rel_rows=(), goal_pairs=(), notes=_FRESH_NOTES, with_block=True):
+    """拼一张编排单：块 → （有关系行才出）关系节 → goals → （notes 非 None 才出）留痕；节间空一行。
+    notes 缺省哨兵＝当下时间戳（Req: F283 修时间炸弹——硬编码日期老化超 7 天触发 W5
+    污染期望清单；逐次调用新生成，单次导入内恒新鲜）。notes=None 保留原语义＝无留痕节
+    （with_note 前置用例依赖），显式序列原样出。"""
+    if notes is _FRESH_NOTES:
+        notes = (f"- {time.strftime('%Y-%m-%d %H:%M')} 裁决 | 示例",)
     parts = []
     if with_block:
         parts.append("<!-- orch:begin -->\n" + "\n".join((_HEAD,) + task_rows) + "\n<!-- orch:end -->")
@@ -83,7 +89,8 @@ def _no_leaked_threads():
 
 class TestParse(unittest.TestCase):
     def test_block_rows_relations_goals_notes(self):  # Req: F242
-        s = agora.parse_sheet(page(ROWS_OK, RELS_OK, GOALS_OK))
+        s = agora.parse_sheet(page(ROWS_OK, RELS_OK, GOALS_OK,
+                                  notes=("- 2026-12-04 10:12 裁决 | 示例",)))
         self.assertEqual((s["has_block"], s["errors"]), (True, []))
         self.assertEqual([t["label"] for t in s["tasks"]], ["alpha", "beta", "gamma"])
         self.assertEqual(s["tasks"][0]["paths"], ["src/a.cpp", "src/a.h"]); self.assertEqual(s["tasks"][2]["paths"], [])
@@ -91,6 +98,10 @@ class TestParse(unittest.TestCase):
         self.assertEqual(s["relations"], [{"a": "alpha", "b": "beta", "kind": "独立", "reason": "路径不相交"}])
         self.assertEqual(list(s["goals"]), ["alpha", "beta", "gamma"]); self.assertTrue(s["goals"]["alpha"].endswith("F111）"))
         self.assertEqual(s["notes"], ["2026-12-04 10:12 裁决 | 示例"]); self.assertEqual(s["sections"], ["关系", "goals", "留痕"])
+
+    def test_notes_shape_explicit_stamp(self):  # Req: F283 留痕形状断言与动态缺省解耦
+        s = agora.parse_sheet(page(notes=("- 2026-12-04 10:12 裁决 | 示例",)))
+        self.assertEqual(s["notes"], ["2026-12-04 10:12 裁决 | 示例"])
 
     def test_prose_sheet_and_tids(self):  # Req: F242
         s = agora.parse_sheet("# 只有散文\n\n追记：ag-abc123 merged\n")
