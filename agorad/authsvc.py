@@ -55,7 +55,7 @@ TASK_DOMAIN = (frozenset(n for n, s in CATALOG.items()
 # 换号自愈口径活动态（词汇对齐 tasksvc._ACTIVE；终态行冻结不覆写）
 _ACTIVE = frozenset({"dispatched", "running", "done", "verify_failed",
                      "reopened", "blocked"})
-_NESTED_OPEN = _ACTIVE | {"todo"}  # 已建未派子任务同保父 worker 所有权
+_NESTED_OPEN = _ACTIVE | {"todo"}  # 已建未派行＝绑定相关行：保 worker 所有权＋dispatcher 愈合（F286）
 _FROZEN = FROZEN_TASK_STATES  # Req: F270 冻结集引用（血统绑定/撤牌判定）
 
 EV_ROOT_ROTATED = "root_rotated"
@@ -346,16 +346,17 @@ class AuthService:
 
     def bind_dispatcher(self, role, sid, task: Task | None):
         """F21 dispatcher 侧换号愈合（root 牌非链边前判）：登记 dispatcher
-        已死（oc alive 探测）→ rebind＋活动行 dispatcher_sid 覆写。守卫：非
-        root 牌／活号／daemon 行（="root"）／任务终态／已占 sid／oc 不可达
-        （≠死，免判）一律不动。"""
+        已死（oc alive 探测）→ rebind＋在飞行（含 todo，F286）dispatcher_sid
+        覆写。守卫：非 root 牌／活号／daemon 行（="root"）／冻结终态／
+        已占 sid／oc 不可达（≠死，免判）一律不动。"""
         d = task.dispatcher_sid if task is not None else None
         if (role != "root" or not d or d == sid or d == ROOT_SID
                 or sid == ROOT_SID):
             return  # daemon 行恒不愈合；治愈目标也不得是 daemon 身份（R1 C1）
         tasks = self._store.tasks_all()
-        if not any(t.dispatcher_sid == d and t.state in _ACTIVE for t in tasks):
-            return  # 终态不触发改绑
+        if not any(t.dispatcher_sid == d and t.state in _NESTED_OPEN
+                   for t in tasks):
+            return  # 冻结终态不触发改绑（todo 在飞待派行照愈，Req: F286）
         if any(sid in (t.worker_sid, t.dispatcher_sid) for t in tasks):
             return  # 已占 sid 不抢绑（镜像 bind_worker）
         self._check_name(sid)
@@ -369,14 +370,14 @@ class AuthService:
                 return  # 事务内复检：sid 已持牌——改绑＝覆写他人牌，拒（R1 B4）
             fresh = [self._store.get_task(t.id) for t in tasks
                      if t.dispatcher_sid == d]
-            if not any(t is not None and t.state in _ACTIVE for t in fresh):
+            if not any(t is not None and t.state in _NESTED_OPEN for t in fresh):
                 return  # 探活窗内已全数结案：无消费方不换牌（TOCTOU 复检）
             if self._rebind_locked(d, sid) is None:
                 return  # 事务内复检：凭据已先被并发愈合者搬走——其 uow 已连行改绑，
                 # 本事务零覆写（评审环 B-W2：忽略 None＝行绑无凭据 sid，链卡死）
             now = self._now()
             for t in fresh:
-                if (t is None or t.state not in _ACTIVE
+                if (t is None or t.state not in _NESTED_OPEN
                         or t.dispatcher_sid != d):
                     continue  # 终态行冻结＋快照过期行（已易主）不覆写（TOCTOU 复检）
                 self._store.upsert_task(dataclasses.replace(

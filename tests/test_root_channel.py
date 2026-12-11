@@ -182,6 +182,57 @@ class TestHealingPrecheck(_Base):
         self.assertNotIn("dispatcher_rebind", self.events(tid))
         self.assertEqual(self.stack.auth.identify(tok_old), (ses_b, "dispatcher"))
 
+    # ---- Req: F286 换号愈合覆盖 todo 态 ----
+
+    def _todo(self, dead=False):
+        """OLD 建单不派发（todo，dispatcher_sid=OLD）；dead＝探活判死。"""
+        tok_old, _ = self.stack.auth.issue(OLD, "dispatcher")
+        s, b = self.call("task_create", {"goal": "heal-todo",
+                                         "project_dir": "/repo",
+                                         "verify_cmd": "true"},
+                         self.root, sid=OLD)
+        self.assertEqual(s, 200, b)
+        tid = b["task"]
+        self.assertEqual(self.stack.storage.get_task(tid).state, "todo")
+        if dead:
+            self.oc.dead.add(OLD)
+        return tok_old, tid
+
+    def test_dead_dispatcher_heals_todo_row(self):  # Req: F286 a/b
+        tok_old, tid = self._todo(dead=True)
+        s, b = self.call("task_dispatch", {"task": tid}, self.root, sid=NEW)
+        self.assertEqual(s, 200, b)  # todo→dispatched 本轮成立，愈合同轮落地
+        row = self.stack.storage.get_task(tid)
+        self.assertEqual(row.dispatcher_sid, NEW)
+        self.assertIn("dispatcher_rebind", self.events(tid))
+        self.assertEqual(self.stack.auth.identify(tok_old), (NEW, "dispatcher"))
+        # b：worker 发 question 投给 NEW（不是死号 OLD）
+        s, b = self.call("cred_for_sid", {"sid": row.worker_sid})
+        self.assertEqual(s, 200, b)
+        s, b = self.call("post", {"task": tid, "kind": "question",
+                                  "body": "开工知会"}, b["token"])
+        self.assertEqual((s, b.get("state", "")), (200, ""))
+        self.assertEqual(self.stack.storage.get_task(tid).state, "running")
+        self.assertEqual(self.stack.storage.messages_all()[-1].to_sid, NEW)
+
+    def test_alive_dispatcher_todo_no_heal(self):  # Req: F286 c
+        tok_old, tid = self._todo(dead=False)
+        s, b = self.call("task_dispatch", {"task": tid}, self.root, sid=NEW)
+        self.assertEqual(s, 200, b)  # todo→dispatched 照常，零愈合
+        self.assertEqual(self.stack.storage.get_task(tid).dispatcher_sid, OLD)
+        self.assertNotIn("dispatcher_rebind", self.events(tid))
+        self.assertEqual(self.stack.auth.identify(tok_old), (OLD, "dispatcher"))
+
+    def test_frozen_rows_todo_no_heal(self):  # Req: F286 d
+        tok_old, tid = self._todo(dead=True)
+        s, b = self.call("task_cancel", {"task": tid}, self.root)
+        self.assertEqual(s, 200, b)  # 冻结三态仍不触发改绑
+        s, b = self.call("task_dispatch", {"task": tid}, self.root, sid=NEW)
+        self.assertEqual(s, 409, b)
+        self.assertEqual(self.stack.storage.get_task(tid).dispatcher_sid, OLD)
+        self.assertNotIn("dispatcher_rebind", self.events(tid))
+        self.assertEqual(self.stack.auth.identify(tok_old), (OLD, "dispatcher"))
+
 
 class TestCliEnforce(_Base):
     """断言 a/b：`agora enforce on|off`——root 通道薄代理既有 /enforce。"""
