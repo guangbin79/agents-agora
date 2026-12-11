@@ -17,7 +17,7 @@ agora 的自动合并由两道质量闸把守：**verify 门**（测试由服务
   无 blocker/high 未决**；F111 起另校验链根 `.review-base` 等于任务起点
   `env_base`（任务行有 env_base 时）——评审范围必须自任务起点起覆盖全量
   交付，链根漂移/他链混入即拒（env_base 缺席的升级前在飞任务带痕放行）。
-- 服务在两处读取锚（`agorad/core/gate.py`）：
+- 服务在两处读取锚（`agorad/gateverify.py`）：
 
 | 时机 | 行为 |
 | --- | --- |
@@ -67,7 +67,7 @@ printf '%s\n' "$sha" > .review-loop/.last-reviewed
 每次提交后：重跑评审环使 `.review-loop/.last-reviewed` 锚追上 HEAD
 （`.review-base` 链根沿旧值/首轮起点，F111），然后
 `post(done, body=完整40位sha, 无附言)`；结论文本另发 `post(kind=note)`。
-（转述自 `agorad/core/task.py` `_boot` 下发给 worker 的开工须知。）
+（转述自 `agorad/tasksvc.py` `_dispatch_as` 下发给 worker 的开工须知。）
 
 ## 5. 威胁模型（写实）
 

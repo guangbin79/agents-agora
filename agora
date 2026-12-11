@@ -41,7 +41,7 @@ _HTTP_TIMEOUT = 5     # 单次请求超时（board_tui 同值）
 _DISPATCH_TIMEOUT = 30  # 派发一跳重活：env 物化＋worker 会话拉起（服务端串行）——对齐 MCP http_call 30s
 _DEFAULT_TIMEOUT = 3600  # F61 wait 超时缺省（原 1800；AGORA_WAIT_TIMEOUT env 可覆写）
 _TIMEOUT_MSG = "须为非负有限秒数"
-_STALE_AFTER = 1200   # 心跳冷阈值（秒）——与 agorad report._STALE_AFTER 同口径（客户端推导锚）
+_STALE_AFTER = 1200   # 心跳冷阈值（秒）——与 agorad/adapter.py `_STALE_AFTER` 同口径（客户端推导锚）
 
 
 class Fail(Exception):

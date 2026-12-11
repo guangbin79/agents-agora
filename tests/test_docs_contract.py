@@ -13,6 +13,7 @@ from agorad.contracts import (
     V2_TASK_CREATE_MAP,
     validate_task_create,
 )
+from agorad.serverv3 import v3_mcp_tools
 
 REPO = Path(__file__).resolve().parents[1]
 DOCS = [
@@ -129,6 +130,66 @@ class TestDeliverSkillParity(unittest.TestCase):
             for banned in ("换基重排", "远端优先"):
                 self.assertNotIn(banned, text,
                                  f"{path.name} 出现废除协议字面量 {banned}")
+
+
+class TestToolCountContract(unittest.TestCase):
+    # Req: F289 工具计数单源对齐：文档各处计数 == len(v3_mcp_tools())
+    COUNT_DOCS = [REPO / "README.md", REPO / "README.zh-CN.md"] + sorted(
+        (REPO / "skills").glob("*/SKILL.md"))
+    COUNT_PATTERNS = (  # 五种文档写法
+        r"(\d+) MCP tools",
+        r"(\d+) 个 MCP 工具",
+        r"MCP \((\d+) tools\)",
+        r"MCP（(\d+) 工具）",
+        r"tools/list (\d+) 件",
+    )
+
+    def test_tool_counts_equal_v3_mcp_tools(self):
+        expected = len(v3_mcp_tools())
+        for path in self.COUNT_DOCS:
+            text = path.read_text(encoding="utf-8")
+            hits = 0
+            for pat in self.COUNT_PATTERNS:
+                for m in re.finditer(pat, text):
+                    hits += 1
+                    self.assertEqual(
+                        expected, int(m.group(1)),
+                        f"{path.relative_to(REPO)} 计数漂移 {m.group(0)!r} != {expected}")
+            if path.name.startswith("README"):
+                self.assertGreaterEqual(hits, 1, f"{path.name} 计数至少命中一处")
+
+
+class TestDocsCodeFacts(unittest.TestCase):
+    # Req: F289 派发拒码/权限口径/幻影面/路径引用与代码事实对齐
+    DISPATCH = REPO / "skills/agora-dispatch/SKILL.md"
+
+    def test_dispatch_reject_code_409(self):
+        text = self.DISPATCH.read_text(encoding="utf-8")
+        for banned in ("dispatch 403", "（403 报因）"):
+            self.assertNotIn(banned, text, f"陈旧拒码 {banned!r}")
+        for wanted in ("dispatch 409", "（409 报因）"):
+            self.assertIn(wanted, text, f"缺拒码字面量 {wanted!r}")
+
+    def test_readme_no_phantom_surfaces(self):
+        for path in READMES:
+            text = path.read_text(encoding="utf-8")
+            for banned in ("AGORA_CLEAN_IGNORE", ".agora/clean-ignore", "main_sid"):
+                self.assertNotIn(banned, text, f"{path.name} 幻影面 {banned!r}")
+
+    def test_readme_worker_permission_wording(self):
+        for path in READMES:
+            text = path.read_text(encoding="utf-8")
+            for banned in ("register verify only for their own subtasks",
+                           "只能取消或登记自己子任务的 verify",
+                           "workers can't cancel, modify verify",
+                           "worker 不能取消、改 verify"):
+                self.assertNotIn(banned, text, f"{path.name} 陈旧权限表述 {banned!r}")
+
+    def test_doc_refs_track_code(self):
+        rl = (REPO / "docs/review-loop.md").read_text(encoding="utf-8")
+        self.assertNotIn("agorad/core/", rl, "引用已删 v2 路径")
+        rel = (REPO / "docs/release-1.0.md").read_text(encoding="utf-8")
+        self.assertNotIn("仍报 `0.1.0`", rel, "版本分叉已收口不应残留")
 
 
 if __name__ == "__main__":

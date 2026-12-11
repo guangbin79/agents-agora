@@ -13,7 +13,7 @@
 - 构建＋上传 `agents-agora 1.0.0`：`python3 -m build && twine upload dist/agents-agora-1.0.0*`（pyproject `name = "agents-agora"`、`agorad.main._VERSION = "1.0.0"` 已就位）。
 - 旧名 `opencode-agora` 末版指路：在旧项目下发最后一个版本（如 `0.1.1`），描述顶部加一句「renamed to agents-agora — use `pipx install agents-agora`」；或至少在旧项目页 README 留指路段。
 - 需 PyPI 凭据（派发方／用户持有）——发布不可逆，不归任务 worker。
-- 发布前把 `agora_mcp.py` 与 `agorad/serverv3.py` 各自的 `_VERSION` 常量同步 `1.0.0`（F192 只升了 pyproject 动态源 `agorad/main.py`；MCP serverInfo 与 v3 service.json 观测面仍报 `0.1.0`——已知分叉，属服务代码边界外、发布前对齐即可）。
+- `agora_mcp.py` 与 `agorad/serverv3.py` 各自的 `_VERSION` 常量已同步 `1.0.0`（F223 对齐 pyproject 动态源 `agorad/main.py`；MCP serverInfo 与 v3 service.json 观测面一致，无分叉）。
 - 发布后冒烟：`pipx install agents-agora && agora-install`（幂等，可重跑）。
 
 ## ③ AGORA_HOME 可选迁移（默认不迁）

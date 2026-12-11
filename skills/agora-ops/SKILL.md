@@ -5,7 +5,7 @@ description: agora 收摊与治理快操作。用户说"取消任务/停掉/关�
 
 # agora-ops——收摊与治理快操作
 
-本 skill 管收摊操作：中止链、治理 enforce、启用域名册、doctor 体检。干活流程（派发/goal/verify/监控/失控三选一）见 agora-dispatch——触发词以动词分界：派发与问进展属 dispatch，停掉与治理属本 skill。工具面即 MCP 动态面（tools/list 24 件＝20 服务端工具＋sleep＋3 v2 旧名，contracts 单源）中与本 skill 相关的四件：`task_cancel`／`board`／`doctor`／`enforce`（防误杀判读另配 `agora status` CLI）。
+本 skill 管收摊操作：中止链、治理 enforce、启用域名册、doctor 体检。干活流程（派发/goal/verify/监控/失控三选一）见 agora-dispatch——触发词以动词分界：派发与问进展属 dispatch，停掉与治理属本 skill。工具面即 MCP 动态面（tools/list 25 件＝21 服务端工具＋sleep＋3 v2 旧名，contracts 单源）中与本 skill 相关的四件：`task_cancel`／`board`／`doctor`／`enforce`（防误杀判读另配 `agora status` CLI）。
 
 ## 1. 取消级联确认纪律
 

@@ -129,7 +129,7 @@ def _reject_unknown(fields, params, where, hint=None):
         raise ContractError("invalid_argument", msg, {"fields": unknown})
 
 
-# ---- ToolSpec 目录：20 个服务端工具＋sleep（设计页 §2；Req: F190 marks） ----
+# ---- ToolSpec 目录：21 个服务端工具＋sleep（设计页 §2；Req: F190 marks） ----
 
 class ToolSpec:
     __slots__ = ("name", "api_version", "request", "required", "enums",

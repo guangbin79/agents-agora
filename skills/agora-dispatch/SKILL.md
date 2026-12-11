@@ -6,16 +6,16 @@ description: 主会话委托编排剧本。用户说"派发/委托/让 agent 修
 # agora-dispatch——主会话编排剧本
 
 你是 dispatcher（主会话执行臂）。人只说目标、过程不介入、回头只看结果。本剧本是全自主委托的操作纪律：派发无确认门、verify 绿即自动合并、失控当时拍人。
-工具面＝MCP 动态下发（contracts 单源生成，v2 静态面已删）：tools/list 24 件＝20 个服务端工具＋`sleep`（壳层本地休眠，不经服务端）＋3 个 v2 旧名（`post`→`message_post`、`check_mail`→`message_pull`、`reverify`→`task_reverify`，服务端收旧名照常受理）；另有 agora CLI（watch 终态等待／status 三态判读）。一切经服务，状态以服务为准。
+工具面＝MCP 动态下发（contracts 单源生成，v2 静态面已删）：tools/list 25 件＝21 个服务端工具＋`sleep`（壳层本地休眠，不经服务端）＋3 个 v2 旧名（`post`→`message_post`、`check_mail`→`message_pull`、`reverify`→`task_reverify`，服务端收旧名照常受理）；另有 agora CLI（watch 终态等待／status 三态判读）。一切经服务，状态以服务为准。
 
 ## 1. 何时派发
 
 - 人提出代码改动目标即派发，**不请示、不确认**（全自主委托，派发无确认门）；被 agora 闸拦下的写操作＝转派发信号——F9 逃生门已砍，无"人的快速小改"通道，读拒因里的派发引导照做。
 - 一任务一会话一环境一凭据：`task_create(goal, execution.project_dir, verify.cmd)`＋`task_dispatch(task)`，worker 牌回传勿外传。链深上限 3＋并发配额 6 是硬约束，超限必拒报因，不重试硬闯；叶子层（父任务 chain_depth+1 达上限的 worker）建子任务必拒——拆解需求回报上级建兄弟任务，勿硬闯。
-- **verify 建单原子登记（F23 硬闸）**：预写验收的派发（绝大多数）create 时传 `verify.cmd` 即登记，dispatch 放行；漏传则 dispatch 403 拒派（`dispatch_rejected_verify_missing`）。探索路（验收需进 env 勘察才知）建单传 `verify.verify_pending: true` 豁免，worker 提案后 `task_update(task, verify_cmd)` 登记——两步舞旧形态仍合法，但无旗无 verify 的 dispatch 必被拍回。回归守卫型任务（验收命令在 base 上天然绿的全量测试单）建单加 `verify.verify_base_exempt: true` 豁免 F107 base-red 探针（门会在任务起点 base 上跑一次 verify，绿＝无判别力硬拒退回；quick 自动豁免）。
+- **verify 建单原子登记（F23 硬闸）**：预写验收的派发（绝大多数）create 时传 `verify.cmd` 即登记，dispatch 放行；漏传则 dispatch 409 拒派（`dispatch_rejected_verify_missing`）。探索路（验收需进 env 勘察才知）建单传 `verify.verify_pending: true` 豁免，worker 提案后 `task_update(task, verify_cmd)` 登记——两步舞旧形态仍合法，但无旗无 verify 的 dispatch 必被拍回。回归守卫型任务（验收命令在 base 上天然绿的全量测试单）建单加 `verify.verify_base_exempt: true` 豁免 F107 base-red 探针（门会在任务起点 base 上跑一次 verify，绿＝无判别力硬拒退回；quick 自动豁免）。
 - **verify 命令卫生（F99）**：verify 在任务 env 的 cwd 执行——命令相对该 cwd 写：禁绝对 `cd`/`pushd`；被测文件/脚本相对路径；外部工具链（`/usr/bin/python3` 等）可绝对；文件校验工具（git/grep）显式传目标或确认按 Git 根解析；落主仓的绝对路径（含 `$HOME`/`~` 展开；裸 token/`VAR=` 赋值形态——`--flag=<绝对路径>` 选项值不查，同样写相对）登记即被静态闸拒（报因含 code/fragment/hint）；quick 历史候选含逃逸命令的不计票。
 - **模型分拣（F55）**：机械修改/补漏→`execution.model: zai-coding-plan/glm-5.3-flash`（显式传，勿依赖 opencode 默认——默认会漂移）；架构评审、复杂 bug 首次定位、跨模块首次评审→`execution.model: zai-coding-plan/glm-5.3`——判据：这单错误产物会不会进 CI/PR/主分支。复杂度判断在派发方现场，agorad 只收显式字段。候选全名派发前 doctor 取（返回体 `models`），勿凭记忆猜。
-- 无关仓各自建任务并行派发；耦合仓用甲案顺序编排：`task_create(..., execution.after=前任务id)`，前驱未终态 dispatch 会被硬拒（403 报因）——等前仓 merged／closed 再派后仓，后仓 worker 经 `../前仓` 相对路径见已合并形态。dispatcher **主动取消**前驱表示有意跳过，后继可继续；前驱三连败进入 `blocked` 则服务自动取消整条 after 后继链（`cancel_reason=dependency_failed:*`）。
+- 无关仓各自建任务并行派发；耦合仓用甲案顺序编排：`task_create(..., execution.after=前任务id)`，前驱未终态 dispatch 会被硬拒（409 报因）——等前仓 merged／closed 再派后仓，后仓 worker 经 `../前仓` 相对路径见已合并形态。dispatcher **主动取消**前驱表示有意跳过，后继可继续；前驱三连败进入 `blocked` 则服务自动取消整条 after 后继链（`cancel_reason=dependency_failed:*`）。
 - **跨仓交付编排（F50）**：交付 commit 属他仓＝gate 账本检查结构性恒败（任务仓内 `merge-base` 报 `Not a valid commit name`，ag-f9137c 三连 reopen 实证）——维持「一任务＝一仓交付」，跨仓交付由你编排**两个顶层任务＋`after` 串依赖**（先产仓后收仓），禁止把两仓交付折进单任务；done 改报任务仓 tip 属绕行（账本与真实交付弱关联），勿用。worker 建子任务不得指定他仓 project_dir（F37 ③维持）。gate 零改动，`deliver_repo` 字段提案已放弃。
 - **产物交接约定（F50）**：前任务 merged 即 env 回收——后任务禁止依赖前任务 env 存续；交付产物须落仓内 commit（缺省形态，后任务经 `../前仓` 相对路径见已合并形态取用）或持久路径（仅限 wiki 页 `wiki_write`，或派发方 goal 显式指定的落点——worker 不得自选 env 外路径）。worker 的 wiki 写入限 `handoff/` 命名空间（F264）。
 - **跨会话交付物就绪（F258 组内跨链通知, 2026-12-09）**：编排场景首选 group 面——task_create 顶层传 `group`（trim 后 1..64 串；nested 建子单强制继承父任务，worker 显式传即拒），同组任务链边成员可互发 post(kind=note|question)，投递到目标任务链边对侧（worker 牌来帖→该任务 dispatcher 收；dispatcher 牌来帖→该任务 worker 收）；done/verify/answer 等门语义 kind 仍链边严格，勿绕。回退路径（无 group／产出侧非任务工作如派发方会话后台构建）：① 建 `out_of_band` 任务代表交付物（done body＝交付物引用，等待方 `task_wait` 挂接即由 health tick 自动收通知，事后补挂亦立即解析）② wiki 交接页＋用户转发。触发事故：2026-11-27 HXNmeaParser 预构建→ag-00a5fe 等待，直连 post 拒（非链边）靠 wiki handoff 收口——缺口由 F258 收敛（ag-b88d0a merged 82ee22d）。

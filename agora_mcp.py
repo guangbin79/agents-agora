@@ -4,7 +4,7 @@
 独立单文件（Python 3 stdlib ONLY，不进 agorad 包——opencode 拉起的独立
 stdio 进程）。每行一请求一应答；通知（无 id）不应答；stderr 留诊断。
 Req: F218——v3+git 唯一栈（v2 静态面已删，恒 v3 模式）：tools/list 由服务端
-contracts 单源生成（GET /v3/tools：20＋sleep＋旧别名，Req: F190 marks）；
+contracts 单源生成（GET /v3/tools：21＋sleep＋旧别名，Req: F190 marks）；
 tools/call 路由 `POST /v3/<name>`（服务端收旧名，壳零翻译；`sleep` 壳层本地
 休眠不走 HTTP）；arguments 内 `_token` 剥除→X-Agora-Token 头。服务地址：
 env AGORAD_URL 优先，缺省读 `$AGORA_HOME/.agora/service.json` 的 port
