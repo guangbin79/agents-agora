@@ -221,6 +221,7 @@ mkdir -p .review-loop && printf '%s\n' "$sha" > .review-loop/.last-reviewed
 | `AGORA_QUICK_MAX_FILES` | `3` | quick 任务包络：累计改动文件数上限，verify 前机械量出、超限按 verify 红退回 |
 | `AGORA_QUICK_MAX_LINES` | `30` | quick 任务包络：累计增删行数上限，超限按 verify 红退回 worker |
 | `AGORA_GATE_ARTIFACT_KEEP` | `50` | 每任务保留的 gate 执行产物目录数（`$AGORA_HOME/state/gate-artifacts/<任务>/` 下最新 N 个）；正整数，坏值启动即拒 |
+| `AGORA_DISPATCH_PROBE_TIMEOUT` | `30` | 派发时 base-red 探针上限秒数（F305）：`task_dispatch` 在刚建好的 env（干净 base 树）签 worker 牌前同步试跑一次 verify——红＝写探针缓存照常派发；绿＝拒派（无判别力，任务留 todo、env 回收）；超限/异常＝落审计行照常派发。跳过面与门内探针一致：`verify_base_exempt`、quick、verify 未登记、无 `env_base`、env 已在盘（重派）。正整数，坏值启动即拒 |
 | `AGORA_GATE_MAX_CONCURRENT` | `1` | 门并行旋钮（F112/F116）：可同时过门的异仓任务数上限——正整数，坏值启动即拒；同仓恒串行不可配，旋钮只放宽异仓并行 |
 | `AGORA_VERIFY_INFRA_GRACE` | `1800` | signal 类失败驻留 `done` 的宽限窗口秒数（F130）：到点派发方仍零动作，服务自动重排恰一次；兜底重排后再败 signal 即转 blocked。正数，坏值启动即拒 |
 | `$AGORA_HOME/.agora/agorad.env` | — | 旋钮缺省文件（`KEY=VALUE` 逐行、`#` 注释）；显式 env 优先，daemon 重启不丢 |

@@ -31,7 +31,8 @@ import time
 import typing
 
 from agorad.contracts import ContractError
-from agorad.domain import (Credential, DeliveryState, Event, InvalidTransition,
+from agorad.domain import (BaseProbe, Credential, DeliveryState, Event,
+                           InvalidTransition,
                            Task, VerifySpec, bump_fail_streak, epoch_ms,
                            reset_fail_streak, task_transition,
                            dispatch_secret_key, ACTIVE_TASK_STATES,
@@ -81,6 +82,7 @@ EV_HARVEST_FAILED = "worker_harvest_failed"  # Req: F223 收割组件失败（be
 EV_DENIED = "auth_denied"
 EV_REJECTED = "dispatch_rejected"
 EV_REJECTED_VERIFY = "dispatch_rejected_verify_missing"
+EV_REJECTED_PROBE = "dispatch_rejected_verify_nondiscriminating"  # Req: F305
 EV_VERIFY = "verify_registered"
 EV_VERIFY_HYGIENE_REJECTED = "verify_hygiene_rejected"  # Req: F294/F99 登记闸审计行（v2 同名）
 EV_WAIT_SET = "wait_set"
@@ -192,9 +194,12 @@ class TaskService:
                  max_depth=_MAX_DEPTH, quota=_QUOTA,
                  seen_window_ms=SEEN_WINDOW_MS, timers=None,
                  stale_after_ms=_STALE_AFTER_MS,
-                 verify_hygiene=None):  # Req: F294 登记面卫生闸（缺省 None＝闸关）
+                 verify_hygiene=None,  # Req: F294 登记面卫生闸（缺省 None＝闸关）
+                 base_probe=None, probe_timeout=30):  # Req: F305 派发时探针
         self._store, self._gitx, self._oc = store, gitx, oc
         self._verify_hygiene = verify_hygiene  # Req: F294 注入检查器可调用
+        self._base_probe = base_probe  # Req: F305 探针执行面（None＝闸关）
+        self._probe_timeout = probe_timeout  # Req: F305 探针上限（秒）
         self._msg = messaging
         self._timers = timers  # Req: F145 终态路径同 UoW 自动取消 pending timer
         self._home = str(home)
@@ -578,6 +583,16 @@ class TaskService:
                     self._reclaim_env(tid, env, actor_sid, "tasksvc:dispatch_materialize")  # Req: ag-0e6ca3
                 self._reject(tid, actor_sid, "conflict",
                              f"checkout_materialize: {e}")
+        probe_row = None  # Req: F305 红＝探针缓存随派发同 UoW 落账
+        if (new_env and self._base_probe is not None
+                and not t.verify_base_exempt and not t.quick
+                and t.verify.state == "registered"
+                and (t.verify.cmd or "").strip() and env_base):
+            # 跳过面与门内探针一致（F107）＋env 已在盘（重派：树上可能
+            # 带上一轮 worker 改动，不再是 base 树）——此处 env 刚建＝纯
+            # base 树，正是试跑位（env 已建、牌未签、无在飞投影）
+            probe_row = self._dispatch_probe(tid, actor_sid, env, t,
+                                             env_base)
         # Req: F184/F191 harness 归一（F263 提前到 boot 构造前——工具名按宿主取用）
         hs = t.harness or "opencode"
         # Req: F263 BOOT 审批工具名按宿主：opencode 插件面＝agora_approval_request；
@@ -677,6 +692,8 @@ class TaskService:
                     task, worker_sid=wsid, env_dir=env, env_base=env_base,
                     worker_gen=gen,  # Req: F231 判死证据随派入行
                     delivery=delivery if delivery is not None else fresh.delivery)
+                if probe_row is not None:  # Req: F305 探针缓存同 UoW
+                    task = dataclasses.replace(task, probe=probe_row)
                 self._store.upsert_task(self._merge_seen(task))
                 self._store.append_event(self._ev(
                     now, actor_sid, EV_DISPATCHED, tid,
@@ -714,6 +731,39 @@ class TaskService:
                                  "tasksvc:redispatch")
         return {"token": token, "worker_sid": wsid, "env": env,
                 "credential": cred_path}
+
+    # ---- Req: F305 派发时 base-red 探针（F107 前移：env 已建、牌未签） ----
+
+    def _dispatch_probe(self, tid, actor_sid, env, t, env_base):
+        """Req: F305 派发时 base-red 探针（F107 前移，env 已建、牌未签）：
+        cwd＝刚建好的 env＝起点 base 树。红＝写缓存放行（门内探针命中缓存
+        不再执行命令）；绿＝拒派零残留（env 经 _reclaim_env 回收、不签牌
+        不建会话、任务留 todo）；不确定（超上限/执行面异常）＝只落审计行
+        照常派发，门内探针兜底。执行面构造注入（分层锁禁 import 门体）。"""
+        try:
+            status, tail = self._base_probe(env, t.verify.cmd,
+                                            self._probe_timeout)
+        except Exception as e:  # 执行面异常＝不确定（观测面病不断派发）
+            status, tail = "uncertain", f"probe runner: {e}"
+        if status == "green":  # 无判别力：worker 干完活才被打回的前移拦截
+            self._reclaim_env(tid, env, actor_sid,
+                              "tasksvc:dispatch_probe_green")
+            self._reject(tid, actor_sid, "conflict",
+                         "verify 在起点 base 上即绿（无判别力，F305/F107）"
+                         f"——输出尾部: {tail}；处置: 换判别性命令后重派，"
+                         "或建单时豁免（verify_base_exempt=true／quick）",
+                         ev=EV_REJECTED_PROBE)
+        if status == "red":  # 判别红：缓存进任务行（照常派发，不发消息）
+            return BaseProbe(result="red", cmd=t.verify.cmd, base=env_base,
+                             ran_at_ms=self._now())
+        try:  # 不确定：只落审计行（F54 尽力而为，病不断派发）
+            with self._store.uow():
+                self._store.append_event(self._ev(
+                    self._now(), actor_sid, "dispatch_probe_uncertain", tid,
+                    {"note": str(tail)[:200]}))
+        except Exception:
+            pass
+        return None
 
     # ---- F2/F23 verify 登记（探索路补登；登记即锁定，worker 永拒） ----
 

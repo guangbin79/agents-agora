@@ -56,7 +56,8 @@ from agorad.cutover import MessageFileExporter
 from agorad.domain import (Event, REBUILDABLE_TASK_STATES, epoch_ms,
                            epoch_seconds, FROZEN_TASK_STATES)
 from agorad.gatedelivery import GateDeliveryService
-from agorad.gateverify import DiskArtifactSink, SpawnTracker  # Req: F206 P0-1
+from agorad.gateverify import DiskArtifactSink, GATE_ENV_STRIP, SpawnTracker, \
+    dispatch_base_probe  # Req: F206 P0-1（SpawnTracker）；F305 派发时探针执行面
 from agorad.gitstore import BACKEND as GIT_BACKEND, GitStore
 from agorad.healthsvc import STALE_AFTER_MS, HealthService
 from agorad.ledger_view import LedgerViewService  # Req: F215
@@ -67,8 +68,6 @@ from agorad.tasksvc import BOOT_DONE_FREEZE, BOOT_PROCESS_SCOPE, TaskService, wo
 from agorad.timersvc import TimerService
 
 # F32 门环境消毒（压缩版）：剥服务自身态变量后显式副本传子进程
-_GATE_ENV_STRIP = frozenset({"AGORA_HOME", "AGORAD_URL", "AGORA_OC_URL",
-                             "AGORA_OC_PASSWORD"})
 _VERIFY_POLL = 0.2  # 逃逸后代弃读宽限窗（v2 core.gate 同款）
 _PEER_SOFT_LIMIT = 10     # 同作者任务留言软限（v2 peer.SOFT_LIMIT 同款）
 _PEER_READ_N = 20         # 读面条数上限（最新在前）
@@ -142,7 +141,7 @@ def subprocess_runner(env_dir, cmd, *, timeout=None, ceiling=None,
     timeout = 300 if timeout is None else timeout
     ceiling = 4 * timeout if ceiling is None else ceiling
     child_env = {k: v for k, v in os.environ.items()
-                 if k not in _GATE_ENV_STRIP}
+                 if k not in GATE_ENV_STRIP}
     proc = subprocess.Popen(cmd, shell=True, cwd=env_dir, env=child_env,
                             stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                             text=True, encoding="utf-8", errors="replace",
@@ -892,7 +891,8 @@ class V3Stack:
                  backend=GIT_BACKEND, verify_hygiene=None,
                  verify_infra_grace=1800.0, artifact_keep=50,  # Req: F291
                  dsh=None, pi=None,  # Req: F184/F191 适配器（缺省真装；测试可注桩）
-                 gate_deadline=None):  # Req: F206 P0-1 看门狗硬顶注入缝（v2 make_server 同位；None＝缺省 max(4×生效预算, 600s)）
+                 gate_deadline=None,  # Req: F206 P0-1 看门狗硬顶注入缝（v2 make_server 同位；None＝缺省 max(4×生效预算, 600s)）
+                 dispatch_probe_timeout=30):  # Req: F305 派发时 base 探针上限（秒）
         self.home = str(home)
         # P0-1（ag-9c4cbb）：门运行期 spawn 登记簿——gate 服务/缺省 runner/
         # 真 Gitx 同一实例（v2 main.assemble 同位平移）；注入桩无 _tracker
@@ -974,7 +974,9 @@ class V3Stack:
         self.tasks = TaskService(repo, gitx, face, messaging=self.messaging,
                                  home=self.home, clock=self.clock,
                                  timers=self.timers,
-                                 verify_hygiene=self.verify_hygiene)  # Req: F294 登记面同闸
+                                 verify_hygiene=self.verify_hygiene,  # Req: F294 登记面同闸
+                                 base_probe=dispatch_base_probe,  # Req: F305 派发时探针
+                                 probe_timeout=dispatch_probe_timeout)
         self.verify_profiles = load_verify_profiles(self.home)
         self.gate = GateDeliveryService(
             repo, gitx, runner or subprocess_runner, messaging=self.messaging,

@@ -46,6 +46,7 @@ import re
 import shlex
 import shutil
 import signal
+import subprocess
 import sys
 import threading
 import time
@@ -62,8 +63,44 @@ _CEILING_FACTOR = 4     # F36 硬顶＝4×生效软顶（任务/画像级恒倍�
 _ENV_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")  # F123 export 键
 _TID_RE = re.compile(r"^[A-Za-z0-9_-]+$")               # 产物路径逃逸守卫
 FAILPOINTS = ("probe", "verify", "review", "integration", "settle")
+# 门内 runner 与 F305 派发时探针共同剥离的 daemon 侧旋钮/凭据变量
+# （verify 命令不得见 AGORA_OC_PASSWORD 等——两执行面 env 口径一致）
+GATE_ENV_STRIP = frozenset({"AGORA_HOME", "AGORAD_URL", "AGORA_OC_URL",
+                            "AGORA_OC_PASSWORD"})
 # P0-1 门级看门狗硬下限（ag-9c4cbb）：缺省 deadline=max(4×生效 verify 预算, 600s)
 _WATCHDOG_FLOOR = 600
+
+
+def dispatch_base_probe(env_dir, cmd, timeout):  # Req: F305
+    """派发时 base-red 探针真执行面（compose 装配注入 TaskService）：在刚
+    建好的 env（起点 base 树）跑 verify 首段——start_new_session 自立进程
+    组，超上限 killpg 整组收杀并按不确定处理（门内探针兜底）；env 剥离
+    GATE_ENV_STRIP（与门内 runner 同口径，daemon 凭据不进探针面）；分类
+    口径同门内探针：rc!=0＝红（含 126/127 命令死与 signal），rc==0＝绿；
+    返回 (status, tail)，tail＝输出尾截断（通知面同口径）。"""
+    child_env = {k: v for k, v in os.environ.items()
+                 if k not in GATE_ENV_STRIP}
+    try:
+        proc = subprocess.Popen(cmd, shell=True, cwd=env_dir, env=child_env,
+                                stdout=subprocess.PIPE,
+                                stderr=subprocess.STDOUT,
+                                start_new_session=True)
+    except OSError as e:
+        return "uncertain", f"spawn failed: {e}"
+    try:
+        out, _ = proc.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except OSError:  # 与正常退出竞速：组已消失即无需补杀
+            pass
+        try:  # 逃逸后代持管道时限宽弃读，防派发线程挂死（gate runner 同款）
+            out, _ = proc.communicate(timeout=2)
+        except subprocess.TimeoutExpired:
+            out = b""
+        return "uncertain", f"probe overrun（>{timeout:g}s，进程组已终止）"
+    text = out.decode("utf-8", "replace") if isinstance(out, bytes) else ""
+    return ("red" if proc.returncode != 0 else "green"), text[-_TAIL:]
 
 
 def cmd_dead(rc, out=""):
