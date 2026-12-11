@@ -601,7 +601,18 @@ class _V3Handler(BaseHTTPRequestHandler):
         # 通知实时达派发方；服务内部动作不经角色闸）；不满足照常规投递零变化。
         if kind == "question" and to == row.dispatcher_sid:
             hit, first = parse_noop(body)
-            if hit and stack.gate.zero_commit(tid):
+            if (hit and row.deliverable == "out_of_band"
+                    and row.worker_sid == sid):
+                # Req: F306 只读任务 no-op 守卫：零提交是交付常态，申报不构成
+                # 取消事实（账本 14 张 out_of_band 10 张被误归档实证）——不
+                # 自动 cancel、不落 noop_confirmed；question 照常规投递派发方
+                # ＋process 指引回 worker（改 post(kind=done, body=交付物引用)
+                # 走 _close_out_of_band 收口）
+                stack.messaging.post("agorad", sid, tid, "process",
+                                     "只读任务（零提交是常态）不走 no-op 申报"
+                                     "——请改 post(kind=done, body=交付物引用"
+                                     "（结论、路径或链接）) 收口")
+            elif hit and stack.gate.zero_commit(tid):
                 # TOCTOU 收窄（评审 B 册）：zero_commit git 探针期间并发写者
                 # （重派改绑/他方 cancel）可能已动行——破坏性动作前按新鲜行
                 # 复验绑定与状态；失效即弃归档照常规投递

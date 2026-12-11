@@ -179,7 +179,8 @@ class TestDispatchProbe(_Base):  # 断言 a–e
                   verify=VerifySpec(cmd="pytest -q", **reg))
         self.seed("ag-h2", state="merged", commit="d" * 40,
                   verify=VerifySpec(cmd="pytest -q", **reg))
-        tid = self.mk(execution={"quick": True})  # quick 行
+        # Req: F306 quick 车道退役后仅存量历史行保留豁免——storage 级 seed
+        tid = self.seed("ag-hq", quick=True)
         self.svc.dispatch(tid, DISPATCHER, "dispatcher")
         self.assertEqual(self.probe.calls, [])
         tid = self.seed("ag-redo", env_dir="/tmp/envs/ag-redo")  # env 在盘

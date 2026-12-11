@@ -469,17 +469,37 @@ class TestVerifyDualPath(_Base):  # 断言3
         self.assertEqual(self.storage.get_task(tid).verify.state,
                          "pending")  # 登记面锁定未动
 
-    def test_quick_history_resolution(self):
-        registered = dict(state="registered", registered_by="x",
-                          registered_at_ms=1)
+    def test_quick_lane_retired(self):  # Req: F306 d（替代旧 test_quick_history_resolution）
+        reg = dict(state="registered", registered_by="x",
+                   registered_at_ms=1)
+        # 同仓两条相同 verify.cmd 的 merged 非 quick 历史行——旧 quick 车道
+        # 本可解析（≥2 唯一高频），退役拒照样生效且优先于一切 quick 校验
         self.seed("ag-h1", state="merged", commit="c" * 40,
-                  verify=VerifySpec(cmd="pytest -q", **registered))
+                  verify=VerifySpec(cmd="pytest -q", **reg))
         self.seed("ag-h2", state="merged", commit="d" * 40,
-                  verify=VerifySpec(cmd="pytest -q", **registered))
-        tid = self.mk(execution={"quick": True})
-        t = self.storage.get_task(tid)
-        self.assertEqual((t.quick, t.verify.cmd, t.verify.state),
-                         (True, "pytest -q", "registered"))
+                  verify=VerifySpec(cmd="pytest -q", **reg))
+        with self.assertRaises(ContractError) as cm:
+            self.mk(execution={"quick": True})
+        self.assertEqual(cm.exception.code, "invalid_argument")
+        self.assertIn("F306", cm.exception.message)
+        self.assertIn("quick 车道已退役", cm.exception.message)
+        self.assertEqual(len(self.storage.tasks_all()), 2)  # 零任务行
+        self.assertNotIn("task_created",
+                         [e.event for e in self.storage.events_all()])
+        self.assertEqual(self.oc.created, [])  # 零 req_id/事件副作用
+
+    def test_quick_with_verify_cmd_still_retired(self):  # Req: F306 d
+        with self.assertRaises(ContractError) as cm:
+            self.mk(execution={"quick": True}, verify={"cmd": "true"})
+        self.assertEqual(cm.exception.code, "invalid_argument")
+        self.assertIn("F306", cm.exception.message)  # 退役拒先于互斥校验
+
+    def test_history_cmd_source_retired(self):  # Req: F306 e
+        import pathlib
+        import agorad.tasksvc
+        src = pathlib.Path(agorad.tasksvc.__file__).read_text(
+            encoding="utf-8")
+        self.assertNotIn("_history_cmd", src)
 
 
 class TestClientKey(_Base):  # 断言4
@@ -1517,25 +1537,19 @@ class TestVerifyHygieneGate(_Base):  # 断言 a–g（注入真检查器＝闸�
         self.svc.update_verify(tid, DISPATCHER, "dispatcher", "true")  # 既有行为
         self.assertEqual(self.storage.get_task(tid).verify.cmd, "true")
 
-    def test_quick_filters_dirty_history_candidates(self):  # Req: F294 f
+    def test_quick_retired_ignores_history(self):  # Req: F306（F294 f 改写：
+        # quick 候选过滤随车道退役——不再有历史判定路，建单即拒）
         reg = dict(state="registered", registered_by="x", registered_at_ms=1)
         bad = 'echo "unterminated'
         self.seed("ag-h1", state="merged", commit="c" * 40,
                   verify=VerifySpec(cmd="pytest -q", **reg))
         self.seed("ag-h2", state="merged", commit="d" * 40,
                   verify=VerifySpec(cmd=bad, **reg))
-        self.seed("ag-h3", state="merged", commit="e" * 40,
-                  verify=VerifySpec(cmd=bad, **reg))
         with self.assertRaises(ContractError) as cm:
             self.mk(execution={"quick": True})
-        self.assertEqual(cm.exception.code, "conflict")
-        self.assertIn("证据不足", cm.exception.message)
-        self.assertIn("pytest -q", cm.exception.message)  # 干净候选照常出证
-        self.assertNotIn(bad, cm.exception.message)  # 坏命令不计票不出证
-        self.seed("ag-h4", state="merged", commit="f" * 40,
-                  verify=VerifySpec(cmd="pytest -q", **reg))
-        tid = self.mk(execution={"quick": True})
-        self.assertEqual(self.storage.get_task(tid).verify.cmd, "pytest -q")
+        self.assertEqual(cm.exception.code, "invalid_argument")
+        self.assertIn("F306", cm.exception.message)
+        self.assertNotIn("证据不足", cm.exception.message)  # 旧历史判定路已删
 
     def test_gate_off_accepts_dirty_commands(self):  # Req: F294 g
         svc_off = TaskService(  # 未注入＝闸关（现有夹具构造形钉契约）

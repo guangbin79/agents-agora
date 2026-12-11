@@ -1239,6 +1239,39 @@ class TestNoopAutoArchive(_Base):  # Req: F174 no-op 申报自动归档（v3 同
         self.assertIn("上游已修", row.cancel_reason)
 
 
+class TestOobNoopGuard(_Base):  # Req: F306 只读任务 no-op 守卫
+    """deliverable=out_of_band 的 worker 发 no-op: 申报→零提交是交付常态，
+    不自动 cancel、不落 noop_confirmed；question 照常规投递派发方＋worker
+    收 process 指引（改 post(kind=done, body=交付物引用) 收口）。managed
+    自动归档语义不回归（TestNoopAutoArchive 全绿）。"""
+
+    def _mk_oob(self):
+        s, b = self.call("v3/task_create",
+                         {"goal": "g", "execution": {"project_dir": "/repo"},
+                          "verify": {"cmd": "true"},
+                          "delivery": {"deliverable": "out_of_band"}},
+                         self.root)
+        self.assertEqual(s, 200, b)
+        return b["task"]
+
+    def test_oob_noop_zero_commit_not_cancelled(self):  # Req: F306 c
+        tid = self._mk_oob()
+        wsid, wtok = self.to_running(tid)
+        self.gitx.contained.add((C, BRANCH))  # 零提交形态（managed 即自动归档）
+        s, b = self.call("v3/message_post", {"task": tid, "kind": "question",
+                                             "body": "no-op: 审阅结论已在 wiki"},
+                         wtok)
+        self.assertEqual(s, 200, b)
+        self.assertNotIn("auto_cancelled", b)  # 不自动归档
+        row = self.stack.storage.get_task(tid)
+        self.assertEqual(row.state, "running")  # 状态不变
+        self.assertIsNone(row.cancel_reason)  # 不落 noop_confirmed
+        self.assertTrue([i for i in self.oc.injects  # question 照常投递派发方
+                         if f"task {tid} question from" in i[2]])
+        self.assertTrue([i for i in self.oc.injects  # worker 收 process 指引
+                         if i[1] == wsid and "post(kind=done" in i[2]])
+
+
 class TestVerifyPrecheck(_Base):  # Req: F175 提案机械预检（v3 同构）
     """worker 上行 verify 提案在投递前过 F99 单一规则谓词（V3Stack 装配注入
     ——serverv3 传输层禁 core import）——脏提案服务自动打回（verify_reject

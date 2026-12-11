@@ -63,8 +63,9 @@ from agorad.healthsvc import STALE_AFTER_MS, HealthService
 from agorad.ledger_view import LedgerViewService  # Req: F215
 from agorad.mail import send_email  # Req: F207 邮件三件（core/health.send_email v3 新家）
 from agorad.messaging import MessagingService
-# Req: F231 reinject 世代记账；F276 冻结句同源常量
-from agorad.tasksvc import BOOT_DONE_FREEZE, BOOT_PROCESS_SCOPE, TaskService, worker_generation
+# Req: F231 reinject 世代记账；F276 冻结句同源常量；F306 OOB 交付行同源常量
+from agorad.tasksvc import (BOOT_DELIVERY_OOB, BOOT_DONE_FREEZE,
+                            BOOT_PROCESS_SCOPE, TaskService, worker_generation)
 from agorad.timersvc import TimerService
 
 # F32 门环境消毒（压缩版）：剥服务自身态变量后显式副本传子进程
@@ -633,13 +634,11 @@ class Recover:
                     f"page: {self._home}/wiki/tasks/{tid}.md\n"
                     f"env: {t.env_dir}\n"
                     "contract: 会话曾死亡已重建——先 check_mail 补拉断点上下文，"
-                    # Req: F234 reinject 同款 done 协议（与首派 boot 四要素
-                    # 同源：出锚＋body 格式＋note 分流＋no-op 申报）
-                    "继续任务页目标；done 前跑评审环出锚（.review-loop 双件），"
-                    "post(kind=done, body=完整40位commit sha 纯串，无前缀无附言"
-                    "——结论文本另发 kind=note)；零新增提交走 no-op 申报"
-                    # Req: F276 done 后冻结协议（与首派 boot 同源一句）
-                    f"（question，body=no-op: 开头）\n{BOOT_DONE_FREEZE}"
+                    # Req: F234 reinject 同款 done 协议（与首派 boot 同源）；
+                    # Req: F306 交付行按 deliverable 分流——out_of_band 零提交
+                    # 是交付常态不走 no-op 申报（OOB 句同源常量防漂移），
+                    # managed 行逐字不动
+                    f"{self._done_line(t)}\n{BOOT_DONE_FREEZE}"
                     f"\n{BOOT_PROCESS_SCOPE}")  # Req: F292 进程归属纪律（与首派 boot 同源一句）
             if t.state in ("verify_failed", "reopened"):
                 # Req: F265 续修态重建：说明当前状态＋提示补拉验证输出
@@ -731,6 +730,17 @@ class Recover:
             except Exception:
                 pass  # 落盘/直投败不废重注入：pull 自愈兜底
         return True
+
+    @staticmethod
+    def _done_line(t):
+        """Req: F306 重注入 BOOT 交付行分流：out_of_band 零提交是交付常态
+        （serverv3 noop 守卫同口径），不走 no-op 申报；managed 行逐字不动。"""
+        if t.deliverable == "out_of_band":
+            return f"继续任务页目标；{BOOT_DELIVERY_OOB}"
+        return ("继续任务页目标；done 前跑评审环出锚（.review-loop 双件），"
+                "post(kind=done, body=完整40位commit sha 纯串，无前缀无附言"
+                "——结论文本另发 kind=note)；零新增提交走 no-op 申报"
+                "（question，body=no-op: 开头）")
 
 
 def task_page_snap(t):

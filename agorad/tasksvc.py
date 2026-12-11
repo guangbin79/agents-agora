@@ -3,9 +3,10 @@
 任务生命周期：create/dispatch/update_verify/cancel/stop_after_failed/
 transition/bump_fail_streak/wait/reverify/deliver/touch_seen。语义自 v2
 agorad/core/task.py 平移（F37 继承矩阵/F23 verify 双路/F95 幂等/F94 交付
-投影/F98 交付失败边/F124 受控等待/F101 外部交付/F34 查重/F45 池配额/
-F65 quick 历史判定）；鉴权牌面归 T10、HTTP/MCP 归 T5——本服务收
-actor_sid＋role，归属细判（dispatcher_sid==caller 或 root）在服务内。
+投影/F98 交付失败边/F124 受控等待/F101 外部交付/F34 查重/F45 池配额；
+F65 quick 历史判定已随 F306 车道退役删除）；鉴权牌面归 T10、HTTP/MCP 归
+T5——本服务收 actor_sid＋role，归属细判（dispatcher_sid==caller 或 root）
+在服务内。
 
 分层（§1）：TaskRepo/Gitx/SessionFactory/Notifier 全 Protocol 构造注入
 ——不 import access/storage（Storage 结构化满足 TaskRepo；架构守卫在
@@ -103,6 +104,12 @@ BOOT_PROCESS_SCOPE = (
     "进程归属: 排查/清理进程只认 cmdline 命中本 env 路径的行（如 pgrep -af <本 env 路径>），他人任务的不算；"
     "禁止按命令串模式的 pkill/killall/pgrep 后接 kill——同机多任务并行，误杀即事故；"
     "确需清理只杀自己启动并握有 PID 的进程；post(done) 前确认本 env 内的构建/测试进程已退净")
+
+# Req: F306 只读任务（deliverable=out_of_band）交付行——零提交是交付常态，
+# 不走 no-op 申报（serverv3 noop 守卫同口径；两处 BOOT 同源一句防漂移）
+BOOT_DELIVERY_OOB = (
+    "只读任务：零提交是常态，不走 no-op 申报；"
+    "post(kind=done, body=交付物引用（结论、路径或链接）)")
 
 
 def _bad_timeout(v):
@@ -248,6 +255,14 @@ class TaskService:
                                  f"group 须为 trim 后 1..64 字符（收到 "
                                  f"{spec.get('group')!r}）")
         quick = bool(ex["quick"])
+        # Req: F306 quick 微任务车道退役（F65/F67）：443 单仅 1 次使用＋唯一
+        # verify 判据（≥2 次历史）14/16 仓不可满足——建单即拒零副作用（不落
+        # 任务行、不发 req_id；闸位不晚于既有 quick 互斥校验）；历史 quick
+        # 行的门体包络量测与 base 探针豁免不动
+        if quick:
+            self._reject(tid, actor_sid, "invalid_argument",
+                         "quick 车道已退役（F306）——同类小改合并成一张单，"
+                         "或走正规派发")
         verify_cmd, verify_pending, timeout = (vf["cmd"],
                                                bool(vf["verify_pending"]),
                                                vf["timeout"])
@@ -258,12 +273,6 @@ class TaskService:
         if verify_cmd is not None and verify_pending:
             self._reject(tid, actor_sid, "invalid_argument",
                          "verify_cmd 与 verify_pending 互斥——二选一")
-        if quick and verify_cmd is not None:
-            self._reject(tid, actor_sid, "invalid_argument",
-                         "quick 验收按账本历史动态判定，勿自带命令")
-        if quick and verify_pending:
-            self._reject(tid, actor_sid, "invalid_argument",
-                         "quick 与 verify_pending 互斥——二选一")
         if verify_cmd is not None and not verify_cmd.strip():
             self._reject(tid, actor_sid, "invalid_argument",
                          "verify 命令为空——task_create 登记非空命令")
@@ -297,12 +306,10 @@ class TaskService:
         if after is not None and self._store.get_task(after) is None:
             self._reject(tid, actor_sid, "not_found",
                          f"after: 前任务 {after} 不存在")
-        resolved = self._history_cmd(tid, actor_sid, project_dir, quick)
-        if resolved is not None:  # Req: F294 quick 解析命令同闸（历史已滤，纵深一致）
-            self._hygiene_gate(tid, actor_sid, resolved, project_dir)
-        now = self._now()  # v2 优先级：显式命令 > quick 历史判定 > worker 继承
-        if verify_cmd is not None or resolved is not None:
-            verify = VerifySpec(cmd=verify_cmd or resolved,
+        now = self._now()  # v2 优先级：显式命令 > worker 继承（Req: F306
+        # quick 历史判定路随车道退役删除）
+        if verify_cmd is not None:
+            verify = VerifySpec(cmd=verify_cmd,
                                 state="registered", registered_by=actor_sid,
                                 registered_at_ms=now, timeout_s=timeout,
                                 timeout_source="task" if timeout is not None
@@ -396,7 +403,7 @@ class TaskService:
                     verify_pending=verify_pending,
                     verify_base_exempt=bool(verify_base_exempt),
                     review_cmd=review_cmd, verify=verify, delivery=delivery)
-        registered = verify_cmd is not None or resolved is not None
+        registered = verify_cmd is not None
         with self._store.uow():
             self._store.upsert_task(task)
             self._store.append_event(self._ev(now, actor_sid, EV_CREATED, tid))
@@ -404,7 +411,7 @@ class TaskService:
                 self._store.append_event(self._ev(
                     now, actor_sid, "target_branch_fallback", tid,
                     {"note": fallback_note}))
-            if registered:  # 原子登记（含 quick 历史路）审计行照落
+            if registered:  # 原子登记审计行照落
                 self._store.append_event(self._ev(now, actor_sid, EV_VERIFY, tid))
         return tid
 
@@ -600,6 +607,15 @@ class TaskService:
         # mcp__agora__check_mail 实证）；文案其余部分逐字不动。
         approval_tool = ("agora_approval_request" if hs == "opencode"
                          else "mcp__agora__approval_request")
+        # Req: F234 done 协议前置（协议知识随 boot 下发）；Req: F306 交付行
+        # 按 deliverable 分流——out_of_band 零提交是交付常态（serverv3 noop
+        # 守卫同口径），不走 no-op 申报；managed 行逐字不动
+        delivery_line = (
+            f"交付: {BOOT_DELIVERY_OOB}"
+            if t.deliverable == "out_of_band" else
+            "交付: 结束前跑评审环出锚（.review-loop/.last-reviewed==分支HEAD 且 .review-base 在案），"
+            "post(kind=done, body=完整40位commit sha 纯串，无前缀无附言——结论文本另发 kind=note)；"
+            "零新增提交走 no-op 申报（question，body=no-op: 开头）")
         boot = (f"[agora] {tid}: {t.title}\nenv: {env}\n"
                 f"page: wiki/tasks/{tid}.md\n"
                 # Req: F172 (F173 类型化协作面引导——repo_board 写法纪律；
@@ -616,11 +632,8 @@ class TaskService:
                 f"①{approval_tool} 登记审批（task={tid}，business_action=动作描述，spec={{tool,input}} 按拟调用的工具名与参数原样照录）"  # Req: F288 task 契约必填
                 "②发完即结束回合，等批准经消息回流 ③批准后按原 spec 逐字重发调用并附批准引用"
                 "（input._approval=<approval id>；bash 亦可用 AGORA_APPROVAL=<id> 命令前缀）\n"
-                # Req: F234 done 协议前置（协议知识随 boot 下发——不再只存
-                # 于拒单回执靠 worker 试错发现）
-                "交付: 结束前跑评审环出锚（.review-loop/.last-reviewed==分支HEAD 且 .review-base 在案），"
-                "post(kind=done, body=完整40位commit sha 纯串，无前缀无附言——结论文本另发 kind=note)；"
-                "零新增提交走 no-op 申报（question，body=no-op: 开头）\n"
+                # Req: F234 done 协议前置（F306 起 out_of_band/managed 分流见上）
+                f"{delivery_line}\n"
                 # Req: F276 done 后冻结协议（首派与 reinject 同源一句）
                 f"{BOOT_DONE_FREEZE}\n"
                 f"goal: {t.goal}")
@@ -1507,8 +1520,9 @@ class TaskService:
     # ---- Req: F294/F99 登记面卫生闸（检查器构造注入；未注入＝闸关，判放行） ----
 
     def _hygiene_block(self, cmd, project_dir):
-        """首条 blocking finding（无/未注入＝None）——显式登记与 quick 历史
-        过滤共用同一判定面。project_dir 缺席（F159 无仓上下文）以进程 cwd
+        """首条 blocking finding（无/未注入＝None）——登记闸共用同一判定面
+        （Req: F306 quick 历史候选过滤随车道退役删除）。
+        project_dir 缺席（F159 无仓上下文）以进程 cwd
         兜底：检查器需实路径做 realpath 归一（fail-closed 方向）。"""
         if self._verify_hygiene is None:
             return None
@@ -1524,34 +1538,6 @@ class TaskService:
                          f"{label} 命令卫生未过（{hit['code']}: "
                          f"{hit['fragment']}）——{hit['hint']}",
                          ev=EV_VERIFY_HYGIENE_REJECTED)
-
-    def _history_cmd(self, tid, sid, project_dir, quick):
-        """F65 quick 历史判定：同仓 merged 非 quick、verify.cmd 非空、多数
-        （唯一最高频且 ≥2）原子登记；否则拒报候选。Req: F294/F99 历史候选
-        先过卫生闸——blocking finding 不计票不出候选（GLOBAL_STATE 仅告警）。"""
-        if not quick:
-            return None
-        counts = {}
-        for t in self._store.tasks_all():
-            if (t.state in ("merged", "closed") and t.commit and not t.quick
-                    and t.project_dir is not None
-                    and self._repo_key(t.project_dir) == project_dir
-                    and t.verify.cmd.strip()):
-                cmd = t.verify.cmd.strip()
-                if self._hygiene_block(cmd, project_dir) is not None:
-                    continue  # Req: F294 坏历史命令出局
-                counts[cmd] = counts.get(cmd, 0) + 1
-        evid = ""
-        if counts:
-            top = max(counts.values())
-            wins = [c for c, n in counts.items() if n == top]
-            if top >= 2 and len(wins) == 1:
-                return wins[0]
-            evid = "（候选: " + " / ".join(
-                f"{c}×{counts[c]}"
-                for c in sorted(counts, key=lambda k: (-counts[k], k))) + "）"
-        self._reject(tid, sid, "conflict",
-                     "quick 验收按账本历史动态判定：证据不足" + evid)
 
     def _write_credential(self, tid, token):
         """Req: F152 — per-dispatch 唯一键位先落盘（<tid>.<摘要16>.token：
