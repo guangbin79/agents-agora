@@ -265,6 +265,7 @@ Honest by design — what's machine-checked vs what's trusted:
 - A worker using raw `bash` can bypass the write gate (audit is the backstop)
 - A worker can read `$AGORA_HOME/view/` (tasks, messages) and the whole wiki directly — read access stays open by design (`wiki_read` is all-role); only the worker's wiki write face is confined to `handoff/` (F264)
 - Token theft within the same user account
+- Legacy root routes expose four unauthenticated loopback endpoints (`cred_for_sid`, `gate_deny`, `approval_check`, `approval_execute`) — any process on the same machine that knows an in-flight worker's session id can fetch that worker's credentials; agorad listens on 127.0.0.1 only, and this stays within the single-machine single-user trust model above
 - The review anchor is a process protocol, not an anti-cheat: the worker writes it, the service reads it. The verify gate is the real quality bar; review adds discipline, not security
 
 ## FAQ

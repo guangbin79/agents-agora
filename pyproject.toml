@@ -44,4 +44,5 @@ include = ["agorad*"]
 ]
 "share/agents-agora/agora-plugin/tests" = ["agora-plugin/tests/httpstub.ts"]  # Req: F207 re-done：F194 新增件清单补录（派发方裁定随本单走，防 F176 同步锁弹回）
 "share/agents-agora/skills/agora-dispatch" = ["skills/agora-dispatch/SKILL.md"]
+"share/agents-agora/skills/agora-dispatch-gate" = ["skills/agora-dispatch-gate/SKILL.md"]  # Req: F297 补装第三技能
 "share/agents-agora/skills/agora-ops" = ["skills/agora-ops/SKILL.md"]

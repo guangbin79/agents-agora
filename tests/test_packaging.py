@@ -64,9 +64,18 @@ class PyprojectContractTest(unittest.TestCase):
             '"share/agents-agora/agora-plugin/core"',
             '"share/agents-agora/agora-plugin/tests"',
             '"share/agents-agora/skills/agora-dispatch"',
+            '"share/agents-agora/skills/agora-dispatch-gate"',
             '"share/agents-agora/skills/agora-ops"',
         ):
-            self.assertIn(f"{key} =", self.text)  # Req: F31；core 键 Req: F176；tests 键 Req: F207 re-done；键名更名 Req: F228
+            self.assertIn(f"{key} =", self.text)  # Req: F31；core 键 Req: F176；tests 键 Req: F207 re-done；键名更名 Req: F228；gate 键 Req: F297
+
+    def test_skills_inventory_in_data_files(self):  # Req: F297
+        """skills/ 下每个含 SKILL.md 的目录都在 pyproject 数据清单有一键
+        （F297：agora-dispatch-gate 漏列＝pip 安装缺技能，盘点锁防再漂）。"""
+        skills = sorted(p.parent.name for p in (REPO / "skills").glob("*/SKILL.md"))
+        self.assertGreaterEqual(len(skills), 3)
+        for name in skills:
+            self.assertIn(f'"share/agents-agora/skills/{name}" =', self.text, name)
 
     def test_plugin_data_files_match_repo(self):  # Req: F176
         """数据面清单↔仓内非测试 ts 盘点同步锁（防排除规则漂移静默漏装——

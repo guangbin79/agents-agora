@@ -277,7 +277,7 @@
 ### 2026-12-11 二审弧收口（基准 d6c8c34；修复 F285–F292 已合并，2026-12-11 20:58 部署生效）
 
 - Source（节）：plaza `wiki/orch/interface-audit2-fix-20261211.md`「审计发现与处置对照」；对照与需求条目或代码冲突时以代码与需求条目为准
-- 已修：after 链自动停链不可达→F285；换号愈合漏 todo 态→F286；doctor.verify_hygiene_findings 恒空→F287；timers_overdue 零消费者→F287（TUI doctor 页可见；`agora status` 仍不展示，部分修）；审批协议下发文案缺必填 task→F288；文档与代码相左 8 组→F289；工具计数漂移 10 处→F289（8 处）＋F287（serverv3 3 处）；TUI 排队取消误显「拒 queued」→F287；状态集与 20 分钟阈值 15 处副本→F290（`_AFTER_OK`、`_MERGED`、`_PAGE_FROZEN`、`_VERIFY_HYGIENE_STATES` 语义不同，有意不动）；AGORA_GATE_ARTIFACT_KEEP 幻影旋钮→F291；BOOT 缺进程归属纪律→F292
+- 已修：after 链自动停链不可达→F285；换号愈合漏 todo 态→F286；doctor.verify_hygiene_findings 恒空→F287；timers_overdue 零消费者→F287（TUI doctor 页可见；`agora status` 仍不展示，部分修）；审批协议下发文案缺必填 task→F288；文档与代码相左 8 组→F289；工具计数漂移 11 处→F289（8 处）＋F287（serverv3 3 处）；TUI 排队取消误显「拒 queued」→F287；状态集与 20 分钟阈值 15 处副本→F290（`_AFTER_OK`、`_MERGED`、`_PAGE_FROZEN`、`_VERIFY_HYGIENE_STATES` 语义不同，有意不动）；AGORA_GATE_ARTIFACT_KEEP 幻影旋钮→F291；BOOT 缺进程归属纪律→F292
 - 遗留（闭合类）：首派凭据指针被插件信封门丢弃（首派落库 kind=process、插件只认 credential 信封，靠 cred_for_sid 拉取自愈）；审批状态机两个死态（CANCELLED、RESOLVED_EXTERNAL）与死入口 ApprovalService.orphan（oc_restart、backend_unavailable 两原因不可达）；worker 对自建 timer、approval 可写不可读（唯一读投影挂 staff-only board）；会话牌只增不减（实机 268 个，F268 另案）；staff 留言软限无出清面；task_nudge 无终态闸（task_alarm 有）；死代码 15 处；消息双份落盘（state/messages 与 view/messages）；wheel 的 data-files 少装 agora-dispatch-gate 技能
 - 遗留（自洽类）：root 通道审计 actor 不一致（enforce、rotate_root 写死 root，cred_revoke 记会话）；「任务派发方」判定两套（严格相等对血统）
 - 遗留（正交类）：三态判读多处实现（`agora status` 自己重算且缺 queued）；同键多义（task＝id 对明细字典、message＝int 对对象、author＝任务 id 对会话 id；timer 与 approval 的 id 各有三种键名）；同能力多入口语义不同（cancel 三处 TUI 恒 force、doctor 两面、CLI 动词分走两面、3 对别名并存）；三宿主 parity（opencode 附牌不查归属、写闸多目标只有 dsh 处理、enforce 旗缓存各宿主不同）

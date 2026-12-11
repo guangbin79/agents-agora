@@ -185,6 +185,14 @@ class TestDocsCodeFacts(unittest.TestCase):
                            "worker 不能取消、改 verify"):
                 self.assertNotIn(banned, text, f"{path.name} 陈旧权限表述 {banned!r}")
 
+    def test_readme_discloses_legacy_loopback_endpoints(self):  # Req: F297
+        # Safety Model 必须披露 legacy 根路由四个无鉴权回环端点（双语，F297）
+        for path in READMES:
+            text = path.read_text(encoding="utf-8")
+            for ep in ("cred_for_sid", "gate_deny", "approval_check",
+                       "approval_execute"):
+                self.assertIn(ep, text, f"{path.name} 安全模型未披露 {ep}")
+
     def test_doc_refs_track_code(self):
         rl = (REPO / "docs/review-loop.md").read_text(encoding="utf-8")
         self.assertNotIn("agorad/core/", rl, "引用已删 v2 路径")

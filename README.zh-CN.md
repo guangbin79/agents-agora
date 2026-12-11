@@ -264,6 +264,7 @@ mkdir -p .review-loop && printf '%s\n' "$sha" > .review-loop/.last-reviewed
 - worker 用裸 `bash` 可绕写闸（审计兜底）
 - worker 可直读 `$AGORA_HOME/view/`（tasks、messages）与整个 wiki——读面按设计开放（wiki_read 全角色）；仅 worker 的 wiki 写面收窄到 `handoff/`（F264）
 - 同用户下偷牌
+- legacy 根路由上有四个无鉴权回环端点（`cred_for_sid`、`gate_deny`、`approval_check`、`approval_execute`）——同机任意进程知道某个在飞 worker 的会话 id 即可取到它的牌；agorad 只监听 127.0.0.1，仍在上述单机单用户信任模型之内
 - 评审锚是流程协议不是反作弊：worker 写、服务读。真正的质量底线是 verify 门；评审加的是纪律，不是安全
 
 ## FAQ
