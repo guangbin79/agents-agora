@@ -6,11 +6,11 @@
  * 防 role 翻转（worker＋404 不换牌）。
  */
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { cacheCredential, getCredential, pullCredential, readRootToken, resetCredPull } from "./cred.ts";
+import { cacheCredential, getCredential, peekCredentialRole, pullCredential, readRootToken, resetCredPull } from "./cred.ts";
 
 let root: string;
 let home: string;
@@ -104,5 +104,29 @@ describe("会话牌缓存生命周期（F298）", () => {
       global.fetch = realFetch;
       resetCredPull();
     }
+  });
+});
+
+describe("会话牌缓存生命周期（F300 question 闸 fail-closed）", () => {
+  test("d: 过期边界——getCredential 逐出回 undefined，原始角色查询仍回 worker", () => {
+    resetCredPull();
+    const realNow = Date.now;
+    cacheCredential({ token: "tw", sid: "ses-peek", role: "worker",
+                      tid: "ag-t", envDir: "/e" });
+    Date.now = () => realNow() + HOUR + 1; // 缓存条目拨到 1 小时前
+    expect(getCredential("ses-peek")).toBeUndefined(); // Req: F300 d
+    expect(peekCredentialRole("ses-peek")).toBe("worker"); // 直读 Map 不受逐出影响
+    expect(peekCredentialRole("ses-absent")).toBeUndefined();
+    Date.now = realNow;
+  });
+
+  test("e: index.ts question 分支用原始角色查询判角色（非 getCredential 直判）", () => {
+    const src = readFileSync(join(import.meta.dir, "..", "index.ts"), "utf8");
+    const at = src.indexOf('event.tool === "question"');
+    expect(at).toBeGreaterThan(0);
+    const end = src.indexOf("return;", at) + "return;".length;
+    const branch = src.slice(at, end); // question 三分支之一整块
+    expect(branch).toContain("peekCredentialRole(event.sessionID)"); // Req: F300 e
+    expect(branch).toMatch(/const qCred = qRole === "worker"/);
   });
 });

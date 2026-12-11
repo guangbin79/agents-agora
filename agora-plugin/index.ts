@@ -10,7 +10,7 @@
  * 批准引用（协议式：hash 绑定走 /approval_check 权威查询，判定核心在 core/）。
  */
 import { onShellCreate, type ShellCreatePayload } from "./core/envPath";
-import { getCredential, pullCredential, readRootToken, type PullResult } from "./core/cred";
+import { getCredential, peekCredentialRole, pullCredential, readRootToken, type PullResult } from "./core/cred";
 import { onInject } from "./core/inject";
 import {
   AGORAD_TIMEOUT_MS, agoradUrl, ensureOnce, resetLift, LIFT_RECOVER, type LiftResult,
@@ -86,7 +86,13 @@ export default {
       // worker 凭据→拒并引导 post(kind=question)（发完即结束回合）；dispatcher/root→放行＋
       // 邮件外呼联动；无凭据→零新行为。本面只读凭据缓存——先于休眠/enforce/lift，零 HTTP 零会话读。
       if (event.tool === "question") {
-        const qCred = getCredential(event.sessionID);
+        // Req: F300 fail-closed：缓存过期边界 getCredential 回 undefined，worker
+        // 原生提问会被放行一次、邮件外呼被跳过——闸判定改用原始角色查询（直读
+        // Map，不受 1h 逐出影响）；dispatcher/root 的外呼联动仍只认新鲜缓存。
+        const qRole = peekCredentialRole(event.sessionID);
+        const qCred = qRole === "worker"
+          ? { token: "", sid: event.sessionID, role: "worker" as const }
+          : getCredential(event.sessionID);
         const qHint = questionGate(qCred);
         if (qHint) throw new Error(qHint);
         if (qCred) void mailQuestion(event.sessionID, qCred.tid, event.input); // 不 await：弹框不等外呼

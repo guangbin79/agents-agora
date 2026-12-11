@@ -34,6 +34,7 @@ import os
 import pathlib
 import re
 import secrets
+import sys
 import time
 import typing
 
@@ -191,8 +192,10 @@ class AuthService:
         if old is None:
             return None
         lineage = tuple([*old.lineage, old_sid])[-LINEAGE_CAP:]
+        # Req: F300 改绑＝一次签发事件：刷新 created_ms（回收龄＝距上次签发/
+        # 改绑）——沿用旧值会让 30 天前签发、刚改绑的活牌下轮启动即被回收。
         self._store.put_credential(dataclasses.replace(
-            old, sid=new_sid, lineage=lineage))
+            old, sid=new_sid, lineage=lineage, created_ms=self._now()))
         self._store.delete_credential(old_sid)
         return old.token
 
@@ -238,9 +241,10 @@ class AuthService:
     def sweep(self) -> int:
         """终态任务牌文件启动即清（回收前 kill -9 崩窗）＋孤儿清扫（签发
         崩窗：文件已落、DB 未提交）＋root.token 对账（轮换崩窗：DB 权威牌
-        回写文件，DB 无 root 牌即除孤儿）。留判＝牌内容对账（DB 有同 token
-        牌）且（非任务键文件 或 任务在册非终态）。返回清除数（对账回写
-        不计）。"""
+        回写文件，DB 无 root 牌即除孤儿）＋超龄会话牌回收（Req: F298——
+        非 worker 且会话号形态且超龄者删账本行与牌文件）。留判＝牌内容
+        对账（DB 有同 token 牌）且（非任务键文件 或 任务在册非终态）。
+        返回清除数（对账回写不计）。"""
         n = 0
         credsdir = pathlib.Path(self._home) / "credentials"
         root_file = pathlib.Path(self._home) / ".agora" / "root.token"
@@ -310,10 +314,15 @@ class AuthService:
                 pass  # 删除失败不阻断清扫（该牌留判下轮）
         if not dead:
             return 0
-        with self._store.uow():
-            self._store.append_event(Event(
-                seq=0, ts_ms=self._now(), actor=ROOT_SID,
-                event=EV_SESSION_CRED_REVOKED, detail={"count": dead}))
+        try:
+            with self._store.uow():
+                self._store.append_event(Event(
+                    seq=0, ts_ms=self._now(), actor=ROOT_SID,
+                    event=EV_SESSION_CRED_REVOKED, detail={"count": dead}))
+        except Exception as e:
+            # Req: F300 审计写入失败不中止启动（删除已提交生效）；stderr 留痕
+            print(f"agorad-v3 sweep session_cred_revoked audit write failed: {e}",
+                  file=sys.stderr, flush=True)
         self._reload()
         return dead
 

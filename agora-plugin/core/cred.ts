@@ -39,6 +39,13 @@ export function getCredential(sid: string): Cred | undefined {
   return c;
 }
 
+/** Req: F300 只读原始角色查询：直读缓存 Map，不受 1 小时惰性逐出影响——
+ * question 闸在缓存过期边界判角色用（getCredential 对过期条目回 undefined，
+ * worker 的原生提问会被放行一次）。无缓存条目回 undefined。 */
+export function peekCredentialRole(sid: string): AgoraRole | undefined {
+  return cache.get(sid)?.role;
+}
+
 // 拉取节流：每 sid 每窗至多一拉（未命中也计窗，保护 agorad）；按 sid 而非进程级
 // ——同宿主多 worker 会话共享插件进程，进程级窗口会让别家首拉被误堵一窗
 const PULL_INTERVAL_MS = 30_000;
