@@ -69,3 +69,7 @@
 - [2026-12-11] deploy | approvals
 - 审批失配对照部署生效（Req: F282）：approvalsvc.check match=false 回 detail（tool 双名/键集/值不一致键名；值不回传防探针）＋四模式分流（registered_spec_missing/incoming_spec_malformed/task_mismatch/spec_mismatch）；插件 approvalDenyHint 渲染对照（旧服务回退原文案）；APPROVAL_HINT 点名 tool 须为工具真名（如 shell_execute）。install.sh 12:33 退出 0，agorad 新进程 12:33:14 启动（service.json pid 1270706），部署载荷含 _spec_diff，briefing/approval_check 面核验正常；重启窗口＝全池在飞 0（ag-894a48/ag-b447b9 出终态后）
 - Types: Strategy
+
+## [2026-12-11] ingest | interface-surfaces
+- 接口二审弧知识沉淀（Req: F293，ag-f06939）：modules/interface-surfaces.md——页首刷 2026-12-11、面清单复核（MCP 25＝21 服务端＋sleep＋3 旧名、CLI 16 动词不变）、策略补「审计取证四件」、Bug 经验补四条（F285 after 链停链接线丢失／F286 愈合漏 todo／F287 doctor 读投影断链／F288 审批文案缺 task，各含症状根因修法预防＋Source）、未收口清单按「审计发现与处置对照」重写（已修写 F 号、低优先 13 条与二审遗留逐条保留、F285 链式取消裁定）、部署与推送事实标派发方实测；modules/dispatcher-orch-cli.md——失败经验补第 8 条（同仓并行 pkill 误伤门内 verify，F292）、运维要点补同仓串行过门看门狗超时条、关系语义行标 F285 恢复；knowledge-index.md——架构决策补二审弧一行、BOOT 钉死命令条旧覆盖缺口注标已收口（F292）、12+1 工具面标记口径复核、模块行两条更新
+- Types: Module Info/Strategy/Bug Experience

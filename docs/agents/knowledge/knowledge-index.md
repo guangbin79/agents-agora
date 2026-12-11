@@ -13,7 +13,7 @@
 - **board 手动 worker 提示**（F73）：board 任务行 `p` 直发 F70 同源自检、`P` 单行自定义（Esc 取消/空文本缺省）；任意选中任务可触发，不限制僵态；`/task_nudge` 是 board 内部端点不进 MCP 面——root 任意任务、router 血统派发方限己任务；无 worker 零注入零审计，实际注入尝试落 worker_nudge 审计（不落自定义正文）
 - **驻留 done 取消结算不变量**（F36）：cancel 按 in_gate 分流——门内排队（gate_tail 消费）、驻留（in_gate=False）直结（State.settle_parked_cancel）；否则 pending 悬挂至重启；新增「驻留 done」类出口须同步核查取消结算面
 - **三访问层**：agorad 内域核心＋oc（opencode API）＋store（账本）＋gitx（worktree）
-- **12+1 工具面**：12 服务端端点（httpd._TOOLS）＋壳层 wait＝MCP 面 13 工具（agora_mcp._TOOLS）**〔过时 2026-12-10，F273 标记：v2 时代口径——现行 v3 MCP 面＝25 工具（22 canonical＋3 旧名别名，agorad/serverv3.py v3_mcp_tools），root-only 面经 CLI 可达，见 modules/interface-surfaces.md〕**
+- **12+1 工具面**：12 服务端端点（httpd._TOOLS）＋壳层 wait＝MCP 面 13 工具（agora_mcp._TOOLS）**〔过时 2026-12-10，F273 标记：v2 时代口径——现行 v3 MCP 面＝25 工具（21 服务端工具＋sleep＋3 旧名别名，agorad/serverv3.py v3_mcp_tools；2026-12-11 二审复核不变），root-only 面经 CLI 可达，见 modules/interface-surfaces.md〕**
 - **会话牌认证**：root/dispatcher/worker 角色矩阵＋附牌链
 - **验收授权全局角色判定**（F37，2026-11-01）：worker 保留嵌套建单/派发，但 verify_cmd 写面（task_create 携带＋task_update 登记）一律按 token 全局 role 拒——子任务局部 dispatcher 归属不构成授权；建单 project_dir/target_branch 强制继承现役父任务，verify_pending 自旗拒且豁免旗不随父，verify 字典缺省随父——未获配置 dispatch 硬闸拒
 - **门记录豁免作用域约束**（F38，2026-11-01）：basename 级豁免（.omo/.req-gate/.review-loop）须配作用域腿——写目标 ∈ 当前 env（cred.envDir）或当前仓根才豁免，跨 env/跨仓一律拒；「路径含字样即放行」类豁免是投毒面，放宽只认工作区＋精确路径授权
@@ -33,6 +33,7 @@
 - **MCP 壳冷启动自愈**（F230，2026-11-30，ag-f2146f）：v3 tools 面首败（连接拒/未发现＝OSError 非 HTTPError）自 lift 恰一次（detached spawn＋agorad flock 单实例保与插件并发无害；AGORAD_URL 显式面不越权代拉；OC 发现归 agorad 自解析壳零复制）＋3 次退避重试（0.5/1/2s、首试零退避、每试重读 service.json——lift 换口自愈），重试期间不抛错不退出（stdio 挂起等就绪＝正常冷启动语义），耗尽才 -32000 如实报因；HTTPError/ValueError＝服务已应答不重试；失败不 memo（后续调用重跑周期＝daemon 迟起自愈路径，代价＝宕机态每调用 +3.5s——恢复性优先于失败态延迟，与 lift.ts ensureOnce 失败 memo 的取舍相反属有意）
 - **zombie 残值保底**（F239，2026-12-02，ag-1fdd9d）：僵死升级前探 env 未交付 commit（salvage_probe fail-open）→rescue_ref 锚主仓＋salvage_anchor 审计＋escalate note 残值行；与 F235 共用 refs/agora/rescue/<tid> 后写覆盖；锚分名空间见 F240；详见 modules/session-lifecycle.md §5
 - **编排计划助手三面分治**（F242–F250，2026-12-05，ag-9f9642）：orch 族只碰编排单零写账本、apply 顶层唯一建单入口（client_key＝orch:<page>:<label> 幂等＋拓扑序建单＋after 回读核对——after 建后不可补且不在幂等九字段之列）、briefing 只读；关系三值以失败语义分界（依赖下发 after 级联／串行不下发无级联／独立并行）；输出预算 60 行 6000 字节；详见 modules/dispatcher-orch-cli.md
+- **接口二审弧三标尺取证**（F285–F292，2026-12-11）：1712 测试全绿的主干上仍查出——after 链停链接线丢失（F285 恢复）、换号愈合漏 todo 态（F286）、doctor 读投影未接线（F287）、审批文案缺必填 task（F288）、文档代码相左 8 组（F289）、状态集 15 副本 domain 单源（F290）、AGORA_GATE_ARTIFACT_KEEP 落地（F291）、BOOT 进程归属纪律（F292）；测试全绿不作面可达证据，审计取证四件与遗留清单见 modules/interface-surfaces.md，pkill 误伤事故见 modules/dispatcher-orch-cli.md
 
 ## 关键模式
 
@@ -60,7 +61,7 @@
 - **rebase 冲突态检测须双 backend 目录**（F32/ag-4b300d）：sequencer 目录随 backend 分叉——merge 停 rebase-merge、apply 停 rebase-apply，单查其一即把真冲突误判环境病；定式＝rev-parse --git-path 两目录逐一探测，任一在位→abort→冲突，皆缺才按环境病上抛（分类先于动作）
 - **递归引用图遍历必带 visited＋显式栈**（F38 W-2）：after 环无校验→stop_after_failed 下钻 RecursionError（落假 reclaim_failed 审计）；定式＝起点自身入 seen、已访问不下钻、dispatch 沿 after 链查自引用/成环拒派报因含路径；visited 只消环不消链深，递归版长链仍引爆
 - **网络子进程超时杀按进程组**（F-1）：git push 类派生 ssh 孙进程——start_new_session＋TimeoutExpired 时 os.killpg(SIGKILL)＋宽限收尸（逃逸后代持管道弃读防挂死）；只杀直接子＝孤儿累积（gate runner 同款对齐）
-- **BOOT 钉死命令双判据**（ag-345dcb，ag-aa8798 后续）：往 BOOT/行为指令文本里钉自查命令示例时必须核两面——①通道可用性（示例命令是否在 worker 实际执行通道可跑：pgrep/docker 不在 mcp-shell 白名单，须同步指路原生 shell，否则纪律 100% 摩擦）；②所有权视角一致性（pgrep/docker ps 是宿主全局视角而纪律所有权是 env 局部——同机多 worktree 常态下他任务/gate 构建恒命中，须限定「只认 cmdline 命中本 env 路径的进程行，他人任务的不算」，否则退化为等他任务的永等死锁）；reinject 短 boot（recover.py::_boot）不携本纪律属已知覆盖缺口（任务规格明禁改加载逻辑，待后续任务）
+- **BOOT 钉死命令双判据**（ag-345dcb，ag-aa8798 后续）：往 BOOT/行为指令文本里钉自查命令示例时必须核两面——①通道可用性（示例命令是否在 worker 实际执行通道可跑：pgrep/docker 不在 mcp-shell 白名单，须同步指路原生 shell，否则纪律 100% 摩擦）；②所有权视角一致性（pgrep/docker ps 是宿主全局视角而纪律所有权是 env 局部——同机多 worktree 常态下他任务/gate 构建恒命中，须限定「只认 cmdline 命中本 env 路径的进程行，他人任务的不算」，否则退化为等他任务的永等死锁）；〔覆盖缺口已收口 2026-12-11，F292：v3 两处 BOOT（首派＋重注入）均携 BOOT_PROCESS_SCOPE 进程归属纪律，v2 recover.py 已随 F218 删除——旧注「reinject 短 boot 不携本纪律待后续任务」过时〕
 - **e2e 裸拉 MCP 必沙箱 HOME**（20261112-081929-95c0）：直拉 agora_mcp.py 只覆写 AGORA_HOME 不够——write_pointer 仍写宿主 ~/.agora-home；子进程 env 必同时覆写 HOME，红跑后核对/恢复宿主指针
 - **AGORAD_SCRIPT 毒丸逐字契约**（F230 ocr 环实证，2026-11-30）：env 脚本值须逐字生效——/dev/null＝dsh/pi worker 隔离面防拉真 agorad 毒丸（F182，dsh-shim/run-worker.sh:46、pi-shim/run-pi-worker.sh:73）、不存在路径＝e2e 拒拉（t2/t3）；解析序对 env 候选加 is_file 类存在性过滤会击穿毒丸（/dev/null 非 regular file 被弃→回退真脚本）；lift 失败须 stderr 留诊断防最终报因只含连接层而丢 lift 因
 - **聚合计数与逐条过滤必须同源单点**（ag-419ad3，2026-11-30）：board_tui 计数行取服务端 buckets、桶视图过滤走本地 _bucket，两套口径漂移——服务端"失败"＝blocked＋delivery.status=failed（adapter.buckets），本地把 blocked 无条件归"阻塞"，实测 Failed=1 无条目（错显 Blocked 桶，按 3 键空）；修＝_bucket/_domain 改收 task dict 逐支镜像 adapter.buckets（失败沿用 blocked 色）；定式＝凡"计数取 A 面、过滤取 B 面"双路径，改口径必两侧同 diff，行为探针须 base 红（旧签名对 dict 返"在飞"）才有判别力
@@ -79,5 +80,5 @@
 | multi-harness | 多 harness worker（opencode/dsh/pi）全弧知识：三段式落地法、共享核心契约、双桥先例、容器配方、坑位八条（Req: F195） | ./docs/agents/knowledge/modules/multi-harness.md | ./docs/agents/knowledge/modules/ |
 | session-lifecycle | 会话生命周期弧线（2026-11-29/30 实战）：判僵三级分诊、世代追踪零误判证据、陈旧 env 反噬族四杀弹道、八误报三查取证法、40min 慢恢复时序、服务重启预案清单（Req: F233） | ./docs/agents/knowledge/modules/session-lifecycle.md | ./docs/agents/knowledge/modules/ |
 | installer | install.sh 装机模型（ag-3ee03d 沉淀）：agorad 生命周期 v2（service 不入自启＋path 监听 service.json 拉起）、守卫三则幂等、bash 线性套件 grep 结构锚判别力、F218 legacy 分支保留裁定 | ./docs/agents/knowledge/modules/installer.md | ./docs/agents/knowledge/modules/ |
-| dispatcher-orch-cli | 编排计划助手全弧知识（F242–F250）：orch 族零写账本／apply 唯一建单入口／briefing 只读三面分治、关系三值失败语义、幂等键＋after 建后不可补、输出预算、失败经验六条（F249/F250/F248/F111 出处）、运维要点（Req: F251） | ./docs/agents/knowledge/modules/dispatcher-orch-cli.md | ./docs/agents/knowledge/modules/ |
-| interface-surfaces | 接口面全貌与 2026-12-10 审计弧（Req: F273）：MCP 25 工具／HTTP 三面／CLI 16 动词／TUI／插件与 shim／文件与配置面清单、正交闭合自洽三标尺取证法、Bug 经验 19 条（F259–F272＋F274/F276–F279）、派发方裁定 5 条、低优先 13 条＋执行期缺口 5 条（以部署为生效前提） | ./docs/agents/knowledge/modules/interface-surfaces.md | ./docs/agents/knowledge/modules/ |
+| dispatcher-orch-cli | 编排计划助手全弧知识（F242–F250）：orch 族零写账本／apply 唯一建单入口／briefing 只读三面分治、关系三值失败语义（F285 接线恢复标注）、幂等键＋after 建后不可补、输出预算、失败经验八条（含同仓并行 pkill 误伤门内 verify，F292）、运维要点（Req: F251/F293） | ./docs/agents/knowledge/modules/dispatcher-orch-cli.md | ./docs/agents/knowledge/modules/ |
+| interface-surfaces | 接口面全貌与 2026-12-10/12-11 两次审计弧（Req: F273/F293）：MCP 25 工具（21 服务端＋sleep＋3 旧名）／HTTP 三面／CLI 16 动词／TUI／插件与 shim／文件与配置面清单、三标尺＋审计取证四件、Bug 经验 23 条（F259–F272＋F274/F276–F279＋F285–F288）、派发方裁定 5 条、未收口清单（低优先 13 条＋2026-12-11 二审遗留逐条＋部署推送事实派发方实测） | ./docs/agents/knowledge/modules/interface-surfaces.md | ./docs/agents/knowledge/modules/ |
