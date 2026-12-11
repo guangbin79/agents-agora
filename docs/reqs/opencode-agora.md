@@ -317,6 +317,7 @@ v2 全新开发，无数据迁移：任务状态从零开始。`~/plaza` wiki �
 - F283 orch lint 测试时间炸弹修复（夹具留痕日期硬编码老化触发 W5）（2026-12-11） → entries/F283.md
 - F284 test_install.sh 陈旧断言修复（对齐 on-failure 单元契约）（2026-12-11） → entries/F284.md
 - F286 换号愈合覆盖 todo 态（已死派发方名下只剩 todo 行也改绑）（2026-12-11） → entries/F286.md
+- F287 doctor 两读投影生产接线＋TUI 可见性＋排队取消回执（2026-12-11） → entries/F287.md
 - F288 危险工具审批协议下发文案补必填 task 参数（2026-12-11） → entries/F288.md
 - F289 接口审计文档对齐——8 组「文档说 A、代码做 B」改到与代码一致（2026-12-11） → entries/F289.md
 - ag-1488c5 审批 outcome 回流闭环——派发方代执行写回 pending→executed＋登记方回流（2026-12-08，HXNativeApp 三案三现） → entries/ag-1488c5.md
