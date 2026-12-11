@@ -316,6 +316,7 @@ v2 全新开发，无数据迁移：任务状态从零开始。`~/plaza` wiki �
 - F282 危险工具审批失配对照（hash 绑定 mismatch 报错带登记/调用差异）（2026-12-11） → entries/F282.md
 - F283 orch lint 测试时间炸弹修复（夹具留痕日期硬编码老化触发 W5）（2026-12-11） → entries/F283.md
 - F284 test_install.sh 陈旧断言修复（对齐 on-failure 单元契约）（2026-12-11） → entries/F284.md
+- F289 接口审计文档对齐——8 组「文档说 A、代码做 B」改到与代码一致（2026-12-11） → entries/F289.md
 - ag-1488c5 审批 outcome 回流闭环——派发方代执行写回 pending→executed＋登记方回流（2026-12-08，HXNativeApp 三案三现） → entries/ag-1488c5.md
 - ag-419ad3 board_tui 桶归属口径对齐服务端——失败桶漂移修复（2026-11-30） → entries/ag-419ad3.md
 - ag-49312d 合并门基线语义——本地严格落后取 origin 基线＋push 直通（收编，2026-11-03，主树累计评审 H-5，8e41a21） → entries/ag-49312d.md
