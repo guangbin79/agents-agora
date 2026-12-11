@@ -978,6 +978,24 @@ class TestDoctorPage(unittest.TestCase):
         self.assertLess(lines.index("---- last activity (stalest first) ----"), i)
         self.assertEqual(doctor_page({}, now=NOW).count(head), 1)  # 无键也照常渲染空段
 
+    def test_overdue_and_hygiene_sections(self):  # Req: F287 断言c
+        v = {"age_rank": [], "last_seen_rank": [], "stale_candidates": [],
+             "env": [],
+             "timers_overdue": [["tm-abc", 200]],
+             "verify_hygiene_findings": [{"tid": "ag-000001",
+                                          "code": "ABSOLUTE_CD",
+                                          "fragment": "cd /tmp"}]}
+        lines = doctor_page(v, now=NOW)
+        self.assertIn("tm-abc  overdue 200s", lines)
+        self.assertIn("ag-000001  ABSOLUTE_CD: cd /tmp", lines)
+
+    def test_empty_projection_sections_render_placeholder(self):  # Req: F287 断言c
+        lines = doctor_page({}, now=NOW)
+        self.assertEqual(
+            lines[lines.index("---- overdue timers ----") + 1], "（无）")
+        self.assertEqual(
+            lines[lines.index("---- verify hygiene ----") + 1], "（无）")
+
 
 class _StubBoard(http.server.BaseHTTPRequestHandler):
     def log_message(self, *a):
@@ -1082,6 +1100,18 @@ class TestTryCancel(unittest.TestCase):
             self.assertEqual(try_cancel("b", "t", "t1"), "cancel t1: 拒 noop")
         with unittest.mock.patch("board_tui._call", side_effect=OSError("boom")):
             self.assertIn("cancel failed: ", try_cancel("b", "t", "t1"))
+
+    def test_queued_receipt_texts(self):  # Req: F287 断言e（F267 门内排队取消＝受理）
+        with unittest.mock.patch("board_tui._call",
+                                 return_value={"cancelled": 0,
+                                               "reason": "queued"}):
+            self.assertEqual(try_cancel("b", "t", "t1"),
+                             "cancel t1: queued（门走完由服务结算）")
+        with unittest.mock.patch("board_tui._call",
+                                 return_value={"cancelled": 2,
+                                               "reason": "queued"}):
+            self.assertEqual(try_cancel("b", "t", "t1"),
+                             "cancel t1: cancelled=2 queued（门走完由服务结算）")
 
 
 class _NudgeStub(http.server.BaseHTTPRequestHandler):
@@ -1544,6 +1574,65 @@ class TestFullViewLazyDetail(unittest.TestCase):
         scr = _FakeStdscr([ord("\r"), ord("q")])
         run(scr, self._serve(_DetailFailBoard), "tok")
         self.assertTrue(any("detail unavailable" in s for _, s in scr.lines))
+
+
+class _DoctorPathStub(http.server.BaseHTTPRequestHandler):
+    """doctor 取数路径取证桩：/board 全帧＋doctor 投影形（F287 迁移）。"""
+    paths = []
+
+    def log_message(self, *a):
+        pass
+
+    def do_POST(self):
+        n = int(self.headers.get("Content-Length", 0))
+        self.rfile.read(n)
+        _DoctorPathStub.paths.append(self.path)
+        if self.path == "/board":
+            out = {"buckets": {}, "forest": ["t1"], "tasks": {"t1": trow()},
+                   "events": []}
+        else:
+            out = {"age_rank": [], "last_seen_rank": [],
+                   "stale_candidates": [], "env": [],
+                   "timers_overdue": [["tm-abc", 200]],
+                   "verify_hygiene_findings": [{"tid": "ag-000001",
+                                                "code": "ABSOLUTE_CD",
+                                                "fragment": "cd /tmp"}]}
+        data = json.dumps(out).encode()
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+
+class TestDoctorFetchPath(unittest.TestCase):
+    """F287 doctor 取数迁移：d 键走 /v3/doctor（超时器/卫生投影只有 v3 有）。"""
+
+    def setUp(self):
+        # 无头环境跑 run()：桩掉 curses 面（同 TestFullViewLazyDetail）
+        self._saved = board_tui.curses
+        board_tui.curses = types.SimpleNamespace(
+            curs_set=lambda n: None, has_colors=lambda: False,
+            color_pair=lambda i: 0, keyname=lambda k: b"KEY_NULL",
+            A_REVERSE=0, A_DIM=0, A_BOLD=0)
+
+    def tearDown(self):
+        board_tui.curses = self._saved
+
+    def _serve(self, handler):
+        srv = http.server.HTTPServer(("127.0.0.1", 0), handler)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.shutdown)
+        self.addCleanup(srv.server_close)
+        return f"http://127.0.0.1:{srv.server_address[1]}"
+
+    def test_d_fetches_v3_doctor_and_renders_projections(self):  # Req: F287 断言c+d
+        _DoctorPathStub.paths = []
+        scr = _FakeStdscr([ord("d"), ord("q")])
+        run(scr, self._serve(_DoctorPathStub), "tok")
+        self.assertIn("/v3/doctor", _DoctorPathStub.paths)  # 取数缝路径断言
+        shown = [s for _, s in scr.lines]
+        self.assertTrue(any("tm-abc" in s for s in shown))     # 超期 timer 可见
+        self.assertTrue(any("ag-000001" in s for s in shown))  # 卫生 finding 可见
 
 
 class TestTailFollow(unittest.TestCase):

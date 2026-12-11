@@ -511,6 +511,10 @@ def try_cancel(base, token, task):
     try:
         # force 直透：x→y 确认行已是人为破坏性门，等价 CLI --force
         r = _call(base, token, "/task_cancel", {"task": task, "force": True})
+        if r.get("reason") == "queued":  # Req: F287（F267 门内排队取消＝受理非拒）
+            n = r.get("cancelled")
+            return (f"cancel {task}: cancelled={n} queued（门走完由服务结算）"
+                    if n else f"cancel {task}: queued（门走完由服务结算）")
         if r.get("cancelled"):
             return f"cancel {task}: cancelled={r.get('cancelled')}"
         # 无 reason 即 noop 竞态（已冻结）；hint 缺省不渲染悬空括号
@@ -671,6 +675,13 @@ def doctor_page(v, now=None):
     lines.append("---- envs ----")
     lines += [f"{e['tid']} {'on-disk' if e['on_disk'] else 'missing'} {e['env_dir']}"
               for e in v.get("env", [])]
+    # Req: F287 两读投影可见（timers_overdue 只有 /v3 doctor 带）
+    lines.append("---- overdue timers ----")
+    lines += [f"{tid}  overdue {sec}s" for tid, sec in v.get("timers_overdue", [])] \
+        or ["（无）"]
+    lines.append("---- verify hygiene ----")
+    lines += [f"{f['tid']}  {f['code']}: {f['fragment']}"
+              for f in v.get("verify_hygiene_findings", [])] or ["（无）"]
     return lines
 
 
@@ -900,7 +911,7 @@ def run(stdscr, base, token, home=None):
             _pull_detail()
         elif a.op == "doctor":
             try:
-                page = doctor_page(_call(base, token, "/doctor", {}))
+                page = doctor_page(_call(base, token, "/v3/doctor", {}))
             except Exception as e:
                 page = [f"doctor unavailable: {e}"]
         elif a.op == "tail":

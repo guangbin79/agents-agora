@@ -1,6 +1,6 @@
 """Req: F142 — v3 HTTP 传输＋MCP 壳对接面（opencode-agora v3 P4-T13a）。
 
-/v3/<tool>：contracts catalog 20 服务端工具（sleep 壳层本地不经服务端；
+/v3/<tool>：contracts catalog 21 服务端工具（sleep 壳层本地不经服务端；
 旧名 reverify/post/check_mail 亦收——壳路由零翻译；Req: F190 marks）；鉴权两段＝
 X-Agora-Token→authsvc.identify→may 矩阵（归属细判在服务层）；结构化
 错误 error{code,message,details,retryable}＋HTTP 码一处映射（contracts.
@@ -17,7 +17,7 @@ messages dict 形状）；错误＝v2 平面 {"error": msg}（error_response）�
 读者连接，不被后台 gate 长 verify 阻塞（断言10）。worker 调用即开工
 （dispatched/verify_failed/reopened→running，v2 同款）；X-Agora-Sid 换号
 自愈（worker 改绑/root 归属）。GET /v3/tools＝MCP tools/list 单源生成
-（20＋sleep＋旧别名，壳 v3 模式拉取；Req: F190 marks）；service.json 增 api_version=3/
+（21＋sleep＋旧别名，壳 v3 模式拉取；Req: F190 marks）；service.json 增 api_version=3/
 storage_version=3（旧字段保留）。
 
 边界：不做 v2/v3 差分执行器（T13b）；不接真实 OpenCode（T17）；board
@@ -149,7 +149,7 @@ def _nested_task_create_schema():
 
 
 def v3_mcp_tools():
-    """MCP tools/list 单源生成（断言4）：20 服务端工具＋sleep＋3 旧别名
+    """MCP tools/list 单源生成（断言4）：21 服务端工具＋sleep＋3 旧别名
     （名称面＝canonical∪aliases；schema 自 contracts ToolSpec 生成——
     task_create 为 nested DTO 形，与 /v3 受理面一致；Req: F190 marks）。"""
     tools = []
@@ -411,6 +411,7 @@ class _V3Handler(BaseHTTPRequestHandler):
                 env_activity=stack.env_activity,
                 on_disk=lambda d: Path(d).is_dir(),
                 models=stack.models(),
+                verify_hygiene=stack.verify_hygiene,  # Req: F287 恒空修复（两面如实 findings）
                 verify_profiles=stack.verify_profiles or None,
                 home=stack.home,
                 view_lag=(stack.ledger_view.lag()  # Req: F215 陈旧度注入
