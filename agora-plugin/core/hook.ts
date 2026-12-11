@@ -177,7 +177,7 @@ export function questionGate(cred: Cred | undefined | null): string | null {
  * 无引用/未批拒因携三步协议（登记 spec→结束回合等批准→携引用按原 spec 重发）。
  * 引用通道：input._approval 字段（MCP 形态）或 bash 命令前缀 AGORA_APPROVAL=<id>。 */
 export const APPROVAL_HINT =
-  "被拦：危险类工具调用未携批准引用——请走 approval_request 协议：①agora_approval_request 登记审批（business_action=动作描述，spec={tool,input} 按本次调用的工具名原文与参数原样照录——tool 须为工具真名如 shell_execute，勿写 bash/shell 等别名）②发完即结束回合，等批准经消息回流 ③批准后按原 spec 逐字重发调用，并附批准引用（input._approval=<approval id>；bash 亦可用 AGORA_APPROVAL=<id> 命令前缀）。";
+  "被拦：危险类工具调用未携批准引用——请走 approval_request 协议：①agora_approval_request 登记审批（task=本任务 id，business_action=动作描述，spec={tool,input} 按本次调用的工具名原文与参数原样照录——tool 须为工具真名如 shell_execute，勿写 bash/shell 等别名）②发完即结束回合，等批准经消息回流 ③批准后按原 spec 逐字重发调用，并附批准引用（input._approval=<approval id>；bash 亦可用 AGORA_APPROVAL=<id> 命令前缀）。";
 
 /** F225 身份未知时的 fail-closed 拒因（写闸 NO_CRED_HINT 同哲学——服务不可达
  * /拉取不可判身份时不给放行；区分主会话与 worker 归拉取判据，见 dangerGate）。 */

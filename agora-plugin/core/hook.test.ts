@@ -240,6 +240,8 @@ describe("F225 危险工具门（写闸姊妹腿）——dangerGate 纯函数＋
     expect(dangerGate(rootCred, "push", null, null)).toEqual({ kind: "pass" }); // 主会话不受辖（批准方）
     expect(dangerGate(dispatcher, "push", null, null)).toEqual({ kind: "pass" });
     expect(dangerGate(worker2, null, null, null)).toEqual({ kind: "pass" }); // 类目外零打扰
+    // Req: F288 协议文案须含必填 task 参数（worker 照抄不再吃 400）
+    expect(APPROVAL_HINT).toContain("task=");
   });
 
   test("approvalDenyHint 拒因分流：不可达/状态非 approved/hash 不匹配三态文案", () => {

@@ -579,7 +579,7 @@ class TaskService:
                 # Req: F225 危险工具审批协议三步（B 档5 协议式——门上 hash 绑定；
                 # spec 原样照录而非 worker 自算 hash——LLM 无法可靠计算 hash，绑定语义归服务侧）
                 "危险工具: 遇危险类工具调用（git push/rm/git reset --hard 等——被门拦即知）："
-                f"①{approval_tool} 登记审批（business_action=动作描述，spec={{tool,input}} 按拟调用的工具名与参数原样照录）"
+                f"①{approval_tool} 登记审批（task={tid}，business_action=动作描述，spec={{tool,input}} 按拟调用的工具名与参数原样照录）"  # Req: F288 task 契约必填
                 "②发完即结束回合，等批准经消息回流 ③批准后按原 spec 逐字重发调用并附批准引用"
                 "（input._approval=<approval id>；bash 亦可用 AGORA_APPROVAL=<id> 命令前缀）\n"
                 # Req: F234 done 协议前置（协议知识随 boot 下发——不再只存
