@@ -889,7 +889,7 @@ class V3Stack:
                  verify_timeout=300, verify_ceiling=None, quick_max_files=3,
                  quick_max_lines=30, lock_wait_s=300.0, enforce=True,
                  backend=GIT_BACKEND, verify_hygiene=None,
-                 verify_infra_grace=1800.0,
+                 verify_infra_grace=1800.0, artifact_keep=50,  # Req: F291
                  dsh=None, pi=None,  # Req: F184/F191 适配器（缺省真装；测试可注桩）
                  gate_deadline=None):  # Req: F206 P0-1 看门狗硬顶注入缝（v2 make_server 同位；None＝缺省 max(4×生效预算, 600s)）
         self.home = str(home)
@@ -979,7 +979,8 @@ class V3Stack:
             tasksvc=self.tasks,
             anchors=anchor_reader or anchors.read_anchor,
             artifacts=DiskArtifactSink(
-                pathlib.Path(home) / "state" / "gate-artifacts"),
+                pathlib.Path(home) / "state" / "gate-artifacts",
+                keep=artifact_keep),  # Req: F291 每任务保留最新 N 个
             home=self.home, clock=self.clock, injector=injector,
             verify_timeout=verify_timeout, verify_ceiling=verify_ceiling,
             verify_profiles=self.verify_profiles,

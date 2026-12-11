@@ -12,8 +12,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from agorad.main import env_config, instance_identity, \
-    load_env_file, main, payload_drift_note, \
+from agorad.main import artifact_keep_from_env, env_config, \
+    instance_identity, load_env_file, main, payload_drift_note, \
     quick_limits_from_env, verify_ceiling_from_env, verify_timeout_from_env
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -149,6 +149,32 @@ class TestQuickLimitsConfig(unittest.TestCase):
                 with self.assertRaises(ValueError) as cm:
                     quick_limits_from_env()
                 self.assertIn(name, str(cm.exception))
+
+
+class TestArtifactKeepConfig(unittest.TestCase):
+    """F291 门产物保留旋钮：缺省/覆盖/坏值 fail-fast 与 V3Stack 透传。"""
+
+    def test_default_override_and_invalid(self):  # Req: F291
+        with mock.patch.dict(os.environ, {}, clear=True):
+            self.assertEqual(artifact_keep_from_env(), 50)
+        with mock.patch.dict(os.environ,
+                             {"AGORA_GATE_ARTIFACT_KEEP": "9"}, clear=True):
+            self.assertEqual(artifact_keep_from_env(), 9)
+        with mock.patch.dict(os.environ,
+                             {"AGORA_GATE_ARTIFACT_KEEP": "0"}, clear=True):
+            with self.assertRaises(ValueError) as cm:
+                artifact_keep_from_env()
+            self.assertIn("AGORA_GATE_ARTIFACT_KEEP", str(cm.exception))
+
+    def test_env_passed_through_to_stack(self):  # Req: F291
+        with mock.patch.dict(os.environ,
+                             {"AGORA_OC_URL": "http://127.0.0.1:1",
+                              "AGORA_HOME": tempfile.mkdtemp(),
+                              "AGORA_GATE_ARTIFACT_KEEP": "9"}, clear=True), \
+             mock.patch("agorad.main.V3Stack") as stack, \
+             mock.patch("agorad.main.serve_forever_v3", return_value=0):
+            self.assertEqual(main(), 0)
+        self.assertEqual(stack.call_args.kwargs.get("artifact_keep"), 9)
 
 
 class TestInstanceIdentityWiring(unittest.TestCase):

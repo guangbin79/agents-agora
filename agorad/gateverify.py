@@ -44,6 +44,7 @@ import os
 import pathlib
 import re
 import shlex
+import shutil
 import signal
 import sys
 import threading
@@ -297,12 +298,46 @@ class StreakKeeper(typing.Protocol):
 
 class DiskArtifactSink:
     """F122 默认产物存储：$root/<tid>/<ts>-<phase>-<seq>/ 内 output.log＋
-    meta.json；目录 0700/文件 0600 原子写；追加式保留（只增不剪——审计产物
-    面；seq 单调防同秒同 phase 撞名覆写，重启扫描续序）。"""
+    meta.json；目录 0700/文件 0600 原子写；每任务保留最新 keep 个（Req:
+    F291 AGORA_GATE_ARTIFACT_KEEP——落盘后按尾部 seq 剪枝＋构造时存量收敛；
+    只认 <时间戳>-<phase>-<seq> 且 seq 为数字的自产目录，其余一律不碰）；
+    seq 单调防同秒同 phase 撞名覆写，重启扫描续序。"""
 
-    def __init__(self, root):
+    def __init__(self, root, keep=50):
+        if keep <= 0:
+            raise ValueError(f"keep 须为正整数（收到 {keep!r}）")
         self._root = pathlib.Path(root)
+        self._keep = keep
         self._seq = self._max_seq()
+        try:
+            tdirs = [d for d in self._root.iterdir()
+                     if not d.is_symlink() and d.is_dir()]
+        except OSError:
+            return
+        for tdir in tdirs:  # Req: F291 存量任务启动即收敛
+            self._prune(tdir)
+
+    @staticmethod
+    def _is_run(name):  # Req: F291 <时间戳>-<phase>-<seq> 且 seq 数字
+        parts = name.rsplit("-", 2)
+        return len(parts) == 3 and parts[-1].isdigit()
+
+    def _prune(self, tdir):
+        """Req: F291 任务目录剪枝：保留 seq 最大 keep 个；失败只留一行
+        stderr（权限/竞态不回滚本次落盘，下轮 record 自愈重试）。"""
+        try:
+            runs = sorted((d for d in tdir.iterdir()
+                           if not d.is_symlink() and d.is_dir()
+                           and self._is_run(d.name)),
+                          key=lambda d: int(d.name.rsplit("-", 1)[-1]))
+        except OSError:
+            return
+        for d in runs[:max(len(runs) - self._keep, 0)]:
+            try:
+                shutil.rmtree(d)
+            except OSError as e:
+                print(f"agorad-v3 artifact prune failed on {d}: {e}",
+                      file=sys.stderr, flush=True)
 
     def _max_seq(self):
         mx = 0
@@ -345,6 +380,7 @@ class DiskArtifactSink:
                 "log": str(d / "output.log")}
         self._atomic(d / "meta.json",
                      json.dumps(meta, ensure_ascii=False, indent=1).encode())
+        self._prune(self._root / tid)  # Req: F291 保留最新 keep 个
         return meta
 
     @staticmethod

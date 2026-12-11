@@ -161,6 +161,19 @@ def quick_limits_from_env():
     return tuple(limits)
 
 
+def artifact_keep_from_env():
+    """F291 门产物保留旋钮（每任务最新 N 个执行产物目录，正整数）；坏值 fail-fast。"""
+    raw = os.environ.get("AGORA_GATE_ARTIFACT_KEEP", "50")
+    try:
+        v = int(raw)
+    except ValueError:
+        raise ValueError(
+            f"AGORA_GATE_ARTIFACT_KEEP 须为正整数（收到 {raw!r}）") from None
+    if v <= 0:
+        raise ValueError(f"AGORA_GATE_ARTIFACT_KEEP 须为正整数（收到 {raw!r}）")
+    return v
+
+
 def instance_identity(home):
     """F96 稳定实例身份：hostname + AGORA_HOME realpath 的 sha256 前 8 位——
     同机同 home 跨重启恒等、异机/异 home 互异；入 Gitx 属主化 env 命名。"""
@@ -223,6 +236,7 @@ def main():
         verify_ceiling = verify_ceiling_from_env()
         verify_infra_grace = verify_infra_grace_from_env()  # Req: F130
         quick_files, quick_lines = quick_limits_from_env()
+        artifact_keep = artifact_keep_from_env()  # Req: F291
     except ValueError as e:
         print(str(e), file=sys.stderr)
         return 2
@@ -243,7 +257,8 @@ def main():
                         verify_ceiling=verify_ceiling,
                         verify_infra_grace=verify_infra_grace,  # Req: F130
                         quick_max_files=quick_files,
-                        quick_max_lines=quick_lines)
+                        quick_max_lines=quick_lines,
+                        artifact_keep=artifact_keep)  # Req: F291
     except (ValueError, StorageError, OSError) as e:
         # 画像坏/外来账本拒开（StorageError 族）/git 缺席·坏权限·盘满等环境面
         # （OSError 族）——一律干净 rc=2 报因，不泼 traceback（评审环 B-F1）
