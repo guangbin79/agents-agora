@@ -218,7 +218,9 @@ class TaskFace(typing.Protocol):
 class HealthService:
     """tick 由装配定时驱动；无锁无线程（单写者假设，tasksvc 同款）。
     边沿记忆为内存态（崩溃回退＝重拍一次）；退避账经事件面重建（miss 时
-    按 escalate 审计行续命，重启不提前重拍——v2 _esc_book 同口径）。"""
+    按 escalate 审计行续命，重启不提前重拍——v2 _esc_book 同口径）；
+    unpublished 退避例外（Req: F299）：键＝(仓,分支,根派发方) 纯内存态，
+    重启重新计数。"""
 
     def __init__(self, store: TaskRepo, oc: OcProbe, notifier: Notifier, *,
                  clock=None, recover=None, tasks: TaskFace | None = None,
@@ -243,7 +245,9 @@ class HealthService:
         self._stale_esc = {}      # tid -> (连拍次数, 末拍时刻)
         self._env_gone_seen = set()  # env 丢失周期边沿记忆（F72）
         self._ext_esc = {}        # external-stale 退避
-        self._unpub_esc = {}      # unpublished 退避
+        # Req: F299 unpublished 退避：(仓,分支,根派发方) -> (次数, 末拍时刻,
+        # 末拍 ahead)——纯内存态（重启重新计数），出账＝该键下已无未出版
+        self._unpub_esc = {}
         # Req: F160 僵死梯子布防账（内存态，v2 同款）：tid -> (nudge 时刻,
         # updated_ms 基线, 任务链末条消息 ts 基线, 退避窗 ms, nudge 时
         # worker_sid, nudge 时 state)——nudge 成功才布防，窗尽零产出即
@@ -1082,6 +1086,7 @@ class HealthService:
         delivered_at_ms 硬字段——external 用 handoff_at、managed 用
         delivered_at；缺席回退任务行 updated_ms，v2 同口径）。"""
         now = self._now()
+        unpub, unpub_sick = {}, set()  # Req: F299 键聚合＋对账病账保护
         for tid, t in tasks.items():
             d = t.delivery
             handoff_base = ((d.handoff_at_ms if d is not None else None)
@@ -1104,6 +1109,11 @@ class HealthService:
                     and d.mode == "managed" and d.status == "delivered"
                     and now - delivered_base
                     > self._unpublished_after_ms):
+                # Req: F299 键＝(仓, 分支, 根派发方)（escalate 路由同链根）
+                root = self._root(tid)
+                to = self._store.get_task(root)
+                key = (t.project_dir, t.target_branch,
+                       to.dispatcher_sid if to is not None else None)
                 try:
                     if self._gitx is None:
                         pub, unpublished = None, False
@@ -1125,24 +1135,33 @@ class HealthService:
                                 pub["branch"],
                                 delivered_base / 1000.0))
                 except Exception:
-                    continue  # 对账不可得：保账不清，本轮免判（下轮重试）
+                    unpub_sick.add(key)  # 对账不可得：保账不清（下轮重试）
+                    continue
                 if unpublished:
-                    n, last = self._esc_book(self._unpub_esc, tid,
-                                             KIND_UNPUBLISHED)
-                    if now - last >= self._gap(n):
-                        self.escalate(
-                            KIND_UNPUBLISHED, tid, streak=n + 1,
-                            raw=f"branch={pub.get('branch')} "
-                                f"ahead={pub.get('ahead')} commit={d.commit}")
-                        self._unpub_esc[tid] = (n + 1, now)
-                else:
-                    self._unpub_esc.pop(tid, None)  # 已出版/无 origin：出账
-            else:
-                self._unpub_esc.pop(tid, None)
-        for book in (self._ext_esc, self._unpub_esc):
-            for tid in list(book):
-                if tid not in tasks:  # 除籍出账
-                    del book[tid]
+                    unpub.setdefault(key, []).append((delivered_base, tid,
+                                                      pub))
+        for key, rows in unpub.items():
+            # Req: F299 聚合拍：每键一条序列——同批欠账至多 3 拍；ahead
+            # 较末拍变化（又有新合并）不等退避立即重拍并重置计数
+            n, last, ahead0 = self._unpub_esc.get(key, (0, 0, None))
+            ahead = rows[0][2].get("ahead")
+            if ahead0 is not None and ahead != ahead0:
+                n = 0
+            elif now - last < self._gap(n) or n >= 3:
+                continue
+            rows.sort(reverse=True)  # delivered 最新的单做路由载体
+            self.escalate(
+                KIND_UNPUBLISHED, rows[0][1], streak=n + 1,
+                raw=f"branch={rows[0][2].get('branch')} ahead={ahead} "
+                    f"unpublished={len(rows)} "
+                    f"tasks={' '.join(r[1] for r in rows[:10])}")
+            self._unpub_esc[key] = (n + 1, now, ahead)
+        for key in list(self._unpub_esc):  # 出账：该键下已无未出版任务
+            if key not in unpub and key not in unpub_sick:
+                del self._unpub_esc[key]
+        for tid in list(self._ext_esc):
+            if tid not in tasks:  # 除籍出账
+                del self._ext_esc[tid]
         for tid in list(self._settled_audit):
             if tid not in tasks:
                 del self._settled_audit[tid]

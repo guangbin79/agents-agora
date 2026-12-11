@@ -22,6 +22,9 @@ v3_harness；消息面接真 MessagingService；touch 面接真 TaskService。
 kill 原子收敛不双派）；14 verify_infra 宽限兜底（Req: F130——门侧 signal
 首败装计时/exhausted 终局 blocked、health tick 到点重排恰一次、五撤销
 面、CAS 落账、AGORA_VERIFY_INFRA_GRACE fail-fast＋装配注入）。
+15 unpublished 聚合升级（Req: F299——（仓,分支,根派发方）一条序列、
+同批至多 3 拍、ahead 变化立即重拍计数、推送出账、分支/派发方序列互不
+影响；「是否未出版」三重抑制与对账不可得保账不清照旧）。
 """
 import contextlib
 import dataclasses
@@ -93,7 +96,9 @@ class PubGitxStub:
     def __init__(self):
         self.pub = {"origin_ref": "refs/heads/v3-runtime", "branch":
                     "v3-runtime", "ahead": 2}
+        self.pub_by_branch = {}  # Req: F299 branch -> pub 覆盖（多分支序列）
         self.published = False
+        self.published_branches = set()  # Req: F299 已出版分支集合
         self.patch_eq = False
         self.blob_settled = False
         self.lines_settled = False
@@ -120,10 +125,10 @@ class PubGitxStub:
     def publication(self, repo_dir, branch=None):
         if self.raises:
             raise RuntimeError("refs sick")
-        return self.pub
+        return self.pub_by_branch.get(branch, self.pub)
 
     def published_on_origin(self, repo_dir, commit, branch):
-        return self.published
+        return self.published or branch in self.published_branches
 
     def patch_equivalent_on_origin(self, repo_dir, commit, branch):
         return self.patch_eq
@@ -1014,14 +1019,111 @@ class TestDeliveryWatch(_Base):  # 断言10
                          [KIND_EXT_STALE] * 2)
 
     def test_unpublished_fires_only_when_really_unpublished(self):
-        self.seed("ag-u", state="merged",
-                  updated_ms=self.clock.ms - 61 * MIN,
-                  commit="a" * 40,
+        # Req: F299 同（仓,分支,派发方）3 张欠账聚合一条序列：首轮恰 1 条
+        for i in range(3):
+            self.seed(f"ag-u{i}", state="merged",
+                      updated_ms=self.clock.ms - (63 - i) * MIN,
+                      commit="a" * 40,
+                      delivery=DeliveryState(mode="managed",
+                                             status="delivered",
+                                             commit="a" * 40))
+        self.health.tick()  # sha 与补丁均不在 origin：聚合拍一次
+        kinds = [k for tid in ("ag-u0", "ag-u1", "ag-u2")
+                 for k in self.escalate_kinds(tid)]
+        self.assertEqual(kinds, [KIND_UNPUBLISHED])  # 非 3 条
+        self.assertEqual(self.emails, [])  # Req: F241 unpublished 零邮件
+        body = self.bodies(DISPATCHER)[-1][1]
+        self.assertIn("branch=v3-runtime", body)
+        self.assertIn("unpublished=3", body)
+
+    def test_unpublished_cap_three_per_batch_then_merge_resets(self):
+        # Req: F299 同批欠账至多 3 拍；ahead 变化（新合并）不等退避重拍计数
+        self.seed("ag-b", state="merged",
+                  updated_ms=self.clock.ms - 61 * MIN, commit="a" * 40,
                   delivery=DeliveryState(mode="managed", status="delivered",
                                          commit="a" * 40))
-        self.health.tick()  # sha 与补丁均不在 origin：拍
-        self.assertEqual(self.escalate_kinds("ag-u"), [KIND_UNPUBLISHED])
-        self.assertEqual(self.emails, [])  # Req: F241 unpublished 零邮件
+        self.health.tick()
+        self.assertEqual(self.escalate_kinds("ag-b"), [KIND_UNPUBLISHED])
+        self.clock.advance(GAP0_MS + 1_000)
+        self.health.tick()
+        self.clock.advance(GAP0_MS * 4 + 1_000)
+        self.health.tick()  # 退避爬档：累计恰 3 条
+        self.assertEqual(self.escalate_kinds("ag-b"), [KIND_UNPUBLISHED] * 3)
+        self.clock.advance(GAP0_MS * 16 + 1_000)
+        self.health.tick()  # 同批第 4 拍被上限拦下
+        self.assertEqual(self.escalate_kinds("ag-b"), [KIND_UNPUBLISHED] * 3)
+        self.seed("ag-b2", state="merged", updated_ms=self.clock.ms,
+                  commit="b" * 40,
+                  delivery=DeliveryState(mode="managed", status="delivered",
+                                         commit="b" * 40))
+        self.gitx.pub = dict(self.gitx.pub, ahead=3)
+        self.health.tick()  # 又有新合并：立即拍第 4 条（计数重置）
+        self.assertEqual(self.escalate_kinds("ag-b"), [KIND_UNPUBLISHED] * 4)
+        self.clock.advance(GAP0_MS + 1_000)
+        self.health.tick()
+        self.clock.advance(GAP0_MS * 4 + 1_000)
+        self.health.tick()  # 新批按退避再拍 2 条（累计 6；载体随最新交付漂移）
+        allk = self.escalate_kinds("ag-b") + self.escalate_kinds("ag-b2")
+        self.assertEqual(allk, [KIND_UNPUBLISHED] * 6)
+        self.clock.advance(GAP0_MS * 16 + 1_000)
+        self.health.tick()  # 新批同到 3 上限：停
+        allk = self.escalate_kinds("ag-b") + self.escalate_kinds("ag-b2")
+        self.assertEqual(allk, [KIND_UNPUBLISHED] * 6)
+
+    def test_unpublished_exit_after_push(self):
+        # Req: F299 推送后（交付 sha 可见于 origin）停拍且账本出账
+        tid = self.seed("ag-p", state="merged",
+                        updated_ms=self.clock.ms - 61 * MIN, commit="a" * 40,
+                        delivery=DeliveryState(mode="managed",
+                                               status="delivered",
+                                               commit="a" * 40))
+        self.health.tick()
+        self.assertEqual(self.escalate_kinds(tid), [KIND_UNPUBLISHED])
+        self.gitx.published = True
+        self.clock.advance(GAP0_MS * 16 + 1_000)
+        self.health.tick()
+        self.assertEqual(self.escalate_kinds(tid), [KIND_UNPUBLISHED])  # 即停
+        self.assertEqual(self.health._unpub_esc, {})  # 账本出账
+
+    def test_unpublished_sequences_per_branch_independent(self):
+        # Req: F299 不同分支各一条序列互不影响；单支推送只出该支的账
+        self.gitx.pub_by_branch = {
+            "br-a": dict(self.gitx.pub, branch="br-a"),
+            "br-b": dict(self.gitx.pub, branch="br-b")}
+        for br in ("br-a", "br-b"):
+            self.seed(f"ag-d-{br}", state="merged", target_branch=br,
+                      updated_ms=self.clock.ms - 61 * MIN, commit="a" * 40,
+                      delivery=DeliveryState(mode="managed",
+                                             status="delivered",
+                                             commit="a" * 40))
+        self.health.tick()
+        self.assertEqual(self.escalate_kinds("ag-d-br-a"), [KIND_UNPUBLISHED])
+        self.assertEqual(self.escalate_kinds("ag-d-br-b"), [KIND_UNPUBLISHED])
+        self.gitx.published_branches.add("br-a")  # 只推 br-a
+        self.clock.advance(GAP0_MS + 1_000)
+        self.health.tick()
+        self.assertEqual(self.escalate_kinds("ag-d-br-a"),
+                         [KIND_UNPUBLISHED])  # br-a 即停
+        self.assertEqual(self.escalate_kinds("ag-d-br-b"),
+                         [KIND_UNPUBLISHED] * 2)  # br-b 独立续拍
+        self.assertNotIn("br-a", [k[1] for k in self.health._unpub_esc])
+
+    def test_unpublished_sequences_per_dispatcher(self):
+        # Req: F299 同分支两个派发方各一条序列，分别路由到各自的根
+        for tid, d in (("ag-f1", DISPATCHER), ("ag-f2", "ses-d2")):
+            self.seed(tid, state="merged", dispatcher_sid=d, root_sid=d,
+                      updated_ms=self.clock.ms - 61 * MIN, commit="a" * 40,
+                      delivery=DeliveryState(mode="managed",
+                                             status="delivered",
+                                             commit="a" * 40))
+        self.health.tick()
+        self.assertEqual(self.escalate_kinds("ag-f1"), [KIND_UNPUBLISHED])
+        self.assertEqual(self.escalate_kinds("ag-f2"), [KIND_UNPUBLISHED])
+        self.assertEqual([1 for k, _ in self.bodies(DISPATCHER)
+                          if k == "escalate"], [1])
+        self.assertEqual([1 for k, _ in self.bodies("ses-d2")
+                          if k == "escalate"], [1])
+        self.assertIn("unpublished=1", self.bodies("ses-d2")[-1][1])
 
     def test_unpublished_reconciliations_suppress(self):
         for name, over in (("published", {"published": True}),
