@@ -973,7 +973,8 @@ class V3Stack:
                                          seg_ok=untracked_seg_ok)
         self.tasks = TaskService(repo, gitx, face, messaging=self.messaging,
                                  home=self.home, clock=self.clock,
-                                 timers=self.timers)
+                                 timers=self.timers,
+                                 verify_hygiene=self.verify_hygiene)  # Req: F294 登记面同闸
         self.verify_profiles = load_verify_profiles(self.home)
         self.gate = GateDeliveryService(
             repo, gitx, runner or subprocess_runner, messaging=self.messaging,

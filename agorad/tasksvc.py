@@ -82,6 +82,7 @@ EV_DENIED = "auth_denied"
 EV_REJECTED = "dispatch_rejected"
 EV_REJECTED_VERIFY = "dispatch_rejected_verify_missing"
 EV_VERIFY = "verify_registered"
+EV_VERIFY_HYGIENE_REJECTED = "verify_hygiene_rejected"  # Req: F294/F99 登记闸审计行（v2 同名）
 EV_WAIT_SET = "wait_set"
 EV_WAIT_CLEARED = "wait_cleared"
 EV_WAIT_RESOLVED = "wait_resolved"
@@ -190,8 +191,10 @@ class TaskService:
                  messaging: Notifier | None = None, home="", clock=None,
                  max_depth=_MAX_DEPTH, quota=_QUOTA,
                  seen_window_ms=SEEN_WINDOW_MS, timers=None,
-                 stale_after_ms=_STALE_AFTER_MS):
+                 stale_after_ms=_STALE_AFTER_MS,
+                 verify_hygiene=None):  # Req: F294 登记面卫生闸（缺省 None＝闸关）
         self._store, self._gitx, self._oc = store, gitx, oc
+        self._verify_hygiene = verify_hygiene  # Req: F294 注入检查器可调用
         self._msg = messaging
         self._timers = timers  # Req: F145 终态路径同 UoW 自动取消 pending timer
         self._home = str(home)
@@ -273,6 +276,11 @@ class TaskService:
         if review_cmd is not None and not str(review_cmd).strip():  # Req: F114
             self._reject(tid, actor_sid, "invalid_argument",
                          "review_cmd 为空——传非空命令或不传")
+        if verify_cmd is not None:  # Req: F294/F99 登记闸：幂等扫描/req_id 发放前——被拒建单零副作用
+            self._hygiene_gate(tid, actor_sid, verify_cmd, project_dir)
+        if review_cmd is not None:
+            self._hygiene_gate(tid, actor_sid, review_cmd, project_dir,
+                               label="review_cmd")
         client_key = ex["client_key"]
         if client_key is not None and (
                 not isinstance(client_key, str) or not client_key
@@ -285,6 +293,8 @@ class TaskService:
             self._reject(tid, actor_sid, "not_found",
                          f"after: 前任务 {after} 不存在")
         resolved = self._history_cmd(tid, actor_sid, project_dir, quick)
+        if resolved is not None:  # Req: F294 quick 解析命令同闸（历史已滤，纵深一致）
+            self._hygiene_gate(tid, actor_sid, resolved, project_dir)
         now = self._now()  # v2 优先级：显式命令 > quick 历史判定 > worker 继承
         if verify_cmd is not None or resolved is not None:
             verify = VerifySpec(cmd=verify_cmd or resolved,
@@ -720,6 +730,7 @@ class TaskService:
         if timeout is not None and _bad_timeout(timeout):
             self._reject(tid, actor_sid, "invalid_argument",
                          f"verify timeout 须为正整数秒（收到 {timeout!r}）")
+        self._hygiene_gate(tid, actor_sid, cmd, t.project_dir)  # Req: F294 写入前卫生闸
         now = self._now()
         verify = VerifySpec(
             cmd=cmd, state="registered", registered_by=actor_sid,
@@ -1443,10 +1454,31 @@ class TaskService:
             self._reject(tid, sid, "conflict",
                          f"req_id {req_id} 已在案（docs/reqs 现存最大 F{seed}）")
 
+    # ---- Req: F294/F99 登记面卫生闸（检查器构造注入；未注入＝闸关，判放行） ----
+
+    def _hygiene_block(self, cmd, project_dir):
+        """首条 blocking finding（无/未注入＝None）——显式登记与 quick 历史
+        过滤共用同一判定面。project_dir 缺席（F159 无仓上下文）以进程 cwd
+        兜底：检查器需实路径做 realpath 归一（fail-closed 方向）。"""
+        if self._verify_hygiene is None:
+            return None
+        findings = self._verify_hygiene(cmd, project_dir or os.getcwd())
+        return next((f for f in findings if f["blocking"]), None)
+
+    def _hygiene_gate(self, tid, sid, cmd, project_dir, label="verify"):
+        """显式登记闸：blocking finding 即拒，报因含 code/fragment/hint。
+        label＝命令面名（verify/review_cmd，F114）——报因点名，指引同一份。"""
+        hit = self._hygiene_block(cmd, project_dir)
+        if hit is not None:
+            self._reject(tid, sid, "invalid_argument",
+                         f"{label} 命令卫生未过（{hit['code']}: "
+                         f"{hit['fragment']}）——{hit['hint']}",
+                         ev=EV_VERIFY_HYGIENE_REJECTED)
+
     def _history_cmd(self, tid, sid, project_dir, quick):
         """F65 quick 历史判定：同仓 merged 非 quick、verify.cmd 非空、多数
-        （唯一最高频且 ≥2）原子登记；否则拒报候选。卫生闸过滤（F99）归装配
-        注入面（T9+）。"""
+        （唯一最高频且 ≥2）原子登记；否则拒报候选。Req: F294/F99 历史候选
+        先过卫生闸——blocking finding 不计票不出候选（GLOBAL_STATE 仅告警）。"""
         if not quick:
             return None
         counts = {}
@@ -1456,6 +1488,8 @@ class TaskService:
                     and self._repo_key(t.project_dir) == project_dir
                     and t.verify.cmd.strip()):
                 cmd = t.verify.cmd.strip()
+                if self._hygiene_block(cmd, project_dir) is not None:
+                    continue  # Req: F294 坏历史命令出局
                 counts[cmd] = counts.get(cmd, 0) + 1
         evid = ""
         if counts:

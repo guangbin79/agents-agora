@@ -35,6 +35,7 @@ from agorad.gitstore import GitStore
 from agorad.messaging import MessagingService
 from agorad.gitstore import GitStore
 from agorad.tasksvc import TaskService
+from agorad.verify_hygiene import find_verify_hygiene_issues
 from tests import v3_harness as harness
 
 DISPATCHER, ROOT, WORKER = "ses-d1", "ses-root", "ses-w1"
@@ -1430,6 +1431,109 @@ class TestUsageProjection(unittest.TestCase):  # 断言13：Req: F211（F57 usag
         u = self.storage.get_task(tid).usage
         self.assertEqual((u["input"], u["cost"], u["msgs"]),
                          (2, 0.5, 1))  # 重采集替换非累计
+
+
+
+# ---- Req: F294 verify 登记面卫生闸（create/update_verify/quick 候选过滤） ----
+
+class TestVerifyHygieneGate(_Base):  # 断言 a–g（注入真检查器＝闸开）
+    def setUp(self):
+        super().setUp()
+        self.svc = TaskService(  # compose 同形构造：注入检查器（闸开夹具）
+            self.storage, self.gitx, self.oc, messaging=self.messaging,
+            home=str(self.home.path), clock=self.clock,
+            verify_hygiene=find_verify_hygiene_issues)
+
+    def rejected(self, **kw):
+        """断言公共形：建单被拒且 code=invalid_argument，返回报因全文。"""
+        with self.assertRaises(ContractError) as cm:
+            self.mk(**kw)
+        self.assertEqual(cm.exception.code, "invalid_argument")
+        return cm.exception.message
+
+    def test_create_rejects_syntax_bad_verify_and_audits(self):  # Req: F294 a
+        msg = self.rejected(verify={"cmd": 'echo "unterminated'})
+        self.assertIn("SHELL_SYNTAX", msg)
+        tid = msg.split(":")[0]  # tid 从 message 前缀取
+        rej = [e for e in self.storage.events_all()
+               if e.event == "verify_hygiene_rejected"]
+        self.assertEqual(len(rej), 1)
+        self.assertIn("SHELL_SYNTAX", rej[0].detail["note"])
+        self.assertEqual(rej[0].detail["task"], tid)
+        self.assertIsNone(self.storage.get_task(tid))  # 任务行不存在
+        self.assertNotIn("task_created",
+                         [e.event for e in self.storage.events_all()])
+
+    def test_create_rejects_absolute_cd_verify(self):  # Req: F294 b
+        self.assertIn("ABSOLUTE_CD",
+                      self.rejected(verify={"cmd": "cd /repo && true"}))
+
+    def test_create_rejects_bad_review_cmd_names_face(self):  # Req: F294 b
+        self.assertIn("review_cmd",
+                      self.rejected(verify={"review_cmd": 'echo "unterminated'}))
+
+    def test_clean_commands_register_atomically(self):  # Req: F294 c
+        for i, cmd in enumerate(("python3 -m pytest -q",
+                                 "cd tests && pytest -q",
+                                 "touch $HOME/.config/agora-probe/x")):
+            tid = self.mk(goal=f"clean-{i}", verify={"cmd": cmd})
+            t = self.storage.get_task(tid)
+            self.assertEqual((t.verify.cmd, t.verify.state), (cmd, "registered"))
+            self.assertEqual(self.events(tid),
+                             ["task_created", "verify_registered"])
+
+    def test_rejected_create_burns_no_key_or_req(self):  # Req: F294 d
+        self.rejected(goal="bad",
+                      execution={"req_id": "F9", "client_key": "k1"},
+                      verify={"cmd": 'echo "unterminated'})
+        tid = self.mk(goal="clean",
+                      execution={"req_id": "F9", "client_key": "k1"},
+                      verify={"cmd": "true"})
+        t = self.storage.get_task(tid)
+        self.assertEqual((t.req_id, t.client_key), ("F9", "k1"))  # 新建非命中
+        self.assertEqual(len(self.storage.tasks_all()), 1)  # 拒单零残行
+
+    def test_update_verify_reject_keeps_pending(self):  # Req: F294 e
+        tid = self.mk(verify={"verify_pending": True})
+        with self.assertRaises(ContractError) as cm:
+            self.svc.update_verify(tid, DISPATCHER, "dispatcher",
+                                   'echo "unterminated')
+        self.assertEqual(cm.exception.code, "invalid_argument")
+        self.assertIn("SHELL_SYNTAX", cm.exception.message)
+        t = self.storage.get_task(tid)
+        self.assertEqual((t.verify.state, t.verify.cmd), ("pending", ""))
+        self.svc.update_verify(tid, DISPATCHER, "dispatcher", "true")  # 既有行为
+        self.assertEqual(self.storage.get_task(tid).verify.cmd, "true")
+
+    def test_quick_filters_dirty_history_candidates(self):  # Req: F294 f
+        reg = dict(state="registered", registered_by="x", registered_at_ms=1)
+        bad = 'echo "unterminated'
+        self.seed("ag-h1", state="merged", commit="c" * 40,
+                  verify=VerifySpec(cmd="pytest -q", **reg))
+        self.seed("ag-h2", state="merged", commit="d" * 40,
+                  verify=VerifySpec(cmd=bad, **reg))
+        self.seed("ag-h3", state="merged", commit="e" * 40,
+                  verify=VerifySpec(cmd=bad, **reg))
+        with self.assertRaises(ContractError) as cm:
+            self.mk(execution={"quick": True})
+        self.assertEqual(cm.exception.code, "conflict")
+        self.assertIn("证据不足", cm.exception.message)
+        self.assertIn("pytest -q", cm.exception.message)  # 干净候选照常出证
+        self.assertNotIn(bad, cm.exception.message)  # 坏命令不计票不出证
+        self.seed("ag-h4", state="merged", commit="f" * 40,
+                  verify=VerifySpec(cmd="pytest -q", **reg))
+        tid = self.mk(execution={"quick": True})
+        self.assertEqual(self.storage.get_task(tid).verify.cmd, "pytest -q")
+
+    def test_gate_off_accepts_dirty_commands(self):  # Req: F294 g
+        svc_off = TaskService(  # 未注入＝闸关（现有夹具构造形钉契约）
+            self.storage, self.gitx, self.oc, messaging=self.messaging,
+            home=str(self.home.path), clock=self.clock)
+        for i, cmd in enumerate(('echo "unterminated', "cd /repo && true")):
+            tid = svc_off.create(DISPATCHER, "dispatcher",
+                                 self.spec(goal=f"off-{i}",
+                                           verify={"cmd": cmd}))
+            self.assertEqual(self.storage.get_task(tid).verify.cmd, cmd)
 
 
 if __name__ == "__main__":

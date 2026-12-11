@@ -5,12 +5,25 @@
 问题任务该键仍 []（不误报）。夹具复用 test_v3_server._Base（test_v3_
 coord_staff_board 同款 import）。
 """
-from tests.test_v3_server import _Base
+from agorad.domain import Task, VerifySpec
+from tests.test_v3_server import DISPATCHER, _Base
 
 
 class TestDoctorVerifyHygiene(_Base):
     def test_absolute_cd_reported_on_both_faces(self):  # Req: F287 断言a
-        tid = self.mk(verify="cd /tmp/x && true")
+        tid = "ag-hygseed"
+        # Req: F294 登记闸使 live 登记脏命令不可能——doctor 只读审计面向
+        # 「闸前存量行」，storage 级直接 seed 才是该语义的忠实模拟。
+        with self.stack.storage.uow():
+            self.stack.storage.upsert_task(Task(
+                id=tid, state="todo", title=tid, goal="g",
+                project_dir="/repo", target_branch="main",
+                dispatcher_sid=DISPATCHER, root_sid=DISPATCHER,
+                chain_depth=1, created_ms=1, updated_ms=1,
+                verify=VerifySpec(cmd="cd /tmp/x && true",
+                                  state="registered",
+                                  registered_by=DISPATCHER,
+                                  registered_at_ms=1)))
         for path in ("doctor", "v3/doctor"):
             with self.subTest(face=path):
                 s, b = self.call(path, {}, self.root)

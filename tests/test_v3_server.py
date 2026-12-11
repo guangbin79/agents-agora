@@ -1669,5 +1669,17 @@ class TestGateDenyReport(_Base):  # Req: F176
         self.assertEqual(len(evs), 1)  # 账本零追加
 
 
+
+class TestVerifyHygieneRegistration(_Base):  # Req: F294 h 生产装配闸
+    def test_v3_task_create_rejects_dirty_verify(self):  # Req: F294 h
+        s, b = self.call("v3/task_create", {
+            "goal": "bad-verify", "execution": {"project_dir": "/repo"},
+            "verify": {"cmd": 'echo "unterminated'}}, self.root)
+        self.assertEqual(s, 400)
+        self.assertEqual(b["error"]["code"], "invalid_argument")
+        self.assertIn("SHELL_SYNTAX", b["error"]["message"])
+        self.assertEqual(self.stack.storage.tasks_all(), [])  # 登记零落行
+
+
 if __name__ == "__main__":
     unittest.main()
