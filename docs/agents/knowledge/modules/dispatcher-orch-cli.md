@@ -1,8 +1,9 @@
 # dispatcher-orch-cli（编排计划助手：orch 族／apply／briefing 全弧知识）
 
-> Last updated: 2026-12-11
+> Last updated: 2026-12-12
 > 归档（Req: F251，ag-9f9642）：F242–F250 九单（2026-12-04/05）——编排单数据面与 lint（F242）、CAS 写入（F243）、plan 推演（F244）、apply 落账（F245）、briefing（F246）、status --why 与 review（F247）、计时测试加固（F248）、真实账本实测缺陷修复（F249）、残留收口（F250）。素材真源＝设计文档 `docs/superpowers/specs/2026-12-04-dispatcher-orch-cli-design.md`（文末「实现后修订」小节即本次对齐）、需求条目 `docs/reqs/entries/F242–F250.md`、`./agora`（单文件约 2500 行）、`./tests/test_agora_orch.py`。
 > 2026-12-11 增补（Req: F293，ag-f06939）：失败经验补第 8 条（同仓并行单 worker 按命令串 pkill 误伤兄弟单门内 verify，F292 收口）、运维要点补同仓串行过门看门狗超时条、关系语义行标注 F285 接线恢复。
+> 2026-12-12 增补（Req: F310，ag-44480f）：失败经验补第 9–11 条（paths 表漏列连带测试文件、回收类裁定核 created_ms 等时间戳全写路径刷新、在飞需求号撞车处置），源＝遗留项处置弧 F295–F300 与编排单 `orch/interface-leftovers-fix-20261211` 留痕。
 - Key files: ./agora、./tests/test_agora_orch.py、./docs/superpowers/specs/2026-12-04-dispatcher-orch-cli-design.md
 - See also: [installer](installer.md)（部署＝重跑 install.sh 的机制面）、[interface-surfaces](interface-surfaces.md)（2026-12-10 审计落单坑位：task_create 文档扁平漂移 F261、task_deliver 技能陈旧 F262、CLI root 通道 F260）
 
@@ -33,6 +34,9 @@
 6. **终审并行跑全量套件挤占资源，导致验收误报**：验收门的 verify 与其他全量测试同机并行时计时类断言先红——排查误报先看同机负载；计时测试不应依赖墙钟内的真实耗时。（F248 背景）
 7. **测试桩的服务线程泄漏让整套测试慢了五倍（Req: F253 修复）**：`tests/test_agora_orch.py` 的 `WikiStub` 用后台线程起 `http.server` 服务，测试收尾只调 `server_close()` 关监听端口、从未调 `shutdown()`。服务循环继续运行，在已关闭的端口上立刻得到事件、接受连接立刻失败、立刻重试，变成空转。泄漏的是 daemon 线程，不阻止进程退出，累积到 24 个，与后续测试争用 CPU 与 GIL：全量测试由约 9 分钟涨到约 46 分钟；一个审批测试单独跑 0.66 秒，接在该文件后面跑约 50 秒。验收门每单跑两遍，单任务在门内由约 22 分钟涨到约 93 分钟（门端 artifact：F252 的 verify 45 分 31 秒、integration_verify 47 分 19 秒；F253 修复后 11 分 28 秒、10 分 13 秒）。引入点是编排单写入任务的评审修正 5ec3e61（2026-12-04，意图是「监听 socket 用毕即释」），此后每个任务新增的桩都沿用了它，七次独立评审均未发现。修法见提交 f722129：`WikiStub.close()` 固定三步，先 `shutdown()`，再 `server_close()`，再等线程退出（超时必须报出、不得静默），可重复调用；全部只关端口的收尾换成它。守卫两条：`test_wikistub_close_stops_serve_thread`（关闭后线程 5 秒内退出、空闲 2 秒 CPU 增长小于 0.2 秒）与模块级 autouse fixture（进模块记线程集合，出模块断言无新增存活线程）。教训四条：①关闭端口不等于停止服务，`socketserver` 的服务循环必须先 `shutdown()` 再 `server_close()`。②新增带后台线程的测试桩，必须同时提供关停方法，并用守卫断言「跑完后线程数回到基线」。③独立评审与改坏检查只验证功能，不覆盖资源释放，也不覆盖测试之间的相互影响。④定位路径：耗时统计；最慢的测试单独跑一次，区分本身慢与被拖慢；拼接实验找出拖慢的文件；探针看跑完后的线程数与空闲 CPU；独立小程序复现机制。
 8. **同仓并行单的 worker 按命令串 pkill 误伤兄弟单门内 verify（2026-12-11 飞行事故，F292 收口）**：h1 单 worker 执行 `pkill -f "pytest tests/ -q"` 清理自己的基线测试，按命令串全系统匹配命中兄弟单（ag-485141）门内正在跑的同名集成 verify（rc=-15，verify-infra 驻留），worker 自判「只杀了自己的进程」而不自知；派发方 `agora reverify` 重排后通过，并给全部在飞 worker 下发纪律。根因＝v3 两处 BOOT（首派 tasksvc._dispatch_as、重注入 compose.Recover.reinject）都丢了 v2 的「构建退净」进程归属纪律段（pgrep 只认 cmdline 命中本 env 路径的进程行，禁按命令串 pkill/killall/pgrep 后接 kill），worker 未被任何下发文本告知。修复＝F292（tasksvc 定义 BOOT_PROCESS_SCOPE 常量，两处 BOOT 同源引用，3858fc0）。教训：同机多 agent 并行时门内 verify 与 worker 进程同机同命令行，任何模式杀进程都会打到门；框架平移时纪律段是 BOOT 的一部分，逐段核对去向，不能只搬功能码。
+9. **paths 表漏列被裁定连带修改的测试文件（2026-12-11/12 遗留项弧，本批犯了两次）**：改首派凭据指针消息类型连带 `tests/test_v3_server.py`（TestGroupCrossChainNote 按 kind 过滤的两处断言，不改即红——worker 自行授权，派发方事后追认）；给插件缓存条目加 cachedAt 连带 `agora-plugin/core/inject.test.ts`（12 处 toEqual 全量形状期望——worker 先问后落被追认）。定式：裁定会「改类型」或「加字段」时，先 grep 断言其全量形状的测试（toEqual 全量字面量、按 kind 过滤的用例），把这些文件直接列进 paths 表（F296/F298，Req: F310）。
+10. **回收与过期类裁定要核时间戳在所有写路径上的刷新（F298 的 must-fix 由独立终审兜住，F300 返修）**：会话牌回收按 created_ms 判龄，但 `_rebind_locked` 改绑沿用旧 created_ms——30 天前签发、最近换号的活牌被回收步误删，且被删行是换号血统链唯一载体（血统补拉与血统内回席永久失效、不可重建）。测试全绿、门也通过，must-fix 是独立终审抓到的；修复＝改绑时刷 created_ms（年龄＝距上次签发或改绑）＋sweep 审计写入加容错（6825ff3，Req: F300）。教训：回收／删除／过期类裁定逐条核对「年龄依据的时间戳」在签发、重签、改绑、轮换各写路径上是否刷新；goal 里的停止条件示例是兜底，不能替代派发方建单前自己核对；应用级单 diff 再小也做独立终审（Req: F310）。
+11. **在飞单需求号撞车的处置流程（F294 撞车改 F299）**：编排时未察觉 F294 已被同仓另一条线的在飞单占用——旧版 `agora apply` 不随建单下发 req_id，服务端查重被绕过。处置四步，全程不动对方在飞单：answer 通知 worker 改号；task_update 重登记验收命令；改编排单单行与 goal；经 staff_board 与对方互换号段（本线 F295–F299，对方 F305–F309）。（Req: F310；注：agora apply 现已随建单下发 req_id，撞号在 create 时即被服务端查重拦下）
 
 ## 运维要点
 

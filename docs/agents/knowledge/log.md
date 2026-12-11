@@ -76,3 +76,7 @@
 ## [2026-12-12] ingest | dispatch-decomposition
 - Added dispatch decomposition rebalance module (Req: F308): single-layer flat dispatch, orch hard discipline with regress takeover line (F307), quick lane retired (F306), goal-writing restraint plus contract delegation, acceptance-command left shift (F294/F305), verify layering with read-only done closing; 443-task ledger evidence table and five lessons.
 - Types: Decision/Strategy
+
+## [2026-12-12] ingest | interface-surfaces
+- 遗留项处置弧收尾沉淀（Req: F310，ag-44480f）：modules/interface-surfaces.md——页首刷 2026-12-12、面清单逐项更新（task_nudge 冻结三态 not_active、status 服务端判读、enforce/rotate-root 审计归会话、READ_HINT 指 message_pull、MCP 壳非对象 arguments 回 -32602、首派凭据指针 kind=credential、会话牌 30 天回收与插件缓存 1h 惰性逐出、unpublished 按（仓，分支，根派发方）聚合封顶 3 次）、未收口清单按编排单现状重写（第一档第二档已修标 F295–F300 号，余死代码 15 处＋审批死态死入口、重注入 BOOT 缺行、domain.py credential 注释过时与正交类备查）、Bug 经验补四条（F296 首派指针信封门不匹配／F298 缓存逐出丢环境位与抬权／F299 unpublished 逐任务刷屏／F300 改绑沿用旧 created_ms 误删活牌，各含症状根因修法预防＋Source）、生效前提补派发方实测部署事实（2026-12-12 05:43 push e78d479..199e8ef 24 提交、install.sh 载荷 199e8efe5eeb、agorad pid 95230 就绪、首次启动会话牌回收删 0 枚）；modules/dispatcher-orch-cli.md——失败经验补三条（paths 表漏列连带测试文件两次、created_ms 全写路径刷新核查与独立终审兜底、在飞需求号撞车处置四步）；knowledge-index.md——架构决策补遗留项处置弧一行、unpublished 逐任务升级描述标过时（F299）、模块行两条更新
+- Types: Module Info/Bug Experience/Decision

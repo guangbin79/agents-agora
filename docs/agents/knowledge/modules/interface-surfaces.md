@@ -1,8 +1,9 @@
-# Interface surfaces（接口面全貌与 2026-12-10/12-11 两次审计弧）
+# Interface surfaces（接口面全貌与 2026-12-10/11/12 三次审计弧）
 
-> Last updated: 2026-12-11
+> Last updated: 2026-12-12
 > 收尾沉淀（Req: F273，ag-1e5497）：2026-12-10 全接口审计的修复单 F259–F272 与执行期单 F274/F276–F279 全部合并后的主干状态。素材真源＝plaza `wiki/orch/interface-audit-fix-20261210.md`（20 张单背景／裁定／留痕）、`./docs/reqs/entries/F259.md`–`F272.md` 与 `F274/F276/F277/F278/F279.md`、经验记录 `~/.agent-experiences/experiences/20261210-101919-0950.md`。
 > 2026-12-11 二审弧沉淀（Req: F293，ag-f06939）：修复单 F285–F292 全部合并后的主干状态。素材真源＝plaza `wiki/orch/interface-audit2-fix-20261211.md`（「审计发现与处置对照」／goals／留痕）、`./docs/reqs/entries/F285.md`–`F292.md`、经验记录 `~/.agent-experiences/experiences/20261211-204525-5531.md`、`20261211-204525-88c5.md`、`20261211-175011-1057.md`。
+> 2026-12-12 遗留项处置弧沉淀（Req: F310，ag-44480f）：修复单 F295–F300 全部合并后的主干状态。素材真源＝plaza `wiki/orch/interface-leftovers-fix-20261211.md`（goals／留痕）、`./docs/reqs/entries/F295.md`–`F300.md`、经验记录 `~/.agent-experiences/experiences/20261212-015516-e898.md`、`20261211-204525-88c5.md`。
 - **生效前提**（2026-12-10 派发方更正 x1b，已核实部署事实）：
   - 2026-12-10 18:57 广场收干自动化执行 `./install.sh` 并重启 agorad（`systemctl --user restart agorad`，新进程 18:57:43）；部署目录载荷（`$AGORA_HOME/.agora/agorad/`）写入时刻 18:57:36，`$AGORA_HOME/.agora/service.json` 所记进程 started＝18:57:46。
   - 2026-12-10 23:36 派发方执行 `./install.sh`，退出 0。
@@ -12,6 +13,8 @@
   - 已于 2026-12-10 23:38 部署生效：F268（root 凭据生命周期）、F270（终态集单源）、F272（schema）、F279（会话归属）、F280（续作被拒烧预算）。
   - 2026-12-11 部署与推送（派发方实测）：20:57 `./install.sh` 退出 0，部署位载荷 PAYLOAD_VERSION＝efb5540 与源仓 HEAD 一致（agorad 目录 diff 零差异，插件与 CLI 同步）；20:57:59 `systemctl --user restart agorad`，新进程 pid 778016 于 20:58:01 就绪（journal 无版本漂移告警），/health ok；20:57:39 `git push origin main`（d6c8c34..efb5540）。
   - 已于 2026-12-11 20:58 部署生效：二审修复八单 F285–F292。部署后实机：gate-artifacts 1467 个产物目录无一任务超过 50，首次启动剪枝删除 0 个（F291 生效实测）。
+  - 2026-12-12 部署与推送（派发方实测）：05:43 `git push origin main`（e78d479..199e8ef，24 个提交，含另一条线提交），推送后本地与 origin 一致；05:43 `./install.sh` 退出 0，部署位载荷 PAYLOAD_VERSION＝199e8efe5eeb 与源仓 HEAD 一致（agorad 目录 diff 零差异，插件与 CLI 同步）；05:43:58 `systemctl --user restart agorad`，新进程 pid 95230 于 05:43:59 就绪（journal 无版本漂移告警），/health ok。
+  - 已于 2026-12-12 05:43 部署生效：遗留项处置弧六单 F295–F300。部署后实机：会话牌回收首次启动删除 0 枚——部署前清点会话牌 274 枚、最老 12.4 天，启动后账本无 session_cred_revoked 事件（F298 判据按预期未命中超龄牌）。
 - Key files: ./agorad/、./agora、./board_tui.py、./agora-plugin/、./dsh-shim/、./pi-shim/
 - See also: [multi-harness](multi-harness.md)（危险工具门三宿主接线）、[session-lifecycle](session-lifecycle.md)（续修态重建与断点续作）、[dispatcher-orch-cli](dispatcher-orch-cli.md)（编排面与 CLI 通道）、[installer](installer.md)（部署＝生效开关）
 
@@ -21,13 +24,13 @@
 - **Source:** ./agorad/serverv3.py（`v3_mcp_tools()` 实测 25）＋./agora --help＋./board_tui.py＋./agorad/contracts.py CATALOG
 - MCP 面＝25 工具＝21 个服务端工具＋sleep＋3 旧名别名（check_mail/post/reverify 混入 tools/list；contracts.CATALOG 22 canonical＝21＋sleep；F275 落地 staff_board 后由 2026-12-10 审计时 24 变 25，F287/F289 把注释与文档计数改齐）
 - HTTP 面 1＝/v3：POST /v3/<tool> 角色矩阵鉴权＋GET /v3/tools 公开 schema 目录（回环单用户模型，无密钥面）
-- HTTP 面 2＝legacy 根路由：v2 兼容形状（扁平 task_create 等）＋root-only 内部端点（task_nudge、task_alarm、cred_for_sid、gate_deny、approval_check、approval_execute＋F260/F268 新增 /root_rotate、/cred_revoke）
+- HTTP 面 2＝legacy 根路由：v2 兼容形状（扁平 task_create 等）＋root-only 内部端点（task_nudge、task_alarm、cred_for_sid、gate_deny、approval_check、approval_execute＋F260/F268 新增 /root_rotate、/cred_revoke）；task_nudge 对冻结三态（merged/closed/cancelled）回 `{"nudged": false, "reason": "not_active"}` 与 task_alarm 同口径（F295）
 - HTTP 面 3＝GET 三端：/view（HTML 视图，board 同级鉴权）、/health（doctor 同级鉴权）、/v3/tools（公开）
-- CLI 面＝./agora 单文件 16 动词（--help 实测；2026-12-11 二审复核不变）：dispatch、watch、status、cancel、reverify、enforce、rotate-root、revoke、apply、briefing、export、backup、switch、rollback、ledger、orch；root-only 能力自此经 CLI 可达（F260/F268）
+- CLI 面＝./agora 单文件 16 动词（--help 实测；2026-12-11 二审复核不变）：dispatch、watch、status、cancel、reverify、enforce、rotate-root、revoke、apply、briefing、export、backup、switch、rollback、ledger、orch；root-only 能力自此经 CLI 可达（F260/F268）；status 采用服务端 classification 判读（键缺席回退客户端推导，--json 的 class 多出 queued 取值；F295）；enforce 与 rotate-root 的审计 actor 归操作者会话（X-Agora-Sid，无头仍 "root"；F295）
 - TUI 面＝agora-board（./board_tui.py，安装拷贝件，不 import agorad）：失控高亮类 _KINDS 与 ./agorad/domain.py `DeliveryPolicy.ESCALATES` 10 类逐项互锁（F269），字面量靠测试互锁
-- 插件与 shim 面＝./agora-plugin/（opencode：写闸＋危险门＋附牌钩子）；./dsh-shim/ 与 ./pi-shim/ 源级复用 agora-plugin/core 判定（F263）；BOOT 审批工具名按宿主分流（opencode agora_approval_request；dsh/pi mcp__agora__approval_request）
-- 文件与配置面＝$AGORA_HOME：state/journal.git 账本、view/ 派生树、wiki/（tasks/ 服务独占〔F259 起真有写者〕、handoff/ worker 专属〔F264〕、orch|why|reported 派发方）、credentials/ 角色牌；宿主 ~/.agora-home 单行指针；agorad.env 旋钮；仓内 .agora/dangerous-tools 名册（F225）
-- 能力可达矩阵要点：enforce／rotate-root／revoke＝CLI 专有（enforce 在 MCP 面 roles=root，主会话经 MCP 恒 403）；换号愈合＝root 牌＋X-Agora-Sid 头对六任务工具公共前置（F260；F286 起判据含 todo 态行）；worker 写面＝wiki 仅 handoff/＋env 工作树（写闸与危险门辖）；读面投影＝board 明细带 group、cancel_reason、blocked_reason、pending_cancel、approvals、timers（F266）；断点续作与席位唯一＝healthsvc 自动面非工具面（F274/F279）
+- 插件与 shim 面＝./agora-plugin/（opencode：写闸＋危险门＋附牌钩子）；./dsh-shim/ 与 ./pi-shim/ 源级复用 agora-plugin/core 判定（F263）；BOOT 审批工具名按宿主分流（opencode agora_approval_request；dsh/pi mcp__agora__approval_request）；首派凭据指针消息 kind=credential 与重注入同形、插件信封门可解析（F296）；worker 读闸拒因（READ_HINT）指向 worker 真正可用的 message_pull 与 wiki_read（F296）；MCP 壳 tools/call 对非对象 arguments 回带原请求 id 的 -32602（F296）
+- 文件与配置面＝$AGORA_HOME：state/journal.git 账本、view/ 派生树、wiki/（tasks/ 服务独占〔F259 起真有写者〕、handoff/ worker 专属〔F264〕、orch|why|reported 派发方）、credentials/ 角色牌（会话牌超 30 天由 daemon 启动清扫回收＋session_cred_revoked 审计〔F298〕；插件缓存条目 1 小时惰性逐出＋envDir/tid 合并写入〔F298〕）；宿主 ~/.agora-home 单行指针；agorad.env 旋钮；仓内 .agora/dangerous-tools 名册（F225）
+- 能力可达矩阵要点：enforce／rotate-root／revoke＝CLI 专有（enforce 在 MCP 面 roles=root，主会话经 MCP 恒 403）；换号愈合＝root 牌＋X-Agora-Sid 头对六任务工具公共前置（F260；F286 起判据含 todo 态行）；worker 写面＝wiki 仅 handoff/＋env 工作树（写闸与危险门辖）；读面投影＝board 明细带 group、cancel_reason、blocked_reason、pending_cancel、approvals、timers（F266）；断点续作与席位唯一＝healthsvc 自动面非工具面（F274/F279）；unpublished 升级按（仓，分支，根派发方）一条序列聚合、同批欠账至多 3 次、ahead 变化立即重拍（F299）
 
 ## 策略：审计三标尺
 
@@ -210,6 +213,34 @@
 - 修法：两处源文案第①步统一补 task=（BOOT 填真实 tid，APPROVAL_HINT 填占位描述）；shim 按 replaceAll 派生自动跟上不改
 - 预防：契约加必填项时同步 grep 全部下发文案（BOOT、拒因 hint、派生 shim）；下发文案是协议的一部分，须随契约变更走
 
+- **Id:** interface-surfaces/first-dispatch-cred-kind-mismatch
+- **Source:** ./docs/reqs/entries/F296.md（6dc1ecf）
+- 症状：首派凭据指针在生产从不生效，「指针读牌」全靠 /cred_for_sid 拉取兜底（重注入路径能过闸）
+- 根因：首派落库 kind=process、插件信封门只认 credential——同一指针两种 kind，发送侧与解析侧各按自己的惯例写死（跨语言双绿假象同型：两侧测试各自 stub 自证）
+- 修法：首派指针与重注入同形（kind=credential，两种 kind 投递决策同为 WAKE，投递行为零变化）；同步调整断言该 kind 的测试
+- 预防：跨面消息的 kind/信封契约一处裁定两侧同源；改消息类型先 grep 按 kind 过滤的测试（本例连带 tests/test_v3_server.py 两处过滤——paths 表漏列被追认，教训见 dispatcher-orch-cli 失败经验 9）
+
+- **Id:** interface-surfaces/cred-cache-evict-gaps
+- **Source:** ./docs/reqs/entries/F298.md（6bca3e6；两缺口在裁定评审中暴露并随单修复）
+- 症状：缓存逐出后 worker 写闸永久拒绝且不触发重拉（丢环境位）；任务终态后仍存活的 worker 会话逐出重拉被换到 dispatcher 牌（角色抬权）
+- 根因：逐出后 prev 为空——inject.ts 靠 prev?.envDir 续环境位，合并缺失即写入无 envDir 条目；404 重拉不查旧角色，一律走 exchangeCredential
+- 修法：cacheCredential 合并写入（新条目 envDir/tid 缺席沿用 Map 既有值）；404 时旧条目角色为 worker 不换牌；逐出改惰性（条目留 Map、超 1 小时返回 undefined 走拉取路径）
+- 预防：「惰性逐出」要与读缓存的所有调用方逐个核——二审抓两处、终审又抓 question 闸过期边界放行一次（F300 改 peekCredentialRole fail-closed）
+
+- **Id:** interface-surfaces/unpublished-per-task-flood
+- **Source:** ./docs/reqs/entries/F299.md（fa37b82）
+- 症状：2026-12-11 推送被卡两个半小时里，8 张已合并单产生 13 条 unpublished 升级，每条唤醒派发会话
+- 根因：逐任务记退避账、无次数上限、无静音——同分支欠账本是同一件事（一次推送全清），提醒数却随已合并单数线性增长
+- 修法：按（仓，分支，根派发方）三元组键聚合一条序列，同批至多拍 3 次；ahead 变化（又有新合并）不等退避立即重拍并重置计数；推送后停拍出账
+- 预防：提醒类升级先问「同一事件会不会被 N 张单重复表达」；「是否未出版」逐任务判定不变，聚合只发生在升级序列层
+
+- **Id:** interface-surfaces/cred-rebind-stale-created-ms
+- **Source:** ./docs/reqs/entries/F300.md（6825ff3）
+- 症状：30 天前签发、最近才换号改绑的活牌被 F298 回收步误删；被删行是换号血统链唯一载体，血统补拉与血统内回席永久失效且不可重建
+- 根因：_rebind_locked 改绑沿用旧 created_ms（仅 issue 重签刷新）——「年龄」在改绑写路径上不刷新，回收判据把活牌读成死牌；测试全绿＋门通过，只有独立终审抓到（must-fix）
+- 修法：改绑时 created_ms 刷为当前时间（年龄＝距上次签发或改绑），回收判据不动；sweep 审计写入加 try/except（失败只写 stderr，不中止 daemon 启动）
+- 预防：回收与过期类裁定逐条核对「年龄依据的时间戳」在签发、重签、改绑、轮换各写路径上是否刷新；应用级单 diff 再小也做独立终审
+
 ## 决策（带「派发方裁定」的五张单）
 
 - **Id:** interface-surfaces/task-page-render-restore
@@ -238,7 +269,7 @@
 - Chosen：/root_rotate、/cred_revoke 走 legacy 根路由内部端点＋CLI rotate-root/revoke，不扩 CATALOG
 - Alternatives：进 CATALOG（MCP 面计数 25→27）
 - Reason：内部端点先例（task_nudge/task_alarm 同判据：仅 root、落审计、不动工具目录）
-- Tradeoff：GET /v3/tools 计数不反映凭据运维面（工具面≠能力全集）；dispatcher 牌自动回收仍无（另案）
+- Tradeoff：GET /v3/tools 计数不反映凭据运维面（工具面≠能力全集）；会话牌自动回收当时仍无（另案）——已由 F298 落地（30 天启动清扫回收，见上文面清单）
 
 - **Id:** interface-surfaces/time-units-declare
 - **Source:** ./docs/reqs/entries/F271.md
@@ -255,15 +286,15 @@
 - 1. legacy HTTP 面与 /v3 并存但已无外部消费者：同名工具两套错误形与参数形，CLI 新旧动词各走一面；MCP 错误 message 是 dict 的 repr。
 - 2. 审计时 24 件工具（现 25）里 3 件是旧名别名（post、check_mail、reverify）；BOOT 与 README 只教旧名。
 - 3. 注入 worker 的通道有四条（task_nudge、message_post、timer_create、health 自动 nudge）；task_nudge 的内容不入账只记 chars=N，且仅 TUI 与裸 HTTP 可达。
-- 4. 6 个端点不在 CATALOG（task_nudge、task_alarm、cred_for_sid、gate_deny、approval_check、approval_execute），校验与角色判定手写；其中 4 个无鉴权，approval_execute 是写面且 actor 取自请求体；README 的 Safety Model 未披露；GET /view 无消费者。（2026-12-11 复核：不在 CATALOG 的端点 6 个变 8 个，F268 增 /root_rotate、/cred_revoke）
+- 4. 6 个端点不在 CATALOG（task_nudge、task_alarm、cred_for_sid、gate_deny、approval_check、approval_execute），校验与角色判定手写；其中 4 个无鉴权，approval_execute 是写面且 actor 取自请求体（README 双语已随 F297 披露这四个回环端点，无鉴权本身属同机单用户信任模型保留）；GET /view 无消费者。（2026-12-11 复核：不在 CATALOG 的端点 6 个变 8 个，F268 增 /root_rotate、/cred_revoke）
 - 5. 被拒信号两种风格（done 拒收是 400，verify 预检拒与 worker_busy 是 200 加标志位）；返回键与入参不对称（timer 对 timer_id、approval 对 approval_id、message 对 peer 的 id）；retryable 字段无人消费。
 - 6. 幂等键同名异称（client_key 对 approval_key），三套命名空间；task_create 的幂等比对不含 after、quick、timeout、group。
 - 7. 建后不可变字段没有修改面（after、group、goal、project_dir、target_branch、review_cmd、quick）；task_update 名实不符，只能登记 verify。
-- 8. MCP 壳：ping 回 -32601；arguments 非对象抛 AttributeError 后回 id 为 null 的应答；错误码表与 contracts 是两份字面量。
+- 8. MCP 壳：ping 回 -32601；arguments 非对象**已修**（F296：回带原请求 id 的 -32602，不再 AttributeError 回 id=null）；错误码表与 contracts 是两份字面量。
 - 9. CLI 退出码 1 多义；dispatch 把 blocked 与 cancelled 也算退出 0。
-- 10. 文档陈旧引用若干：技能注引已删的 agorad/core 路径、名册热载的说法与 scope.ts 相反、READ_HINT 仍提 tasks.jsonl 与 events.jsonl、doctor 分组描述过时、marks 零文档、README 配置表缺 7 个旋钮。（其中两个幻影旋钮已清：AGORA_GATE_ARTIFACT_KEEP 随 F291 实现、AGORA_CLEAN_IGNORE 随 F289 删除，余 5 个；agorad/core 注引与 doctor 分组已随 F289 改齐）
+- 10. 文档陈旧引用若干：技能注引已删的 agorad/core 路径、名册热载的说法与 scope.ts 相反、READ_HINT 仍提 tasks.jsonl 与 events.jsonl（**已修** F296：改指 message_pull 与 wiki_read）、doctor 分组描述过时、marks 零文档、README 配置表缺 7 个旋钮。（其中两个幻影旋钮已清：AGORA_GATE_ARTIFACT_KEEP 随 F291 实现、AGORA_CLEAN_IGNORE 随 F289 删除，余 5 个；agorad/core 注引与 doctor 分组已随 F289 改齐）
 - 11. BOOT 双源：reinject BOOT 缺危险工具行与协作行，且不内联 goal。
-- 12. worker 可见的拒因指向它无权调用的 board。
+- 12. worker 可见的拒因指向它无权调用的 board。**已修**（F296：READ_HINT 改指 message_pull 与 wiki_read）。
 - 13. 名册修改没有工具或 CLI 面，doctor 不显示休眠仓。
 
 ### 执行期已知缺口（2026-12-10 飞行中发现，未收口）
@@ -278,8 +309,16 @@
 
 - Source（节）：plaza `wiki/orch/interface-audit2-fix-20261211.md`「审计发现与处置对照」；对照与需求条目或代码冲突时以代码与需求条目为准
 - 已修：after 链自动停链不可达→F285；换号愈合漏 todo 态→F286；doctor.verify_hygiene_findings 恒空→F287；timers_overdue 零消费者→F287（TUI doctor 页可见；`agora status` 仍不展示，部分修）；审批协议下发文案缺必填 task→F288；文档与代码相左 8 组→F289；工具计数漂移 11 处→F289（8 处）＋F287（serverv3 3 处）；TUI 排队取消误显「拒 queued」→F287；状态集与 20 分钟阈值 15 处副本→F290（`_AFTER_OK`、`_MERGED`、`_PAGE_FROZEN`、`_VERIFY_HYGIENE_STATES` 语义不同，有意不动）；AGORA_GATE_ARTIFACT_KEEP 幻影旋钮→F291；BOOT 缺进程归属纪律→F292
-- 遗留（闭合类）：首派凭据指针被插件信封门丢弃（首派落库 kind=process、插件只认 credential 信封，靠 cred_for_sid 拉取自愈）；审批状态机两个死态（CANCELLED、RESOLVED_EXTERNAL）与死入口 ApprovalService.orphan（oc_restart、backend_unavailable 两原因不可达）；worker 对自建 timer、approval 可写不可读（唯一读投影挂 staff-only board）；会话牌只增不减（实机 268 个，F268 另案）；staff 留言软限无出清面；task_nudge 无终态闸（task_alarm 有）；死代码 15 处；消息双份落盘（state/messages 与 view/messages）；wheel 的 data-files 少装 agora-dispatch-gate 技能
-- 遗留（自洽类）：root 通道审计 actor 不一致（enforce、rotate_root 写死 root，cred_revoke 记会话）；「任务派发方」判定两套（严格相等对血统）
-- 遗留（正交类）：三态判读多处实现（`agora status` 自己重算且缺 queued）；同键多义（task＝id 对明细字典、message＝int 对对象、author＝任务 id 对会话 id；timer 与 approval 的 id 各有三种键名）；同能力多入口语义不同（cancel 三处 TUI 恒 force、doctor 两面、CLI 动词分走两面、3 对别名并存）；三宿主 parity（opencode 附牌不查归属、写闸多目标只有 dsh 处理、enforce 旗缓存各宿主不同）
+- 遗留（闭合类）：~~首派凭据指针被插件信封门丢弃~~**已修 F296**；审批状态机两个死态（CANCELLED、RESOLVED_EXTERNAL）与死入口 ApprovalService.orphan（oc_restart、backend_unavailable 两原因不可达）；worker 对自建 timer、approval 可写不可读（唯一读投影挂 staff-only board）；~~会话牌只增不减~~**已修 F298**（30 天启动清扫回收）；staff 留言软限无出清面；~~task_nudge 无终态闸~~**已修 F295**；死代码 15 处；消息双份落盘（state/messages 与 view/messages）；~~wheel 的 data-files 少装 agora-dispatch-gate 技能~~**已修 F297**
+- 遗留（自洽类）：~~root 通道审计 actor 不一致~~**已修 F295**（enforce、rotate_root 归操作者会话）；「任务派发方」判定两套（严格相等对血统）
+- 遗留（正交类）：~~三态判读多处实现（`agora status` 自己重算且缺 queued）~~**已修 F295**（status 优先服务端 classification，客户端推导保留为旧 daemon 回退）；同键多义（task＝id 对明细字典、message＝int 对对象、author＝任务 id 对会话 id；timer 与 approval 的 id 各有三种键名）；同能力多入口语义不同（cancel 三处 TUI 恒 force、doctor 两面、CLI 动词分走两面、3 对别名并存）；三宿主 parity（opencode 附牌不查归属、写闸多目标只有 dsh 处理、enforce 旗缓存各宿主不同）
 - 飞行期独立评审遗留：DiskArtifactSink 序号 `int()` 对 Unicode 数字字符未设防（改动前已存在，外层有兜底）；外部往产物目录写入合规名字的目录可能挤掉保留名额
 - 飞行期事故与裁定：pkill 误杀门内 verify 事故与 BOOT 纪律修复见 [dispatcher-orch-cli](dispatcher-orch-cli.md) 失败经验 8；F285 断言按 v2 原语义修订——stop_after_failed 整条链级联、reason 指向触发 blocked 的起点，cancelled 为终态不恢复，二次确认跳过只对其后新建的后继生效
+
+### 2026-12-12 遗留项处置弧收口（基准 e78d479；修复 F295–F300 已合并，2026-12-12 05:43 部署生效）
+
+- Source（节）：plaza `wiki/orch/interface-leftovers-fix-20261211.md` goals 与留痕；对照与需求条目或代码冲突时以代码与需求条目为准
+- 已修（第一档两项，用户裁定按推荐）：会话牌按年龄回收（30 天、只清会话号形态；终审返修补齐改绑刷新 created_ms／sweep 审计容错／插件 question 闸 fail-closed）→F298＋F300；unpublished 升级改按（仓，分支，根派发方）一条序列、同批欠账至多 3 次→F299
+- 已修（第二档八个小修）：task_nudge 冻结三态闸、enforce/rotate_root 审计 actor 归操作者会话、agora status 服务端判读→F295；首派凭据指针 credential 化、worker 读闸拒因指 message_pull/wiki_read、MCP 壳非对象 arguments 回 -32602→F296；wheel 数据清单补第三技能、README 双语披露 legacy 回环端点、工具计数笔误 10→11→F297
+- 仍未处理（第三档与「可以不解决」项，是否立项由人裁，本页只记事实）：死代码 15 处＋审批状态机死态（CANCELLED、RESOLVED_EXTERNAL）与死入口 ApprovalService.orphan；重注入 BOOT 缺危险工具行与协作行（且不内联 goal）；domain.py credential=reinject 兜底注释过时（首派现也用 credential）；正交类与闭合类备查项（同键多义、同能力多入口、三宿主 parity、「任务派发方」判定两套、worker 对自建 timer/approval 可写不可读、staff 留言软限无出清面、消息双份落盘）——见上文二审弧遗留各行未标「已修」部分
+- 需求号撞车偏离：s2 单原编号 F294 已被另一条线在飞单占用（旧版 apply 不下发 req_id，服务端查重被绕过），在飞改号 F299 并经 staff_board 互换号段；处置流程见 [dispatcher-orch-cli](dispatcher-orch-cli.md) 失败经验 11
