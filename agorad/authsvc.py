@@ -299,11 +299,15 @@ class AuthService:
             try:
                 with self._store.uow():
                     if self._store.delete_credential(c.sid):
-                        dead += 1
                         (pathlib.Path(self._home) / "credentials"
                          / f"{c.sid}.token").unlink(missing_ok=True)
+                        gone = True
+                    else:
+                        gone = False
+                if gone:
+                    dead += 1  # uow 已提交＋文件已清才计数（评审环 R1：半吊子不进审计）
             except Exception:
-                pass  # 删除失败不阻断清扫
+                pass  # 删除失败不阻断清扫（该牌留判下轮）
         if not dead:
             return 0
         with self._store.uow():
