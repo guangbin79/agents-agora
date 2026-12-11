@@ -331,6 +331,7 @@ v2 全新开发，无数据迁移：任务状态从零开始。`~/plaza` wiki �
 - F297 wheel 数据清单补装第三技能＋README 安全模型披露回环端点＋计数笔误更正（2026-12-11） → entries/F297.md
 - F298 会话牌生命周期：启动清扫回收超龄会话牌＋插件缓存逐出自愈（2026-12-12） → entries/F298.md
 - F299 unpublished 升级聚合——每（仓，分支，根派发方）一条序列（2026-12-11） → entries/F299.md
+- F300 会话牌回收误删修正＋收尾：改绑刷新 created_ms／sweep 审计容错／插件 question 闸 fail-closed（2026-12-12） → entries/F300.md
 - F305 base-red 探针前移到派发时刻（dispatch 时试跑 verify，带上限）（2026-12-12） → entries/F305.md
 - F307 编排单 regress 行：全量回归只在收尾单跑一次（2026-12-12） → entries/F307.md
 - ag-1488c5 审批 outcome 回流闭环——派发方代执行写回 pending→executed＋登记方回流（2026-12-08，HXNativeApp 三案三现） → entries/ag-1488c5.md
