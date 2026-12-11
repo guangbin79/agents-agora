@@ -326,6 +326,7 @@ v2 全新开发，无数据迁移：任务状态从零开始。`~/plaza` wiki �
 - F292 BOOT 进程归属纪律（恢复 v2「构建退净」段进 v3 两处 BOOT）（2026-12-11） → entries/F292.md
 - F293 接口二审弧知识沉淀＋部署推送事实归档（2026-12-11） → entries/F293.md
 - F294 v3 登记面卫生闸恢复（create/update_verify/quick 候选过滤照 v2 语义）（2026-12-11） → entries/F294.md
+- F295 nudge 终态闸＋root 写动词审计归会话＋status 服务端判读接线（2026-12-11） → entries/F295.md
 - F296 → entries/F296.md
 - F297 wheel 数据清单补装第三技能＋README 安全模型披露回环端点＋计数笔误更正（2026-12-11） → entries/F297.md
 - ag-1488c5 审批 outcome 回流闭环——派发方代执行写回 pending→executed＋登记方回流（2026-12-08，HXNativeApp 三案三现） → entries/ag-1488c5.md
