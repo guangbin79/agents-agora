@@ -329,6 +329,7 @@ v2 全新开发，无数据迁移：任务状态从零开始。`~/plaza` wiki �
 - F295 nudge 终态闸＋root 写动词审计归会话＋status 服务端判读接线（2026-12-11） → entries/F295.md
 - F296 → entries/F296.md
 - F297 wheel 数据清单补装第三技能＋README 安全模型披露回环端点＋计数笔误更正（2026-12-11） → entries/F297.md
+- F299 unpublished 升级聚合——每（仓，分支，根派发方）一条序列（2026-12-11） → entries/F299.md
 - ag-1488c5 审批 outcome 回流闭环——派发方代执行写回 pending→executed＋登记方回流（2026-12-08，HXNativeApp 三案三现） → entries/ag-1488c5.md
 - ag-419ad3 board_tui 桶归属口径对齐服务端——失败桶漂移修复（2026-11-30） → entries/ag-419ad3.md
 - ag-49312d 合并门基线语义——本地严格落后取 origin 基线＋push 直通（收编，2026-11-03，主树累计评审 H-5，8e41a21） → entries/ag-49312d.md
