@@ -880,6 +880,48 @@ class TestSpecBinding(_SvcBase):  # Req: F225 危险工具审批闸——spec �
         aid = self.req(spec=SPEC_BASH_PUSH)["approval"]
         self.reply_ok(aid)
         self.assertFalse(self.check(aid, tid="ag-t02")["match"])
+    def test_check_task_mismatch_false(self):
+        self.seed_task("ag-t02")
+        aid = self.req(spec=SPEC_BASH_PUSH)["approval"]
+        self.reply_ok(aid)
+        self.assertFalse(self.check(aid, tid="ag-t02")["match"])
+
+    def test_check_mismatch_detail_tool_names(self):  # Req: F282 失配对照——纯 tool 名失配
+        aid = self.req(spec=SPEC_BASH_PUSH)["approval"]
+        self.reply_ok(aid)
+        row = self.check(aid, spec={"tool": "shell_execute",
+                                    "input": {"command": "git push origin main"}})
+        self.assertFalse(row["match"])
+        d = row["detail"]
+        self.assertEqual(d["tool_registered"], "bash")
+        self.assertEqual(d["tool_incoming"], "shell_execute")
+        self.assertEqual(d["keys_registered"], ["command"])
+        self.assertEqual(d["value_diff_keys"], [])  # 键集同、值同——纯 tool 名失配
+
+    def test_check_mismatch_detail_value_diff_keys_only(self):  # Req: F282 值不回传只报键名
+        aid = self.req(spec=SPEC_BASH_PUSH)["approval"]
+        self.reply_ok(aid)
+        row = self.check(aid, spec={"tool": "bash", "input": {
+            "command": "git push origin dev", "timeout": 30}})
+        d = row["detail"]
+        self.assertEqual(d["keys_registered"], ["command"])
+        self.assertEqual(d["keys_incoming"], ["command", "timeout"])
+        self.assertEqual(d["value_diff_keys"], ["command"])
+        self.assertNotIn("git push origin main", json.dumps(row))  # 登记值零回传（探针面）
+
+    def test_check_mismatch_detail_task_binding_reason(self):  # Req: F282 spec 一致＝绑定问题
+        self.seed_task("ag-t02")
+        aid = self.req(spec=SPEC_BASH_PUSH)["approval"]
+        self.reply_ok(aid)
+        row = self.check(aid, tid="ag-t02", spec=SPEC_BASH_PUSH)
+        self.assertFalse(row["match"])
+        self.assertEqual(row["detail"], {"reason": "task_mismatch"})
+
+    def test_check_mismatch_detail_registered_spec_missing(self):  # Req: F282 F210 存量行
+        aid = self.req()["approval"]  # 登记未携 spec
+        row = self.check(aid)
+        self.assertFalse(row["match"])
+        self.assertEqual(row["detail"], {"reason": "registered_spec_missing"})
 
     def test_check_normalizes_env_prefix_not_whitespace(self):
         aid = self.req(spec=SPEC_BASH_PUSH)["approval"]

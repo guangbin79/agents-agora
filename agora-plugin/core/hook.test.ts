@@ -249,6 +249,24 @@ describe("F225 危险工具门（写闸姊妹腿）——dangerGate 纯函数＋
     expect(approvalDenyHint({ status: "rejected", match: true }, "ap-1")).toContain("rejected");
     expect(approvalDenyHint({ status: "approved", match: false }, "ap-1")).toContain("spec"); // hash 绑定不匹配
     expect(approvalDenyHint({ status: "approved", match: false }, "ap-1")).toContain("approval_request"); // 引导回流协议
+    // Req: F282 失配对照渲染（服务 check 回放 detail）
+    expect(approvalDenyHint({
+      status: "approved", match: false,
+      detail: { tool_registered: "shell_execute", tool_incoming: "bash",
+        keys_registered: ["command"], keys_incoming: ["command"], value_diff_keys: [] },
+    }, "ap-1")).toContain("登记 tool=shell_execute，本次=bash"); // tool 名对照
+    expect(approvalDenyHint({
+      status: "approved", match: false,
+      detail: { tool_registered: "shell_execute", tool_incoming: "shell_execute",
+        keys_registered: ["command"], keys_incoming: ["command", "timeout"],
+        value_diff_keys: ["command"] },
+    }, "ap-1")).toContain("值不一致键=command"); // 键集/值差异对照
+    expect(approvalDenyHint({
+      status: "approved", match: false, detail: { reason: "task_mismatch" },
+    }, "ap-1")).toContain("任务绑定不一致"); // 绑定问题分流
+    expect(approvalDenyHint({
+      status: "approved", match: false, detail: { reason: "registered_spec_missing" },
+    }, "ap-1")).toContain("重新走 approval_request 登记"); // 存量无 spec 分流
   });
 });
 

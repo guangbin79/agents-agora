@@ -177,7 +177,7 @@ export function questionGate(cred: Cred | undefined | null): string | null {
  * 无引用/未批拒因携三步协议（登记 spec→结束回合等批准→携引用按原 spec 重发）。
  * 引用通道：input._approval 字段（MCP 形态）或 bash 命令前缀 AGORA_APPROVAL=<id>。 */
 export const APPROVAL_HINT =
-  "被拦：危险类工具调用未携批准引用——请走 approval_request 协议：①agora_approval_request 登记审批（business_action=动作描述，spec={tool,input} 按拟调用的工具名与参数原样照录）②发完即结束回合，等批准经消息回流 ③批准后按原 spec 逐字重发调用，并附批准引用（input._approval=<approval id>；bash 亦可用 AGORA_APPROVAL=<id> 命令前缀）。";
+  "被拦：危险类工具调用未携批准引用——请走 approval_request 协议：①agora_approval_request 登记审批（business_action=动作描述，spec={tool,input} 按本次调用的工具名原文与参数原样照录——tool 须为工具真名如 shell_execute，勿写 bash/shell 等别名）②发完即结束回合，等批准经消息回流 ③批准后按原 spec 逐字重发调用，并附批准引用（input._approval=<approval id>；bash 亦可用 AGORA_APPROVAL=<id> 命令前缀）。";
 
 /** F225 身份未知时的 fail-closed 拒因（写闸 NO_CRED_HINT 同哲学——服务不可达
  * /拉取不可判身份时不给放行；区分主会话与 worker 归拉取判据，见 dangerGate）。 */
@@ -215,8 +215,18 @@ export function dangerGate(
  * not_found）→点名状态＋换 key 指引（同 approval_key 幂等返原行——终态后
  * 重登须换新 key 或不带 key）；hash 不匹配→spec 绑定点名（须按原 spec 逐字
  * 重发或重新登记）。三态均回流 approval_request 协议引导。 */
+/** Req: F282 check 失配对照（服务 approvalsvc.check 回放——值不回传只回名字）。 */
+export interface ApprovalSpecDiff {
+  reason?: string;
+  tool_registered?: string;
+  tool_incoming?: string;
+  keys_registered?: string[];
+  keys_incoming?: string[];
+  value_diff_keys?: string[];
+}
+
 export function approvalDenyHint(
-  check: { status: string; match: boolean } | null,
+  check: { status: string; match: boolean; detail?: ApprovalSpecDiff } | null,
   approval: string,
 ): string {
   if (check === null) {
@@ -232,7 +242,23 @@ export function approvalDenyHint(
       : `未获批准${check.status === "expired" ? "（已过期）" : ""}——重新走 approval_request 登记`;
     return `被拦：批准 ${approval} 状态=${check.status}${tail}；注意同 approval_key 幂等返原行，终态后重登须换新 key 或不带 key。`;
   }
-  return `被拦：批准 ${approval} 与本次调用 spec 不匹配（hash 绑定）——须按登记 spec 逐字重发；动作已变则重新走 approval_request。`;
+  // Req: F282 失配对照（服务 check 回放 detail——tool 名/键集/值不一致键，值不回传）：
+  // 自纠从「换名猜测烧审批」变一轮对照；detail 缺席（旧服务）回退原文案。
+  const d = check.detail;
+  let diff = "";
+  if (d?.reason === "task_mismatch")
+    diff = "对照：任务绑定不一致（spec 本身一致——核对 approval 是否跨任务误携）";
+  else if (d?.reason === "registered_spec_missing")
+    diff = "对照：登记行无 spec（存量）——重新走 approval_request 登记";
+  else if (d?.reason === "incoming_spec_malformed")
+    diff = "对照：本次调用 spec 非 {tool,input} 形";
+  else if (typeof d?.tool_registered === "string") {
+    const ks = (a?: string[]) => `[${(a ?? []).join(",")}]`;
+    diff = `对照：登记 tool=${d.tool_registered}，本次=${d.tool_incoming ?? "∅"}`
+      + `；登记键=${ks(d.keys_registered)}，本次键=${ks(d.keys_incoming)}`
+      + (d.value_diff_keys?.length ? `；值不一致键=${d.value_diff_keys.join(",")}` : "");
+  }
+  return `被拦：批准 ${approval} 与本次调用 spec 不匹配（hash 绑定）${diff ? "——" + diff : ""}——须按登记 spec 逐字重发（tool 名＝本次调用的工具名原文，如 shell_execute）；动作已变则重新走 approval_request。`;
 }
 
 /** 邮件外呼缝：默认真 subprocess（30s 超时同 health.send_email 口径），测试注入 fake runner。 */

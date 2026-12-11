@@ -170,7 +170,8 @@ export async function verifyApproval(
   approval: string,
   task: string | undefined,
   spec: { tool: string; input: Record<string, unknown> },
-): Promise<{ approval: string; status: string; task: string; match: boolean } | null> {
+): Promise<{ approval: string; status: string; task: string; match: boolean;
+  detail?: import("./hook").ApprovalSpecDiff } | null> {
   if (!task) return null;
   try {
     const r = await fetch(agoradUrl(port, "/approval_check"), {
@@ -190,7 +191,8 @@ export async function verifyApproval(
         || typeof d.task !== "string" || typeof d.match !== "boolean") {
       return null; // 形状缺＝异常安全向
     }
-    return d as { approval: string; status: string; task: string; match: boolean };
+    return d as { approval: string; status: string; task: string; match: boolean;
+      detail?: import("./hook").ApprovalSpecDiff };
   } catch {
     return null;
   }

@@ -169,6 +169,29 @@ def _canon_spec(spec):
                       ensure_ascii=False)
 
 
+def _spec_diff(stored, incoming, task_binding):
+    """失配对照（Req: F282）：登记面 vs 调用面的 tool 名＋input 键集＋值
+    不一致键名——只回名字不回值（命令串可能含敏感面，且 check 面无鉴权，
+    值回传＝给探针收割登记原文的通道）。任一面非归一化形（None）或任务
+    绑定不一致时降级为 reason 单键（spec 对照无从谈起）。"""
+    if stored is None:
+        return {"reason": "registered_spec_missing"}
+    if incoming is None:
+        return {"reason": "incoming_spec_malformed"}
+    if not task_binding:
+        return {"reason": "task_mismatch"}
+    sk, ik = set(stored["input"]), set(incoming["input"])
+    return {
+        "tool_registered": stored["tool"],
+        "tool_incoming": incoming["tool"],
+        "keys_registered": sorted(sk),
+        "keys_incoming": sorted(ik),
+        "value_diff_keys": sorted(
+            k for k in sk & ik
+            if _canon_spec(stored["input"][k]) != _canon_spec(incoming["input"][k])),
+    }
+
+
 class ApprovalRepo(typing.Protocol):
     """storage 公开仓库接口（结构化；Storage/GitStore 均天然满足）。"""
 
@@ -483,7 +506,9 @@ class ApprovalService:
         不保「批了必执行」（漂移窗口为安全向残差）。幂等可重放（零状态改写）。
         match＝任务绑定∧spec 规范化相等；spec 归一化（_norm_spec）双面同规：
         剥 _-前缀键＋AGORA_APPROVAL= 前缀赋值（含其紧邻空白）——重发携引用形态与
-        登记原文自然对齐。F210 存量无 spec 行 match 恒 false（安全向）。"""
+        登记原文自然对齐。F210 存量无 spec 行 match 恒 false（安全向）。
+        Req: F282 match=false 附 detail 失配对照（两侧 tool 名＋input 键集＋
+        值不一致键名；值不回传防探针收割）——失配自纠从猜测循环变一轮对照。"""
         approval = self._store.get_approval(approval_id)
         if approval is None:
             raise ContractError("not_found",
@@ -494,8 +519,13 @@ class ApprovalService:
         match = (stored is not None and incoming is not None
                  and approval.task_id == task_id
                  and _canon_spec(stored) == _canon_spec(incoming))
-        return {"approval": approval.id, "status": approval.state.value,
-                "task": approval.task_id, "match": match}
+        out = {"approval": approval.id, "status": approval.state.value,
+               "task": approval.task_id, "match": match}
+        if not match:
+            out["detail"] = _spec_diff(
+                stored, incoming,
+                task_binding=approval.task_id == task_id)
+        return out
 
     # ---- 代执行写回（ag-1488c5：批准方携引用代执行的闭环面） ----
 
