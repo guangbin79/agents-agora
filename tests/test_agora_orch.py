@@ -41,16 +41,19 @@ def tail(body): return body + "\n" + TAIL
 
 
 _FRESH_NOTES = object()  # Req: F283 page 缺省哨兵（当下时间戳留痕）；None＝无留痕节（原语义）
-def page(task_rows=(), rel_rows=(), goal_pairs=(), notes=_FRESH_NOTES, with_block=True):
+def page(task_rows=(), rel_rows=(), goal_pairs=(), notes=_FRESH_NOTES, with_block=True, regress="-"):
     """拼一张编排单：块 → （有关系行才出）关系节 → goals → （notes 非 None 才出）留痕；节间空一行。
     notes 缺省哨兵＝当下时间戳（Req: F283 修时间炸弹——硬编码日期老化超 7 天触发 W5
     污染期望清单；逐次调用新生成，单次导入内恒新鲜）。notes=None 保留原语义＝无留痕节
-    （with_note 前置用例依赖），显式序列原样出。"""
+    （with_note 前置用例依赖），显式序列原样出。regress 缺省 "-"＝块内任务表前带
+    regress: - 行（Req: F307 派发方预授权：共享夹具显式表态，免既有用例撞 E14 缺行）；
+    regress=None＝不插该行（无 regress 行的旧形状，E14 缺行用例显式构造）。"""
     if notes is _FRESH_NOTES:
         notes = (f"- {time.strftime('%Y-%m-%d %H:%M')} 裁决 | 示例",)
     parts = []
     if with_block:
-        parts.append("<!-- orch:begin -->\n" + "\n".join((_HEAD,) + task_rows) + "\n<!-- orch:end -->")
+        head = f"regress: {regress}\n" if regress is not None else ""
+        parts.append("<!-- orch:begin -->\n" + head + "\n".join((_HEAD,) + task_rows) + "\n<!-- orch:end -->")
     if rel_rows:
         parts.append("## 关系\n" + "\n".join((_REL_HEAD,) + rel_rows))
     if goal_pairs:
@@ -132,10 +135,11 @@ class TestParse(unittest.TestCase):
 
 
 class TestLint(unittest.TestCase):
-    def codes(self, text): return sorted(f["code"] for f in agora.lint_sheet(agora.parse_sheet(text)))
+    def codes(self, text): return sorted(f["code"] for f in agora.lint_sheet(agora.parse_sheet(text))
+                                         if f["level"] == "error")  # Req: F307 只看 error 档（W6 提醒不入码表断言，派发方裁定②）
 
     def test_clean_sheet_no_findings(self):  # Req: F242
-        self.assertEqual(agora.lint_sheet(agora.parse_sheet(page(ROWS_OK, RELS_OK, GOALS_OK))), [])
+        self.assertEqual(agora.lint_sheet(agora.parse_sheet(page(ROWS_OK, RELS_OK, GOALS_OK, regress="gamma"))), [])  # Req: F307 gamma 异仓＝合法承接单，零发现不放宽
 
     def test_e1_e2(self):  # Req: F242
         self.assertIn("E1", self.codes(page(with_block=False)))
@@ -176,6 +180,67 @@ class TestLint(unittest.TestCase):
         s = agora.parse_sheet(page(("| alpha | RepoA | - | m | v.sh | ag-abc123 \\|",), (), GOALS_OK[:1]))
         self.assertEqual((s["errors"], s["tasks"][0]["tid"]), ([], "ag-abc123|"))
         self.assertIn("E2", self.codes(page(("| - | - | - | - | - | - |",) * 2, (), ())))  # 全 "-" 占位行不再是分隔行，照常 lint
+
+
+_R_ROWS = ("| alpha | R1 | src/a.cpp | m | v.sh | - |", "| beta | R1 | docs/b.md | m | v.sh | - |")
+_R_REL = ("| alpha | beta | 依赖 | ? |",)
+_R_GOALS = (("alpha", tail("做 A。")), ("beta", tail("做 B。")))
+
+
+class TestRegress(unittest.TestCase):
+    """F307 regress 行：全量回归承接单声明——解析／E14／E15／W6／plan 标注。"""
+
+    def errors(self, text): return [f for f in agora.lint_sheet(agora.parse_sheet(text)) if f["level"] == "error"]
+
+    def test_parse_regress_line(self):  # Req: F307 a
+        self.assertEqual(agora.parse_sheet(page(_R_ROWS, _R_REL, _R_GOALS, regress="beta"))["regress"], "beta")
+        self.assertEqual(agora.parse_sheet(page(_R_ROWS, _R_REL, _R_GOALS, regress="-"))["regress"], "-")
+        self.assertIsNone(agora.parse_sheet(page(_R_ROWS, _R_REL, _R_GOALS, regress=None))["regress"])  # 无该行形状不变（显式构造）
+        self.assertIsNone(agora.parse_sheet("# 散文单\n")["regress"])
+        self.assertIn("regress: -", agora.skeleton_page("t", "ses_x", "20261211"))        # 骨架显式带出让作者改
+        fence = ("<!-- orch:begin -->\n```markdown\nregress: beta\n```\n" + _HEAD + "\n"
+                 + _R_ROWS[0] + "\n" + _R_ROWS[1] + "\n<!-- orch:end -->\n\n## goals\n\n## 留痕\n")
+        self.assertIsNone(agora.parse_sheet(fence)["regress"])                           # 围栏内示例行不算声明（F249 同语义）
+        pre = page(_R_ROWS, _R_REL, _R_GOALS, regress=None).replace(
+            "<!-- orch:begin -->\n", "<!-- orch:begin -->\nregression note: x\n")
+        self.assertIsNone(agora.parse_sheet(pre)["regress"])                             # regression* 前缀撞行不吞成声明
+
+    def test_e14(self):  # Req: F307 b
+        self.assertEqual([f["code"] for f in self.errors(page(_R_ROWS, _R_REL, _R_GOALS, regress="Ghost"))], ["E14"])   # 格式坏
+        self.assertEqual([f["code"] for f in self.errors(page(_R_ROWS, _R_REL, _R_GOALS, regress="ghost"))], ["E14"])   # label 不存在
+        pend = ("| alpha | R1 | src/a.cpp | m | v.sh | - |", "| beta | R1 | docs/b.md | m | pending | - |")
+        self.assertEqual([f["code"] for f in self.errors(page(pend, _R_REL, _R_GOALS, regress="beta"))], ["E14"])       # verify pending
+        self.assertEqual([f["code"] for f in self.errors(page(_R_ROWS, _R_REL, _R_GOALS, regress=None))], ["E14"])       # 在办多单缺行
+        bound = ("| alpha | R1 | src/a.cpp | m | v.sh | ag-111111 |", "| beta | R1 | docs/b.md | m | v.sh | ag-222222 |")
+        self.assertEqual(self.errors(page(bound, _R_REL, _R_GOALS)), [])                                                # 历史单不追溯
+        self.assertEqual(self.errors(page(_R_ROWS[:1], (), _R_GOALS[:1])), [])                                          # 单任务单不要求
+
+    def test_e15(self):  # Req: F307 c
+        rows = tuple(f"| {lb} | R1 | p/{lb} | m | v.sh | - |" for lb in ("alpha", "beta", "gamma"))
+        goals = tuple((lb, tail("做 x。")) for lb in ("alpha", "beta", "gamma"))
+        f = [x for x in self.errors(page(rows, ("| alpha | beta | 依赖 | ? |",), goals, regress="gamma")) if x["code"] == "E15"]
+        self.assertEqual(len(f), 2)  # alpha、beta 都到不了 gamma
+        self.assertTrue(all(any(lb in x["msg"] for x in f) for lb in ("alpha", "beta")))
+        fixed = page(rows, ("| alpha | beta | 依赖 | ? |", "| beta | gamma | 依赖 | ? |"), goals, regress="gamma")
+        self.assertEqual([x for x in self.errors(fixed) if x["code"] == "E15"], [])  # 补关系行后消除
+
+    def test_w6_warn_exit0_and_plan_note(self):  # Req: F307 d
+        fs = agora.lint_sheet(agora.parse_sheet(page(_R_ROWS, _R_REL, _R_GOALS, regress="-")))
+        self.assertEqual([f["code"] for f in fs if f["level"] == "error"], [])           # warn 不影响退出码
+        self.assertEqual([f["code"] for f in fs if f["code"] == "W6"], ["W6"])
+        d = Path(tempfile.mkdtemp()) / "wiki" / "orch"; d.mkdir(parents=True)
+        (d / "p.md").write_text(page(_R_ROWS, _R_REL, _R_GOALS, regress="-"), encoding="utf-8")
+        self.assertEqual(run_cli(["orch", "lint", "p", "--home", str(d.parent.parent)], d.parent.parent).returncode, 0)
+
+    def test_plan_marks_regress(self):  # Req: F307 e
+        s = agora.parse_sheet(page(_R_ROWS, _R_REL, _R_GOALS, regress="beta")); m = agora.plan_model(s, 6)
+        self.assertIn("全量回归承接: beta", agora.render_plan(m))
+        brief = agora.render_brief(m, s, "demo")
+        self.assertIn("beta｜仓 R1｜改动面 docs/b.md｜全量回归承接", brief)
+        self.assertIn("全量回归承接单是否排在全部同仓任务之后", brief)
+        self.assertIn("非承接单的 verify 是否误含全量回归（门税），或薄弱到没有判别力", brief)
+        s2 = agora.parse_sheet(page(_R_ROWS, _R_REL, _R_GOALS, regress="-"))
+        self.assertIn("regress: -", agora.render_plan(agora.plan_model(s2, 6)))          # plan 一行提醒
 
 
 class TestLintCli(unittest.TestCase):
@@ -647,7 +712,8 @@ class TestApplyCli(unittest.TestCase):
         cls.addClassCleanup(shutil.rmtree, cls.work, True)
 
     def setUp(self):
-        self.stub = WikiStub(pages={"orch/p.md": page(("| a | R1 | - | m | v.sh | - |", "| b | R1 | - | m | v.sh | - |"), ("| a | b | 依赖 | ? |",), goals4()[:2])})
+        self.stub = WikiStub(pages={"orch/p.md": page(("| a | R1 | - | m | v.sh | - |", "| b | R1 | - | m | v.sh | - |"),
+                                                      ("| a | b | 依赖 | ? |",), goals4()[:2], regress="b")})  # Req: F307 a→b 依赖＝b 合法承接，E14/E15/W6 全清零
         self.home = mkhome(self.stub.port)
         self.addCleanup(self.stub.close)  # Req: F253：close 先停循环再关端口（R2 B-F2 同形）
 
@@ -715,7 +781,7 @@ class TestApplyCli(unittest.TestCase):
         self.assertIn("账本兜底取数失败", r2.stderr)
     def test_apply_follows_topo_not_row_order(self):  # Req: F247（补遗7：表序≠拓扑序仍按依赖顺序建单、after 正确）
         rows = ("| b | R1 | - | m | v.sh | - |", "| a | R1 | - | m | v.sh | - |")  # b 在表前，但 a 依赖 b
-        stub = WikiStub(pages={"orch/p.md": page(rows, ("| a | b | 依赖 | ? |",), goals4()[:2])})
+        stub = WikiStub(pages={"orch/p.md": page(rows, ("| a | b | 依赖 | ? |",), goals4()[:2], regress="b")})  # Req: F307 合法承接单
         home = mkhome(stub.port)
         self.addCleanup(stub.close)
         r = run_cli(["apply", "p", "--apply"], home, sid="s")
@@ -723,6 +789,37 @@ class TestApplyCli(unittest.TestCase):
         self.assertEqual((r.returncode, afters), (0, [None, "ag-100001"]))  # 单上 a|b 依赖＝b 等 a：先建 a，b 拿 a 的 tid
         tids = {t["label"]: t["tid"] for t in read_sheet(stub, "p")["tasks"]}
         self.assertEqual(tids, {"a": "ag-100001", "b": "ag-100002"})  # 换成表序建单此断言即红
+
+    def test_regress_line_not_in_request_body(self):  # Req: F307 f
+        base = page(("| a | R1 | - | m | v.sh | - |",), (), goals4()[:1], regress=None)  # 无 regress 行的旧形状
+        self.stub.pages["orch/p.md"] = base
+        without = json.loads(run_cli(["apply", "p", "--json"], self.home).stdout)
+        self.stub.pages["orch/p.md"] = base.replace("<!-- orch:begin -->\n", "<!-- orch:begin -->\nregress: a\n")
+        self.assertEqual(json.loads(run_cli(["apply", "p", "--json"], self.home).stdout), without)  # regress 行不进请求体
+        r = run_cli(["apply", "p", "--apply"], self.home, sid="s")                       # 带 regress 行照常建单
+        self.assertEqual((r.returncode, [t["tid"] for t in read_sheet(self.stub, "p")["tasks"]]), (0, ["ag-100001"]))
+        self.assertEqual([q for q in self.stub.reqs if q["path"] == "v3/task_create" and "regress" in json.dumps(q["body"])], [])
+
+    def test_apply_req_id_passthrough(self):  # Req: F307 g
+        self.stub.pages["orch/p.md"] = page(("| a | R1 | - | m | v.sh | - |",), (), (("a", tail("做 A。（Req: F123）")),))
+        body = json.loads(run_cli(["apply", "p", "--json"], self.home).stdout)[0]
+        self.assertEqual(body["execution"]["req_id"], "F123")                          # goal 首个 Req 号透传
+        self.stub.pages["orch/p.md"] = page(("| a | R1 | - | m | v.sh | - |",), (), (("a", tail("做 A。")),))
+        self.assertNotIn("req_id", json.loads(run_cli(["apply", "p", "--json"], self.home).stdout)[0]["execution"])  # 无号不传
+        self.stub.pages["orch/p.md"] = page(("| a | R1 | - | m | v.sh | - |",), (), (("a", tail("做 A。（Req: F123）")),))
+        self.stub.fail_create_at = 1; self.stub.fail_status = 409                      # 服务端需求号已发放→拒
+        r = run_cli(["apply", "p", "--apply"], self.home, sid="s")
+        self.assertEqual((r.returncode, read_sheet(self.stub, "p")["tasks"][0]["tid"]), (2, ""))  # 走既有建单被拒路径
+
+    def test_req_id_anchor_rules(self):  # Req: F307 g（派发方增量裁决②）：段位限定首段【目标】（无段标取导语），段外背景 F 号不选；段内括号形态优先
+        self.assertEqual(agora._goal_req_id("【目标】做 X（Req: F123）。\n【背景】早先 Req: F999 已发放。"), "F123")
+        self.assertEqual(agora._goal_req_id("【目标】做 X，承接 (Req: F123)。\n【背景】历史 Req: F999。"), "F123")
+        self.assertEqual(agora._goal_req_id("【目标】做 X，承接 Req: F123。\n【背景】历史（Req: F999）。"), "F123")  # 背景段括号号不反选
+        self.assertIsNone(agora._goal_req_id("【目标】做 X。\n【背景】历史 Req: F999。"))  # 仅背景段有号＝不传
+        self.assertIsNone(agora._goal_req_id("【目标】做 X。\n【背景】承接早先（Req: F999）。"))
+        self.assertEqual(agora._goal_req_id("做 A。（Req: F123）"), "F123")  # 无段标＝导语全段
+        self.assertIsNone(agora._goal_req_id("做 A。\n【背景】(Req: F999)"))
+        self.assertIsNone(agora._goal_req_id("做 A。"))
 
 
 W, D, G = "ses_w", "ses_d", "agorad"
