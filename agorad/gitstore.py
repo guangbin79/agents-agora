@@ -145,6 +145,12 @@ class CredentialSecretError(StorageError):
     不静默空牌。"""
 
 
+class IdempotencyConflict(StorageError):
+    """同 operation 键不同载荷/结果（Req: F315）——幂等冲突 fail-closed。"""
+
+    code = "idempotency_conflict"
+
+
 def check_verb(verb):
     """argv 谓词白名单闸（fetch/push/clone/remote/add/commit/merge/rebase 拒）。"""
     if verb not in ALLOWED_VERBS:
@@ -310,6 +316,121 @@ def _sha256_hex(token: str) -> str:
     return hashlib.sha256(token.encode("utf-8")).hexdigest()
 
 
+# ---- Req: F315——API v4 身份/operation 记录（store 内联形状，禁 import
+# agorad.model——gitstore 仅 stdlib＋domain 约束；token 只记摘要不记明文）----
+
+@dataclasses.dataclass
+class CredentialV4:
+    principal_id: str
+    session_id: str | None   # role=root 允许 None；其他 role 必须非空
+    role: str
+    token_sha256: str
+    version: int = 0         # store 派号；输入 0＝未分配（调用方不可指定）
+    created_at_ms: int = 0
+    revoked_at_ms: int | None = None
+
+
+@dataclasses.dataclass
+class OperationRecord:
+    principal_id: str
+    action: str
+    operation_id: str
+    payload: str
+    result: dict
+    version: int = 0         # 同上——store 派号
+    created_at_ms: int = 0
+
+
+def _v4_cred_check(rec: CredentialV4):
+    """v4 credential 标量形状＋角色-会话规则（写入与重放同闸 fail-closed）。"""
+    if (not isinstance(rec.principal_id, str) or not rec.principal_id
+            or not isinstance(rec.role, str) or not rec.role
+            or not (rec.session_id is None
+                    or (isinstance(rec.session_id, str) and rec.session_id))
+            or not isinstance(rec.token_sha256, str)
+            or not _RE_SHA256.fullmatch(rec.token_sha256)
+            or type(rec.version) is not int
+            or type(rec.created_at_ms) is not int
+            or not (rec.revoked_at_ms is None
+                    or type(rec.revoked_at_ms) is int)):
+        raise ValueError("v4 credential 标量字段类型不符")
+    if rec.role != "root" and not rec.session_id:
+        raise ValueError("非 root credential 须非空 session")
+
+
+def _v4_cred_from_data(d) -> CredentialV4:
+    """canonical v4 credential data → CredentialV4（重放面 fail-closed）。"""
+    if not isinstance(d, dict):
+        raise TypeError("data 非对象")
+    try:
+        rec = CredentialV4(principal_id=d["principal_id"],
+                           session_id=d["session_id"], role=d["role"],
+                           token_sha256=d["token_sha256"],
+                           version=d["version"],
+                           created_at_ms=d["created_at_ms"],
+                           revoked_at_ms=d.get("revoked_at_ms"))
+    except (TypeError, KeyError) as exc:
+        raise TypeError(f"v4 credential 字段不符: {exc}")
+    _v4_cred_check(rec)
+    return rec
+
+
+def _v4_op_from_data(d) -> OperationRecord:
+    """canonical v4 operation data → OperationRecord（重放面 fail-closed）。"""
+    if not isinstance(d, dict):
+        raise TypeError("data 非对象")
+    try:
+        rec = OperationRecord(principal_id=d["principal_id"],
+                              action=d["action"],
+                              operation_id=d["operation_id"],
+                              payload=d["payload"], result=d["result"],
+                              version=d["version"],
+                              created_at_ms=d["created_at_ms"])
+    except (TypeError, KeyError) as exc:
+        raise TypeError(f"v4 operation 字段不符: {exc}")
+    if (not isinstance(rec.principal_id, str) or not rec.principal_id
+            or not isinstance(rec.action, str) or not rec.action
+            or not isinstance(rec.operation_id, str) or not rec.operation_id
+            or not isinstance(rec.payload, str)
+            or not isinstance(rec.result, dict)
+            or type(rec.version) is not int
+            or type(rec.created_at_ms) is not int):
+        raise ValueError("v4 operation 标量字段类型不符")
+    return rec
+
+
+def _v4_principal_from_data(d) -> dict:
+    """canonical v4 principal data → 记录 dict（只存 id/role）。"""
+    if not isinstance(d, dict) or set(d) != {"principal_id", "role"}:
+        raise ValueError("v4 principal 形状不符")
+    if (not isinstance(d["principal_id"], str) or not d["principal_id"]
+            or not isinstance(d["role"], str) or not d["role"]):
+        raise ValueError("v4 principal 标量字段类型不符")
+    return {"principal_id": d["principal_id"], "role": d["role"]}
+
+
+def _v4_seg(name) -> str:
+    """v4 canonical id 段：_safe 之外再禁 ':'（分隔符保留字符——否则
+    'p:a'+'b' 与 'p'+'a:b' 同键，ident 非单射＝跨主体串号，评审 C/B 册）。"""
+    seg = _safe(name)
+    if ":" in seg:
+        raise StorageError(f"v4 canonical id 段禁含分隔符 ':': {name!r}")
+    return seg
+
+
+def _v4_binding_from_data(d) -> dict:
+    """canonical v4 binding data → 记录 dict（version＝业务绑定版本）。"""
+    if not isinstance(d, dict) or set(d) != {"principal_id", "session_id",
+                                             "version", "active"}:
+        raise ValueError("v4 binding 形状不符")
+    if (not isinstance(d["principal_id"], str) or not d["principal_id"]
+            or not isinstance(d["session_id"], str) or not d["session_id"]
+            or type(d["version"]) is not int
+            or type(d["active"]) is not bool):
+        raise ValueError("v4 binding 标量字段类型不符")
+    return dict(d)
+
+
 def _cred_reg_from_data(d) -> dict | None:
     """canonical 凭据 data → 注册面 dict（tombstone→None）；错型/坏摘要
     形态抛错（重放面 fail-closed，Req: F151）。"""
@@ -353,6 +474,20 @@ _RE_CRED = re.compile(rf"^objects/credentials/{_H}/(?P<id>.+)/(?P<v>[0-9]{{20}})
 _RE_TIMER = re.compile(rf"^objects/timers/{_H}/(?P<id>.+)/(?P<v>[0-9]{{20}})\.json$")
 _RE_APPROVAL = re.compile(
     rf"^objects/approvals/{_H}/(?P<id>.+)/(?P<v>[0-9]{{20}})\.json$")
+_RE_V4_PRINCIPAL = re.compile(
+    rf"^objects/v4-principals/{_H}/(?P<id>.+)/(?P<v>[0-9]{{20}})\.json$")
+_RE_V4_BINDING = re.compile(
+    rf"^objects/v4-bindings/{_H}/(?P<id>.+)/(?P<v>[0-9]{{20}})\.json$")
+_RE_V4_CRED4 = re.compile(
+    rf"^objects/v4-credentials/{_H}/(?P<id>.+)/(?P<v>[0-9]{{20}})\.json$")
+_RE_V4_OP = re.compile(
+    rf"^objects/v4-operations/{_H}/(?P<id>.+)/(?P<v>[0-9]{{20}})\.json$")
+
+# Req: F315——v4 四版本族（重放统一折叠；kind 即对象头 kind）
+_V4_FAMILIES = ((_RE_V4_PRINCIPAL, "v4_principal", _v4_principal_from_data),
+                (_RE_V4_BINDING, "v4_binding", _v4_binding_from_data),
+                (_RE_V4_CRED4, "v4_credential", _v4_cred_from_data),
+                (_RE_V4_OP, "v4_operation", _v4_op_from_data))
 _RE_ARTIFACT = re.compile(rf"^objects/artifacts/{_H}/(?P<id>[0-9]{{20}})\.json$")
 _RE_EVENT = re.compile(rf"^objects/events/{_H}/(?P<seq>[0-9]{{20}})\.json$")
 _RE_TX = re.compile(rf"^tx/{_H}/(?P<seq>[0-9]{{20}})\.json$")
@@ -381,7 +516,8 @@ def _empty_state():
     return {"head": None, "tasks": {}, "messages": {}, "receipts": {},
             "cursors": {}, "credentials": {}, "events": {}, "txs": {},
             "dedup": {}, "timers": {}, "timer_ents": {}, "cred_reg": {},
-            "artifacts": {}, "approvals": {}}
+            "artifacts": {}, "approvals": {}, "v4_principals": {},
+            "v4_bindings": {}, "v4_credentials": {}, "v4_operations": {}}
 
 
 class GitStore:
@@ -606,8 +742,25 @@ class GitStore:
                 bad(path, "对象头/路径不一致")
             return obj
 
+        def fold_v4(table, kind, m, path, parse):
+            """Req: F315 v4 版本族统一折叠（头/bucket 校验＋最新版胜出；
+            dict 族无 version 字段——getattr 缺省即路径版本，跳号只升不降）。"""
+            obj = checked(obj_of(sha, path), path, kind, m["id"],
+                          int(m["v"]), m.group(1))
+            obj_seqs.append(obj["seq"])
+            try:
+                ent = parse(obj["data"])
+            except (TypeError, KeyError, ValueError) as exc:
+                bad(path, f"{kind} 实体还原失败: {exc}")
+            if getattr(ent, "version", int(m["v"])) != int(m["v"]):
+                bad(path, f"{kind} data 版本与路径不符")
+            cur = table.get(m["id"])
+            if cur is None or int(m["v"]) > cur[0]:
+                table[m["id"]] = (int(m["v"]), ent)
+
         tasks, receipts, cursors, creds, timer_ents, artifacts, approvals = (
             {}, {}, {}, {}, {}, {}, {})
+        v4_principals, v4_bindings, v4_creds, v4_ops = {}, {}, {}, {}
         metas, bodies, events, txs = {}, {}, {}, {}
         obj_seqs = []
         for path, sha in entries.items():
@@ -707,6 +860,17 @@ class GitStore:
                 if cur is None or int(m["v"]) > cur[0]:
                     approvals[m["id"]] = (int(m["v"]), ent)
                 continue
+            v4m = next(((kind, m, parse)
+                        for rex, kind, parse in _V4_FAMILIES
+                        if (m := rex.match(path))), None)
+            if v4m:  # Req: F315 v4 四版本族（统一折叠：头/bucket 校验＋
+                # 最新版胜出＋data 版本与路径一致性）
+                kind, m, parse = v4m
+                fold_v4({"v4_principal": v4_principals,
+                         "v4_binding": v4_bindings,
+                         "v4_credential": v4_creds,
+                         "v4_operation": v4_ops}[kind], kind, m, path, parse)
+                continue
             m = _RE_ARTIFACT.match(path)
             if m:  # artifact 不可变追加族：路径唯一即 id 唯一——冒位重号由
                 # bucket/头校验 fail-closed；每对象即一实体（无版本折叠）
@@ -800,7 +964,11 @@ class GitStore:
                       "credentials": creds, "events": events, "txs": txs,
                       "dedup": dedup, "timers": timers,
                       "timer_ents": timer_ents, "cred_reg": cred_reg,
-                      "artifacts": artifacts, "approvals": approvals}
+                      "artifacts": artifacts, "approvals": approvals,
+                      "v4_principals": v4_principals,
+                      "v4_bindings": v4_bindings,
+                      "v4_credentials": v4_creds,
+                      "v4_operations": v4_ops}
         for key, top in (("message", max(messages, default=0)),
                          ("event", max(events, default=0)),
                          ("artifact", max(artifacts, default=0)),
@@ -808,7 +976,11 @@ class GitStore:
             self._hwm[key] = max(self._hwm.get(key, 0), top)
         for table, kind in ((tasks, "task"), (receipts, "receipt"),
                             (cursors, "cursor"), (creds, "credential"),
-                            (timer_ents, "timer"), (approvals, "approval")):
+                            (timer_ents, "timer"), (approvals, "approval"),
+                            (v4_principals, "v4_principal"),
+                            (v4_bindings, "v4_binding"),
+                            (v4_creds, "v4_credential"),
+                            (v4_ops, "v4_operation")):
             for ident, (v, _e) in table.items():
                 k = (kind, str(ident))
                 self._vhwm[k] = max(self._vhwm.get(k, 0), v)
@@ -827,7 +999,9 @@ class GitStore:
                         "receipts": {}, "cursors": {}, "credentials": {},
                         "events": {}, "dedup": {}, "timers": {},
                         "timer_ents": {}, "cred_reg": {}, "artifacts": {},
-                        "approvals": {}}
+                        "approvals": {}, "v4_principals": {},
+                        "v4_bindings": {}, "v4_credentials": {},
+                        "v4_operations": {}}
             self._owner = threading.get_ident()
             try:
                 self._install_guard()
@@ -902,6 +1076,18 @@ class GitStore:
                     f"{_safe(ident)}/{_v(version)}.json")
         if kind == "approval":
             return (f"objects/approvals/{_bucket(_safe(ident))}/"
+                    f"{_safe(ident)}/{_v(version)}.json")
+        if kind == "v4_principal":
+            return (f"objects/v4-principals/{_bucket(_safe(ident))}/"
+                    f"{_safe(ident)}/{_v(version)}.json")
+        if kind == "v4_binding":
+            return (f"objects/v4-bindings/{_bucket(_safe(ident))}/"
+                    f"{_safe(ident)}/{_v(version)}.json")
+        if kind == "v4_credential":
+            return (f"objects/v4-credentials/{_bucket(_safe(ident))}/"
+                    f"{_safe(ident)}/{_v(version)}.json")
+        if kind == "v4_operation":
+            return (f"objects/v4-operations/{_bucket(_safe(ident))}/"
                     f"{_safe(ident)}/{_v(version)}.json")
         if kind == "artifact":
             return f"objects/artifacts/{_bucket(ident)}/{_v(ident)}.json"
@@ -989,7 +1175,9 @@ class GitStore:
         ns = {"head": new, "txs": {**s["txs"], tx_seq: tx}}
         for key in ("tasks", "messages", "receipts", "cursors",
                     "credentials", "events", "dedup", "timers",
-                    "timer_ents", "cred_reg", "artifacts", "approvals"):
+                    "timer_ents", "cred_reg", "artifacts", "approvals",
+                    "v4_principals", "v4_bindings", "v4_credentials",
+                    "v4_operations"):
             ns[key] = {**s[key], **ov[key]} if ov[key] else s[key]
         self._snap = ns
 
@@ -1434,6 +1622,160 @@ class GitStore:
         return [merged[k][1] for k in sorted(merged)
                 if merged[k][1].requester_sid == sid
                 and merged[k][1].state == ApprovalState.PENDING]
+
+    # ---- v4 身份/operation（Req: F315——token 只记摘要；版本 store 派号）----
+
+    def _v4_view(self, ov_key, ident):
+        """overlay 读己之写，否则已提交基线（空状态/缺键→None）。"""
+        if self._in_uow() and ident in self._ov[ov_key]:
+            return self._ov[ov_key][ident]
+        return self._snap[ov_key].get(ident)
+
+    def _v4_put(self, ov_key, kind, op, ident, data) -> dict:
+        """v4 dict 族统一记账：overlay 写＋store 对象版本派号＋_Write 追加
+        （业务字段已由调用方校验——fail-closed 重放同闸）。"""
+        cur = self._v4_view(ov_key, ident)
+        fv = cur[0] if cur is not None else 0
+        v = self._alloc_version(kind, ident, fv)
+        self._ov[ov_key][ident] = (v, data)
+        self._ov["writes"].append(_Write(op, kind, ident, v, data,
+                                         from_version=fv))
+        return dict(data)
+
+    def put_principal(self, principal_id, role) -> dict:
+        self._require_uow()
+        pid = _safe(principal_id)
+        if not isinstance(role, str) or not role:
+            raise StorageError("role 须非空 str")
+        return self._v4_put("v4_principals", "v4_principal", "put_principal",
+                            pid, {"principal_id": pid, "role": role})
+
+    def get_principal(self, principal_id):
+        cur = self._v4_view("v4_principals", principal_id)
+        return dict(cur[1]) if cur is not None else None
+
+    def put_session_binding(self, principal_id, session_id, version,
+                            active=True) -> dict:
+        """version＝业务绑定版本（校验后原样记账）；store 内部对象版本独立
+        分配——弃单/CAS 跳号不视为错误。"""
+        self._require_uow()
+        pid = _safe(principal_id)
+        if not isinstance(session_id, str) or not session_id:
+            raise StorageError("session_id 须非空 str")
+        if type(version) is not int or version < 1:
+            raise StorageError("binding 业务 version 须正 int")
+        if type(active) is not bool:
+            raise StorageError("active 须 bool")
+        return self._v4_put(
+            "v4_bindings", "v4_binding", "put_session_binding", pid,
+            {"principal_id": pid, "session_id": session_id,
+             "version": version, "active": active})
+
+    def get_session_binding(self, principal_id):
+        cur = self._v4_view("v4_bindings", principal_id)
+        return dict(cur[1]) if cur is not None else None
+
+    @staticmethod
+    def _v4_cred_ident(principal_id, session_id) -> str:
+        # None session 恒用定值 "-" 占位（store 自选哨兵、无路径元字符；
+        # _safe 白字符集首字符须字母数字，"-" 不入集故不套 _safe）
+        tail = _v4_seg(session_id) if session_id is not None else "-"
+        return f"{_v4_seg(principal_id)}:{tail}"
+
+    def put_credential_v4(self, rec: CredentialV4) -> CredentialV4:
+        """v4 牌记账（明文牌不进任何 Git 对象）；版本由 store 派号（输入
+        0＝未分配，非 0 拒）；root 允许 session_id=None，其他 role 必须
+        非空 session（写入/重放同闸）。"""
+        self._require_uow()
+        if not isinstance(rec, CredentialV4) or rec.version != 0:
+            raise StorageError("record 须 CredentialV4 且 version=0"
+                               "（版本由 store 分配，输入 0＝未分配）")
+        try:  # 写入边界同闸（ValueError 属重放面 fail-closed 错型）
+            _v4_cred_check(rec)
+        except ValueError as exc:
+            raise StorageError(str(exc))
+        ident = self._v4_cred_ident(rec.principal_id, rec.session_id)
+        cur = self._v4_view("v4_credentials", ident)
+        fv = cur[0] if cur is not None else 0
+        v = self._alloc_version("v4_credential", ident, fv)
+        ent = dataclasses.replace(rec, version=v)
+        self._ov["v4_credentials"][ident] = (v, ent)
+        self._ov["writes"].append(_Write(
+            "put_credential_v4", "v4_credential", ident, v,
+            dataclasses.asdict(ent), from_version=fv))
+        return ent
+
+    def credential_for_session(self, principal_id, session_id):
+        cur = self._v4_view(
+            "v4_credentials", self._v4_cred_ident(principal_id, session_id))
+        if cur is None or cur[1].revoked_at_ms is not None:
+            return None  # revoked 行不返（墓碑版本仍在树可审计）
+        return cur[1]
+
+    def delete_credential_v4(self, principal_id, session_id,
+                             revoked_at_ms) -> bool:
+        """撤销＝下一版本 revoked_at_ms 墓碑（不抹历史）；live 才 True、
+        重删/缺席 False（幂等）。"""
+        self._require_uow()
+        if type(revoked_at_ms) is not int:
+            raise StorageError("revoked_at_ms 须 int")
+        ident = self._v4_cred_ident(principal_id, session_id)
+        cur = self._v4_view("v4_credentials", ident)
+        if cur is None or cur[1].revoked_at_ms is not None:
+            return False
+        v = self._alloc_version("v4_credential", ident, cur[0])
+        ent = dataclasses.replace(cur[1], version=v,
+                                  revoked_at_ms=revoked_at_ms)
+        self._ov["v4_credentials"][ident] = (v, ent)
+        self._ov["writes"].append(_Write(
+            "delete_credential_v4", "v4_credential", ident, v,
+            dataclasses.asdict(ent), from_version=cur[0]))
+        return True
+
+    def put_operation(self, rec: OperationRecord) -> OperationRecord:
+        """幂等记账：同键同 payload/result 返原（零新版本零新 tx）；不同
+        载荷/结果抛 idempotency_conflict；版本 store 派号（输入 0）。"""
+        self._require_uow()
+        if (not isinstance(rec, OperationRecord) or rec.version != 0
+                or not isinstance(rec.principal_id, str)
+                or not rec.principal_id
+                or not isinstance(rec.action, str) or not rec.action
+                or not isinstance(rec.operation_id, str)
+                or not rec.operation_id
+                or not isinstance(rec.payload, str)
+                or not isinstance(rec.result, dict)):
+            raise StorageError("record 须 OperationRecord 且 version=0、"
+                               "标量字段类型合法（版本由 store 分配）")
+        ident = (f"{_v4_seg(rec.principal_id)}:{_v4_seg(rec.action)}:"
+                 f"{_v4_seg(rec.operation_id)}")
+        try:  # 幂等判据跨重放稳定：result 须 JSON 往返不变（tuple→list、
+            # 非 str 键等序列化漂移拒于写入边界——评审 B 册）
+            if json.loads(json.dumps(rec.result, ensure_ascii=False,
+                                     sort_keys=True)) != rec.result:
+                raise ValueError
+        except (TypeError, ValueError):
+            raise StorageError("operation result 须 JSON 往返不变")
+        cur = self._v4_view("v4_operations", ident)
+        if cur is not None:
+            if (cur[1].payload != rec.payload
+                    or cur[1].result != rec.result):
+                raise IdempotencyConflict(
+                    f"operation {ident} 已在案且载荷/结果不同")
+            return cur[1]  # 幂等返原
+        v = self._alloc_version("v4_operation", ident, 0)
+        ent = dataclasses.replace(rec, version=v)
+        self._ov["v4_operations"][ident] = (v, ent)
+        self._ov["writes"].append(_Write(
+            "put_operation", "v4_operation", ident, v,
+            dataclasses.asdict(ent), from_version=0))
+        return ent
+
+    def get_operation(self, principal_id, action, operation_id):
+        """读 UoW overlay（提交前自见）——崩窗重试收敛的判据面。"""
+        ident = (f"{_v4_seg(principal_id)}:{_v4_seg(action)}:"
+                 f"{_v4_seg(operation_id)}")
+        cur = self._v4_view("v4_operations", ident)
+        return cur[1] if cur is not None else None
 
     # ---- events（seq 全局单流派号）----
 
