@@ -182,6 +182,12 @@ class TestToolsCall(TestMcp):
         out = mcp.call("system_status", {})
         self.assertEqual(out["error"]["code"], -32000)
 
+    def test_catalog_failure_surfaces_not_empty(self):  # Req: F323——B 册 F2
+        mcp = self._spawn(self.base + "/wrong")  # 目录 404 失败信封
+        self.addCleanup(mcp.close)
+        out = mcp.rpc("tools/list")
+        self.assertEqual(out["error"]["code"], -32004)  # 映射单源非空工具集
+
 
 if __name__ == "__main__":
     unittest.main()

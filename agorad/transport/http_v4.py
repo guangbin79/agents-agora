@@ -213,9 +213,7 @@ class IdentityHttpV4:
         p = req.params
         pid = p["principal_id"]
         row = self._store.get_principal(pid)
-        if row is None:
-            raise ApiError(code="not_found", message=f"principal 不存在: {pid}")
-        if row["role"] == "root":  # 一律 state_conflict（先于 bearer 分支）
+        if row is not None and row["role"] == "root":  # 一律 state_conflict
             raise ApiError(code="state_conflict",
                            message="target role=root 不可绑定")
         if auth is not None and auth["role"] == "root":
@@ -224,7 +222,9 @@ class IdentityHttpV4:
             if auth["principal_id"] != pid:
                 raise ApiError(code="unauthorized", message="非 root 仅可自绑")
             actor_pid, actor_role = auth["principal_id"], auth["role"]
-        elif row["role"] == "worker":  # 首绑特殊：pointer 自证
+        elif row is None or row["role"] == "worker":
+            # 零 bearer：仅 worker 允许 pointer 自证；principal 缺席同流
+            # 交给 service pointer/live 对账拒绝——不泄漏存在性预言机
             actor_pid, actor_role = pid, "worker"
         else:
             raise ApiError(code="unauthenticated",
@@ -268,8 +268,12 @@ class IdentityHttpV4:
         return out
 
 
+_MAX_BODY_BYTES = 4 * 1024 * 1024  # B 册 F1：畸形/超长 Content-Length 先闸
+
+
 class _V4Handler(http.server.BaseHTTPRequestHandler):
     app = None  # make_test_server 注入
+    timeout = 30  # 半截/畸形请求不无限期钉死工作线程（B 册 F1）
 
     def log_message(self, *args):  # 测试静默
         pass
@@ -289,7 +293,11 @@ class _V4Handler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         path = self.path.split("?", 1)[0]
         if path == "/api/v4/catalog":  # 公开元数据面（零鉴权）
-            self._send(200, self.app.catalog_document())
+            try:
+                self._send(200, self.app.catalog_document())
+            except Exception as e:  # 与 POST 兜底对称（B 册 F3）
+                err = ApiError(code="internal", message=str(e))
+                self._send(err.http_status, failure(err))
             return
         err = ApiError(code="not_found", message=f"无此资源: {path}")
         self._send(err.http_status, failure(err))
@@ -303,6 +311,16 @@ class _V4Handler(http.server.BaseHTTPRequestHandler):
             return
         try:
             n = int(self.headers.get("Content-Length", 0))
+        except ValueError:
+            err = ApiError(code="invalid_argument", message="坏 Content-Length")
+            self._send(err.http_status, failure(err))
+            return
+        if n < 0 or n > _MAX_BODY_BYTES:  # read(-1)＝读到 EOF，禁（B 册 F1）
+            err = ApiError(code="invalid_argument",
+                           message="Content-Length 越界")
+            self._send(err.http_status, failure(err))
+            return
+        try:
             raw = json.loads(self.rfile.read(n) or b"null")
         except (ValueError, OSError):
             err = ApiError(code="invalid_argument", message="坏 JSON 请求体")

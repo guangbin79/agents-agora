@@ -69,10 +69,19 @@ def _http(method, path, payload=None, token=None, session_id=None):
 
 def _fetch_catalog():
     try:
-        return _http("GET", "/api/v4/catalog")[1]
+        _, doc = _http("GET", "/api/v4/catalog")
     except _RpcError as e:
         raise _RpcError(-32000 if e.code == -32000 else -32603,
                         f"catalog 拉取失败: {e.message}") from None
+    err = doc.get("error") if isinstance(doc, dict) else None
+    if err is not None or not isinstance(doc, dict) \
+            or "actions" not in doc:
+        # 目录面失败/非 v4 文档：报错帧，绝不伪装成空工具集（B 册 F2）
+        code = (err or {}).get("code", "internal")
+        raise _RpcError(ERROR_MCP.get(code, _SHELL_CODES.get(code, -32603)),
+                        "catalog 拉取失败: "
+                        + str((err or {}).get("message", "非 v4 目录文档")))
+    return doc
 
 
 def _find(doc, name):

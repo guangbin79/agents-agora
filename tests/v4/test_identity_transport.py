@@ -126,6 +126,16 @@ class TestCatalog(_Base):
             self.assertEqual((st, env["error"]["code"]),
                              (404, "not_found"), (method, path))
 
+    def test_bad_content_length_rejected(self):  # Req: F323——B 册 F1 不钉线程
+        import socket
+        s = socket.create_connection(
+            ("127.0.0.1", self.server.server_address[1]), timeout=5)
+        s.sendall(b"POST /api/v4/system/status HTTP/1.0\r\n"
+                  b"Content-Length: -1\r\n\r\n{}")
+        data = s.recv(4096)
+        s.close()
+        self.assertIn(b"400", data.split(b"\r\n")[0])
+
 
 class TestRootLifecycle(_Base):
     def test_issue_delegate_get_list_zero_token(self):  # Req: F323
@@ -234,6 +244,11 @@ class TestBindAuthorization(_Base):
                                   token=self.root_token, op="op-bad")
         self.assertEqual((st, env["error"]["code"]),
                          (400, "invalid_argument"))
+        st, env = self._bind_http("pr-nope-x", "ses-z",
+                                  "nope/credential.json", op="op-orc")
+        self.assertEqual((st, env["error"]["code"]),
+                         (400, "invalid_argument"))  # 缺席 principal 零
+        # bearer 与 worker 坏 pointer 同流——不泄漏存在性预言机（C 册）
 
 
 class TestScopeAndErrors(_Base):
