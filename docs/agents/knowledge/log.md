@@ -80,3 +80,7 @@
 ## [2026-12-12] ingest | interface-surfaces
 - 遗留项处置弧收尾沉淀（Req: F310，ag-44480f）：modules/interface-surfaces.md——页首刷 2026-12-12、面清单逐项更新（task_nudge 冻结三态 not_active、status 服务端判读、enforce/rotate-root 审计归会话、READ_HINT 指 message_pull、MCP 壳非对象 arguments 回 -32602、首派凭据指针 kind=credential、会话牌 30 天回收与插件缓存 1h 惰性逐出、unpublished 按（仓，分支，根派发方）聚合封顶 3 次）、未收口清单按编排单现状重写（第一档第二档已修标 F295–F300 号，余死代码 15 处＋审批死态死入口、重注入 BOOT 缺行、domain.py credential 注释过时与正交类备查）、Bug 经验补四条（F296 首派指针信封门不匹配／F298 缓存逐出丢环境位与抬权／F299 unpublished 逐任务刷屏／F300 改绑沿用旧 created_ms 误删活牌，各含症状根因修法预防＋Source）、生效前提补派发方实测部署事实（2026-12-12 05:43 push e78d479..199e8ef 24 提交、install.sh 载荷 199e8efe5eeb、agorad pid 95230 就绪、首次启动会话牌回收删 0 枚）；modules/dispatcher-orch-cli.md——失败经验补三条（paths 表漏列连带测试文件两次、created_ms 全写路径刷新核查与独立终审兜底、在飞需求号撞车处置四步）；knowledge-index.md——架构决策补遗留项处置弧一行、unpublished 逐任务升级描述标过时（F299）、模块行两条更新
 - Types: Module Info/Bug Experience/Decision
+
+## [2026-12-13] ingest | interface-surfaces
+- API v4 P0 身份地基沉淀（Req: F325，ag-d86a40）：modules/interface-surfaces.md 新增「API v4 P0 身份地基」节——边界声明（P0 仅实现身份地基未接生产、task/plan/workflow 等后续能力未实现、v3 历史未收口项不由本弧收口）、八组实现事实（F313 canonical envelope/catalog／F314 principal/session 纯模型／F318 独立 root principal 牌／F317 UoW 内 operation 权威复核／F319 secret digest 目录／F320 pointer 读取与消费分离／F321/F322 bind 活性＋摘要复核／F323/F324 identity HTTP/MCP 薄接入）、Bug 经验五条（F316 created_at_ms 写入/重放同闸、F317 UoW 内二次查重、F319 store 版本与 secret 目录解耦、F322 锁内活性复核、F321/F323 首绑双证）；knowledge-index.md 架构决策补 P0 一行、interface-surfaces 模块行更新；tests/v4/test_p0_knowledge_f325.py 机械断言互锁（事实行要点＋代码落点存在性＋边界区分）
+- Types: Module Info/Decision/Bug Experience

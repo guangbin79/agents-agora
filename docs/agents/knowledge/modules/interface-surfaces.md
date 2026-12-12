@@ -1,6 +1,7 @@
-# Interface surfaces（接口面全貌与 2026-12-10/11/12 三次审计弧）
+# Interface surfaces（接口面全貌与 2026-12-10/11/12 三次审计弧＋API v4 P0 身份地基）
 
-> Last updated: 2026-12-12
+> Last updated: 2026-12-13
+> API v4 P0 身份地基沉淀（Req: F325，ag-d86a40，2026-12-13）：F313–F324 实现事实与边界声明见文末「API v4 P0 身份地基」节；素材真源＝`./docs/reqs/entries/F313.md`–`F324.md`＋落点代码。
 > 收尾沉淀（Req: F273，ag-1e5497）：2026-12-10 全接口审计的修复单 F259–F272 与执行期单 F274/F276–F279 全部合并后的主干状态。素材真源＝plaza `wiki/orch/interface-audit-fix-20261210.md`（20 张单背景／裁定／留痕）、`./docs/reqs/entries/F259.md`–`F272.md` 与 `F274/F276/F277/F278/F279.md`、经验记录 `~/.agent-experiences/experiences/20261210-101919-0950.md`。
 > 2026-12-11 二审弧沉淀（Req: F293，ag-f06939）：修复单 F285–F292 全部合并后的主干状态。素材真源＝plaza `wiki/orch/interface-audit2-fix-20261211.md`（「审计发现与处置对照」／goals／留痕）、`./docs/reqs/entries/F285.md`–`F292.md`、经验记录 `~/.agent-experiences/experiences/20261211-204525-5531.md`、`20261211-204525-88c5.md`、`20261211-175011-1057.md`。
 > 2026-12-12 遗留项处置弧沉淀（Req: F310，ag-44480f）：修复单 F295–F300 全部合并后的主干状态。素材真源＝plaza `wiki/orch/interface-leftovers-fix-20261211.md`（goals／留痕）、`./docs/reqs/entries/F295.md`–`F300.md`、经验记录 `~/.agent-experiences/experiences/20261212-015516-e898.md`、`20261211-204525-88c5.md`。
@@ -322,3 +323,25 @@
 - 已修（第二档八个小修）：task_nudge 冻结三态闸、enforce/rotate_root 审计 actor 归操作者会话、agora status 服务端判读→F295；首派凭据指针 credential 化、worker 读闸拒因指 message_pull/wiki_read、MCP 壳非对象 arguments 回 -32602→F296；wheel 数据清单补第三技能、README 双语披露 legacy 回环端点、工具计数笔误 10→11→F297
 - 仍未处理（第三档与「可以不解决」项，是否立项由人裁，本页只记事实）：~~死代码 15 处＋审批状态机死态（CANCELLED、RESOLVED_EXTERNAL）与死入口 ApprovalService.orphan~~**已修 F311**（审计时点 15 处里 stop_after_failed 已由 F285 接线）；重注入 BOOT 缺危险工具行与协作行（且不内联 goal）；domain.py credential=reinject 兜底注释过时（首派现也用 credential）；正交类与闭合类备查项（同键多义、同能力多入口、三宿主 parity、「任务派发方」判定两套、worker 对自建 timer/approval 可写不可读、staff 留言软限无出清面、消息双份落盘）——见上文二审弧遗留各行未标「已修」部分
 - 需求号撞车偏离：s2 单原编号 F294 已被另一条线在飞单占用（旧版 apply 不下发 req_id，服务端查重被绕过），在飞改号 F299 并经 staff_board 互换号段；处置流程见 [dispatcher-orch-cli](dispatcher-orch-cli.md) 失败经验 11
+
+## API v4 P0 身份地基（F313–F324 已实现；未接生产）
+
+> 2026-12-13 ingest（Req: F325，ag-d86a40）。Source：`./docs/reqs/entries/F313.md`–`F324.md`＋落点代码；本节只记仓内可证事实。
+
+- **边界声明**：P0 仅实现身份地基，未接生产入口（HTTP 仅测试装配 `make_test_server`，MCP 壳零 service.json 零生产回退）；task/plan/workflow 等后续能力均未实现（规划属编排单外部，仓内无真源）。v3 历史未收口项（上文低优先清单与正交/闭合遗留）不由本弧收口，「已修」标号仍以上文各条为准。
+- **八组实现事实**（F 号→要点）：
+  - F313 canonical envelope/catalog：`agorad/api/` 三模块——errors 11 码 ERROR_HTTP→HTTP 状态（v4 独立词汇，不绑 v3 golden）、envelope Request/success/failure 统一信封、catalog 动作注册目录（stdlib-only 可版本化）
+  - F314 principal/session 纯模型：`agorad/model/identity.py`（Role/Principal/SessionBinding、validate_bind、worker_principal_for_task；零存储零传输）
+  - F318 独立 root principal 牌：issue_root/rotate_root 牌恒 session=None（与 dispatcher/worker 牌族独立）；rotate 仅轮换调用者 root、他 root 不受影响；bootstrap_root 固定 pr-root-bootstrap 且不入公开 HTTP 面
+  - F317 UoW 内 operation 权威复核：`agorad/application/operation.py`——外层 get_operation 仅快速 replay，并发双写收敛靠进 store.uow 后二次 get_operation 复核 canonical，再 CAS 比较 expected_version，mutate 恰一次、effect 一次 effect_count 记账
+  - F319 secret digest 目录：`$HOME/bootstrap/<principal>/<session-or-root>/s<token_sha256[:16]>/`——目录由 token 摘要派生，与 store 版本/墓碑数解耦；token 只记 sha256 摘要进 Git 对象，明文 0600 文件不进 journal
+  - F320 pointer 读取与消费分离：`credential_files_v4.read_pointer`（保留读、可重复读）与 `consume_pointer`（读后删指针、token 文件保留）共用 `_validated_pointer` 校验（O_NOFOLLOW/归属/过期/token_file 同目录白名单，F321 起 digest 目录与 .agora 两形均合法）
+  - F321/F322 bind 活性＋摘要复核：换绑探活闸（目标 session 须 alive、旧 session 须不 alive；sessions=None 仅许首绑）；UoW mutate 内复核 live credential 且 token_sha256 与指针摘要一致
+  - F323/F324 identity HTTP/MCP 薄接入：`agorad/transport/http_v4.py` 表驱动 10 动作（Authorization: Bearer＋X-Agora-Session-Id 带外鉴权，路由集==catalog 动作集）；仓库根 `agora_mcp_v4.py` stdio 薄代理（tools/list 即拉 catalog、_meta 带外剥离、服务端错误码经 ERROR_MCP 单源映射，timeout/unavailable→-32000）；动作表与错误映射由 catalog 单源生成 `docs/api/v4-identity.md`（F324 跨层契约＋生成契约负向探针互锁）
+- **根因与修复证据**（Bug 经验五条）：
+  - F316 created_at_ms 写入/重放同闸：put_operation 写入边界漏 int 闸，毒对象入库后 reopen 重放即 JournalCorruptionError（库不可开）；修＝写入与重放双闸对齐、事务不落（fail-closed）
+  - F317 并发双写需 UoW 内二次查重：外层快速读与并发交错有窗，一次效果一次 replay 的不变量由 uow 内二次 canonical 复核保证；frozen ApiError 不可穿 UoW CM——CM 内抛 `_Fail` 壳、CM 外转真 ApiError（F318 同款）
+  - F319 store 版本与 secret 目录解耦：初版目录按「store 版本 N↔v(N-1)」推导，rotate 同 UoW delete→put 双跳后漂移——清理 miss 死目录滞留、重签 O_EXCL 相撞；修＝展示/清理一律按 old.token_sha256 精确推导，废除版本推导
+  - F322 bind 预检后 revoke 需锁内活性复核：预检（credential_for_session）与 execute 的 CAS 面（binding 版本）不同，预检后并发 revoke 插窗成「死绑定」且指针被消费无从重试；修＝mutate 内重新读取并复核 live＋摘要（摘要复核兼防 revoke 后重签不同 token 的「只查存在性」漏判）
+  - F321/F323 首绑双证：worker 首绑 pointer 自证（零 bearer 时与缺席 principal 同流、交 pointer/live 对账拒绝，无存在性预言机——坏 pointer 400 非 404）；dispatcher 首绑 root bearer（root 签发→代绑 v1）；bind 特殊序 R1 终态（root bearer＝delegated、有效非 root 仅自绑）
+- **验证数字**（2026-12-13 本机实测）：`python3 -m pytest tests/v4/ -q` 183 passed＋13 subtests passed（25.8s）；`python3 -m pytest tests/v4/test_p0_knowledge_f325.py tests/test_docs_contract.py tests/test_architecture.py -q` 46 passed（F325 验收命令）。
