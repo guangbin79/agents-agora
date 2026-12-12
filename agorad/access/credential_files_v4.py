@@ -214,10 +214,13 @@ def consume_pointer(home, pointer_file, principal_id, session_id) -> SecretIssue
 
 
 def delete_secret(home, pointer_file, token_file):
-    """幂等清理：同一路径白名单校验（token_file 逐字白名单），缺席不报。"""
+    """幂等清理：token_file 与 _validated_pointer 同闸——pointer_file 同
+    目录推导的 credential.token（Req: F321，.agora 与 digest 两形均合法），
+    缺席不报。"""
     home = os.fspath(home)
     _safe_rel(pointer_file)
-    if token_file != TOKEN_FILE:  # 逐字白名单：禁任意读删
+    if token_file != os.path.join(os.path.dirname(pointer_file),
+                                  "credential.token"):
         raise SecretFileError("pointer_forbidden",
                               f"token_file 键位越白名单: {token_file!r}")
     for rel in (pointer_file, token_file):

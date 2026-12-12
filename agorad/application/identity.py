@@ -90,6 +90,15 @@ def _sess_seg(session_id) -> str:
     return sess
 
 
+def _named_session(session_id):
+    """bind/redispatch 目标 session 闸：须具名 str（None 是 root 牌哨兵
+    值——_sess_seg 对 None 不抛，显式拒防裸 StorageError 下漏）。"""
+    if not isinstance(session_id, str):
+        raise ApiError(code="invalid_argument",
+                       message=f"session_id 须非空 str: {session_id!r}")
+    return _sess_seg(session_id)
+
+
 def _paths(principal_id, session_id, digest16) -> tuple:
     # $HOME/bootstrap/<principal>/<session-or-root>/s<token_sha256[:16]>
     # （Req: F319——摘要派生，与 store 版本/墓碑数解耦；home 相对）
@@ -134,6 +143,8 @@ class IdentityService:
         self._home = os.fspath(home)
         self._clock = clock or (lambda: int(time.time() * 1000))
         self._sessions = sessions  # Req: F321——探活闸；None 禁换绑
+        # shortcut: _contacts 按 principal 只增无淘汰——长驻进程随 task 数
+        # 慢涨（每条仅一个 int）；需要上界时换 LRU，勿破坏 last_contact 读值
         self._contacts = {}  # last_contact 易失面（Req: F321，零持久化）
 
     def _cur_ver(self, principal_id, session_id=None):
@@ -250,7 +261,7 @@ class IdentityService:
         消费失败不回滚（False），重放返记账面结果（True 态由指针缺席
         自证）。expected_version 逐字透传（canonical 跨重启稳定）。"""
         pid = _v4_seg(principal_id)
-        _sess_seg(session_id)  # None/哨兵段拒
+        _named_session(session_id)  # None/非 str/哨兵段拒
         if type(expected_binding_version) is not int:
             raise ApiError(code="invalid_argument",
                            message="expected_binding_version 须 int")
@@ -525,10 +536,13 @@ class IdentityService:
         复用 view，缺席才 create_worker_identity（原 state_conflict 语义
         不变）；随后 bind 新 session（换绑经探活闸、旧 token 同 UoW
         撤销）。返回 {credential: CredentialView, binding: dict} 无 token。
-        内部 bind 以 worker 自身名义记账（actor＝target，operation_id
-        按新 session 派生——同 session 重试天然幂等重放）。"""
+        内部 bind 以 worker 自身名义记账，operation_id 用一次性随机值——
+        确定性 id 会在 revoke 重签/回派旧 session 等序列下 canonical 漂移
+        （pointer_file/expected_version 变）引发 idempotency_conflict 死锁
+        （B 册 R1）；重试幂等由「同 session active 绑定 early-return」与
+        live+binding 状态承担，未提交失败零 operation 残留。"""
         pid = _v4_seg(worker_principal_for_task(task_id))
-        _sess_seg(new_session_id)
+        _named_session(new_session_id)
         live = self._store.credential_for_session(pid, new_session_id)
         binding = self._store.get_session_binding(pid)
         if (live is not None and binding is not None and binding["active"]
@@ -548,6 +562,6 @@ class IdentityService:
         self.bind(pid, new_session_id,
                   current["version"] if current is not None else 0,
                   credential.pointer_file, pid, row["role"],
-                  f"redispatch-{new_session_id}")
+                  f"redispatch-{secrets.token_hex(8)}")
         return {"credential": credential,
                 "binding": self._store.get_session_binding(pid)}

@@ -442,6 +442,48 @@ class TestBindMutateReject(_Base):
         self.assertTrue((self.home.path / v.pointer_file).exists())
 
 
+class TestSessionShapeGate(_Base):
+    def test_bind_rejects_none_and_non_str_session(self):  # Req: F321
+        v = self._issue()
+        for bad in (None, 123):
+            self._reject(lambda b=bad: self.svc.bind(
+                "pr-d1", b, 0, v.pointer_file, "pr-d1", "dispatcher",
+                "op-bad"), "invalid_argument")  # 非 StorageError 直漏
+        self._reject(lambda: self.svc.bind(
+            "pr-d1", "root", 0, v.pointer_file, "pr-d1", "dispatcher",
+            "op-bad"), "invalid_argument")  # 哨兵段
+
+    def test_redispatch_rejects_none_session(self):  # Req: F321
+        self._reject(lambda: self.svc.redispatch_worker_identity("t9", None),
+                     "invalid_argument")  # 非 StorageError 直漏
+
+
+class TestRedispatchRecovery(_Base):
+    def test_redispatch_same_session_after_revoke(self):  # Req: F321
+        r1 = self.svc.redispatch_worker_identity("t9", "ses-a")
+        pid = r1["credential"].principal_id
+        self.svc.revoke_session(pid, "ses-a", BOOT, "root", "op-r1")
+        self.sessions.alive_set = {"ses-a"}  # binding 仍在案：目标须 alive
+        r2 = self.svc.redispatch_worker_identity("t9", "ses-a")  # 重签＋重绑
+        self.assertIsNotNone(  # 新 credential 摘要对账通过（不撞旧 operation）
+            self.store.credential_for_session(pid, "ses-a"))
+        self.assertEqual(r2["binding"]["version"], 1)  # 幂等不递增
+        self.assertIsNotNone(self.svc.authenticate(
+            self._token_of(r2["credential"]), "ses-a"))
+
+    def test_return_to_previous_session(self):  # Req: F321
+        self.svc.redispatch_worker_identity("t9", "ses-a")
+        self.sessions.alive_set = {"ses-b"}
+        r2 = self.svc.redispatch_worker_identity("t9", "ses-b")  # 换绑 v2
+        self.assertEqual(r2["binding"]["version"], 2)
+        self.sessions.alive_set = {"ses-a"}  # 旧号 ses-b 已死、目标 alive
+        r3 = self.svc.redispatch_worker_identity("t9", "ses-a")  # 回派重签
+        self.assertEqual(r3["binding"]["version"], 3)
+        self.assertIsNone(self.store.session_binding_for_session("ses-b"))
+        self.assertIsNotNone(self.svc.authenticate(
+            self._token_of(r3["credential"]), "ses-a"))
+
+
 class TestProtocols(_Base):
     def test_protocol_declarations(self):  # Req: F321
         self.assertIsInstance(_Gateway(), SessionGateway)
