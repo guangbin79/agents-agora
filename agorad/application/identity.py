@@ -1,7 +1,8 @@
 """agorad.application.identity — v4 credential 签发/委派/root 轮换（Req: F318）。
 
-规则全录 docs/reqs/entries/F318.md（目录公式、先落盘、只清新目录、
-CAS 清旧、公开写经 OperationService、_Fail 壳）。
+规则全录 docs/reqs/entries/F318.md（目录公式 s<digest>、先落盘、
+只清新目录、CAS 清旧、公开写经 OperationService、_Fail 壳；
+Req: F319——目录按 token_sha256 派生，与 store 版本/墓碑数解耦）。
 """
 import contextlib
 import dataclasses
@@ -38,6 +39,7 @@ class IdentityStore(Protocol):
     def credential_for_session(self, principal_id, session_id): ...
     def delete_credential_v4(self, principal_id, session_id,
                              revoked_at_ms) -> bool: ...
+    def uow(self): ...  # Req: F319——bootstrap/worker 签发真实调用面
 
 
 @dataclasses.dataclass(frozen=True)
@@ -61,22 +63,28 @@ def _v4_seg(name) -> str:
     return seg
 
 
-def _paths(principal_id, session_id, live_version) -> tuple:
-    # $HOME/bootstrap/<principal>/<session-or-root>/v<live版本>（home 相对）
-    pid = _v4_seg(principal_id)
-    sess = "root" if session_id is None else _v4_seg(session_id)
-    if session_id is not None and sess == "root":  # None session 哨兵段
+def _sess_seg(session_id) -> str:
+    if session_id is None:
+        return "root"
+    sess = _v4_seg(session_id)
+    if sess == "root":  # None session 哨兵段
         raise ApiError(code="invalid_argument",
                        message=f"session_id {session_id!r} 撞哨兵段")
-    d = f"bootstrap/{pid}/{sess}/v{int(live_version)}"
+    return sess
+
+
+def _paths(principal_id, session_id, digest16) -> tuple:
+    # $HOME/bootstrap/<principal>/<session-or-root>/s<token_sha256[:16]>
+    # （Req: F319——摘要派生，与 store 版本/墓碑数解耦；home 相对）
+    pid = _v4_seg(principal_id)
+    d = f"bootstrap/{pid}/{_sess_seg(session_id)}/s{digest16}"
     return d, f"{d}/credential.json", f"{d}/credential.token"
 
 
-def _write_secret(home, dir_rel, pointer_file, token_file, principal_id,
-                  session_id, expires_at_ms) -> str:
+def _write_secret(home, dir_rel, pointer_file, token_file, token,
+                  principal_id, session_id, expires_at_ms) -> None:
     """先落盘（token 先 pointer 后）再 journal；O_EXCL 0600；零 token 外泄。"""
     os.makedirs(os.path.join(home, dir_rel), exist_ok=True)
-    token = secrets.token_urlsafe(32)
     pointer = json.dumps({"version": 1, "principal_id": principal_id,
                           "session_id": session_id, "token_file": token_file,
                           "expires_at_ms": expires_at_ms}, sort_keys=True,
@@ -87,7 +95,6 @@ def _write_secret(home, dir_rel, pointer_file, token_file, principal_id,
                      os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         with os.fdopen(fd, "wb") as f:
             f.write(data)
-    return token
 
 
 def _cleanup_dir(home, dir_rel):
@@ -122,14 +129,14 @@ class IdentityService:
                               pointer_file=pointer_file, token_file=token_file)
 
     def _stage(self, pid, session_id):
-        _paths(pid, session_id, 0)  # 段校验先闸（先闸后触存储）
-        live0 = self._store.credential_for_session(pid, session_id)
-        dir_rel, pfile, tfile = _paths(
-            pid, session_id, live0.version if live0 is not None else 0)
+        _v4_seg(pid)
+        _sess_seg(session_id)  # 段校验先闸（先闸后触存储）
         now = self._clock()
-        token = _write_secret(self._home, dir_rel, pfile, tfile, pid,
-                              session_id, now + 3_600_000)
+        token = secrets.token_urlsafe(32)  # 先 token+sha，后按 sha 选目录
         sha = hashlib.sha256(token.encode("utf-8")).hexdigest()
+        dir_rel, pfile, tfile = _paths(pid, session_id, sha[:16])
+        _write_secret(self._home, dir_rel, pfile, tfile, token, pid,
+                      session_id, now + 3_600_000)
         return dir_rel, pfile, tfile, sha, now
 
     def _guard(self, dir_rel, run):
@@ -215,7 +222,8 @@ class IdentityService:
         """固定 pr-root-bootstrap；已有 live 原样返回 view（零重签）。"""
         live = self._store.credential_for_session(_BOOTSTRAP_PID, None)
         if live is not None:
-            _, pfile, tfile = _paths(_BOOTSTRAP_PID, None, live.version - 1)
+            _, pfile, tfile = _paths(_BOOTSTRAP_PID, None,
+                                     live.token_sha256[:16])  # 摘要精确展示
             return self._view(live, pfile, tfile)
         dir_rel, pfile, tfile, sha, now = self._stage(_BOOTSTRAP_PID, None)
 
@@ -244,13 +252,12 @@ class IdentityService:
         if old is None:
             raise ApiError(code="state_conflict",
                            message="无 live root credential 可轮换")
-        v = old.version
-        old_dir = _paths(pid, None, v - 1)[0]     # store 版本 N↔目录 v(N-1)
+        old_dir = _paths(pid, None, old.token_sha256[:16])[0]  # 摘要精确清旧
         new_dir, pfile, tfile, sha, now = self._stage(pid, None)
 
         def mutate():
             live = self._store.credential_for_session(pid, None)
-            if live is None or live.version != v:  # UoW 内复核（防御）
+            if live is None or live.version != old.version:  # UoW 内复核
                 raise _Fail(ApiError(code="version_conflict",
                                      message="root credential 版本已漂移"))
             self._store.delete_credential_v4(pid, None, self._clock())
@@ -262,7 +269,7 @@ class IdentityService:
         out = self._guard(new_dir, lambda: self._operations.execute(
             action="rotate_root", principal_id=pid,
             operation_id=operation_id, payload={"principal_id": pid},
-            expected_version=v,
+            expected_version=old.version,
             current_version=lambda: self._cur_ver(pid), mutate=mutate))
         if out.effect_count == 1:
             _cleanup_dir(self._home, old_dir)  # replayed 不重删
@@ -276,7 +283,6 @@ class IdentityService:
         if actor_role != "root" and actor_principal_id != principal_id:
             raise ApiError(code="unauthorized", message="仅 root 或本人可撤销")
         old = self._store.credential_for_session(pid, session_id)
-        v = old.version if old is not None else 0
 
         def mutate():
             if self._store.credential_for_session(pid, session_id) is None:
@@ -288,11 +294,15 @@ class IdentityService:
             action="revoke_session", principal_id=pid,
             operation_id=operation_id,
             payload={"principal_id": pid, "session_id": session_id},
-            expected_version=v if old is not None else None,
+            expected_version=old.version if old is not None else None,
             current_version=lambda: self._cur_ver(pid, session_id),
             mutate=mutate)
-        if out.effect_count == 1 and out.result.get("revoked"):
-            _cleanup_dir(self._home, _paths(pid, session_id, v - 1)[0])
+        if old is not None and out.effect_count == 1 \
+                and out.result.get("revoked"):
+            # 预读 None 而 UoW 内现 live 的并发角：不猜路径、跳过清理
+            # （宁留孤儿、不误删）；此处 CAS 保证旧记录未漂移，摘要精确。
+            _cleanup_dir(self._home,
+                         _paths(pid, session_id, old.token_sha256[:16])[0])
         return dict(out.result)
 
     # ---- P2 内部挂钩（公开 HTTP 不得调用） ----
