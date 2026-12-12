@@ -44,7 +44,6 @@ class _FakeServer:
         self.streaming = False      # get_state.isStreaming 拨杆
         self.data_override = None   # 应答 data 形状漂移拨杆（B 册锚）
         self.messages = []          # get_messages 应答
-        self.last_text = None       # get_last_assistant_text 应答
         self.prompt_error = None    # prompt 拒注入（success:false 面）
 
     def handle(self, line):
@@ -68,8 +67,6 @@ class _FakeServer:
             data = {"disposition": "queued"}
         elif ftype == "get_messages":
             data = {"messages": self.messages}
-        elif ftype == "get_last_assistant_text":
-            data = {"text": self.last_text}
         # set_session_name 等：success 空数据（协议同口径）
         resp = {"type": "response", "id": rid, "command": ftype,
                 "success": error is None}
@@ -393,13 +390,6 @@ class TestPiAdapter(unittest.TestCase):
         last = self.pi.last_message(sid)
         self.assertEqual(last["type"], "tool")
         self.assertEqual(last["time"]["created"], 3000)
-
-    def test_last_assistant_text(self):
-        sid = self.pi.create(str(self.env_dir), "boot")
-        srv = self._proc().server
-        self.assertIsNone(self.pi.last_assistant_text(sid))
-        srv.last_text = "终答文本"
-        self.assertEqual(self.pi.last_assistant_text(sid), "终答文本")
 
     def test_extension_ui_request_auto_answered(self):
         """V6 锚：UI 转发即答防回合僵死——confirm→deny-first。"""

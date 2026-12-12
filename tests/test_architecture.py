@@ -7,6 +7,7 @@ Req: F218——v2 层（core/transport/access.store/storage/migrator/gitmigrate�
 已删，分层锁随收 v3 面条目。
 """
 import ast
+import re
 import sys
 import unittest
 from pathlib import Path
@@ -187,6 +188,23 @@ class TestLayering(unittest.TestCase):
                     self.assertNotIn(
                         marker, text,
                         f"{rel}: v3 应用层禁自起 git 子进程（归 gitstore/access 注入）")
+
+    def test_dead_symbols_have_no_definitions(self):  # Req: F311
+        # 审计点名的零生产调用方符号：agorad/ 下不再有对应 def/class（防回潮；
+        # 整词匹配——materialize_checkout 不算 checkout、revoke_session 不算 revoke）
+        dead = ("checkout", "touches_gate", "diff_check", "ensure_clean",
+                "clean_ignore", "_diff_names", "write_stalled_draft",
+                "last_assistant_text", "revoke", "mcp_schema",
+                "error_code_for_http", "error_code_for_mcp", "clear_wait_if",
+                "DirtyWorktree", "ORPHAN_REASONS")
+        hits = []
+        for py in sorted((ROOT / "agorad").rglob("*.py")):
+            text = py.read_text(encoding="utf-8")
+            for name in dead:
+                if re.search(rf"\b(?:def|class)\s+{re.escape(name)}\b", text):
+                    hits.append(f"{py.relative_to(ROOT)}: {name}")
+        self.assertEqual(hits, [], "F311 死符号不得在 agorad/ 复活定义:\n"
+                         + "\n".join(hits))
 
     def test_sql_confined_to_storage(self):  # Req: F166/F218——SQL 面已随 SQLite 栈删除：全仓（含 ./agora 入口）零 SQL/sqlite3 字样
         for py in sorted((ROOT / "agorad").rglob("*.py")) + [ROOT / "agora"]:

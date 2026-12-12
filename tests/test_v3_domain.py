@@ -236,12 +236,21 @@ class TestTimerApprovalMachines(unittest.TestCase):
                                     domain.TimerState.CANCELLED)
 
     def test_approval_enum_and_legal(self):
-        self.assertEqual(len(domain.ApprovalState), 11)
+        self.assertEqual(len(domain.ApprovalState), 9)  # Req: F311 死态已删
         self.assertEqual(
             {s.value for s in domain.ApprovalState},
             {"pending", "resolving", "approved", "rejected",
              "rejected_sibling", "expired", "expired_sibling",
-             "resolved_external", "orphaned", "cancelled", "executed"})
+             "orphaned", "executed"})
+        # Req: F311：CANCELLED/RESOLVED_EXTERNAL 无生产者，终态集与迁移表同删
+        self.assertEqual(
+            {s.value for s in domain.TERMINAL_APPROVAL_STATES},
+            {"approved", "rejected", "rejected_sibling", "expired",
+             "expired_sibling", "orphaned", "executed"})
+        legal_names = {s.name for state in domain.APPROVAL_LEGAL.values()
+                       for s in state}
+        self.assertNotIn("CANCELLED", legal_names)
+        self.assertNotIn("RESOLVED_EXTERNAL", legal_names)
         a = domain.approval_transition(approval(), domain.ApprovalState.RESOLVING)
         self.assertIsNone(a.resolved_ms)  # 在途未终局
         back = domain.approval_transition(a, domain.ApprovalState.PENDING)
@@ -253,8 +262,8 @@ class TestTimerApprovalMachines(unittest.TestCase):
                                    domain.ApprovalState.REJECTED_SIBLING)
         lost = domain.approval_transition(approval(),
                                           domain.ApprovalState.ORPHANED,
-                                          orphan_reason="oc_restart")
-        self.assertEqual(lost.orphan_reason, "oc_restart")
+                                          orphan_reason="session_deleted")  # Req: F311 样例原因改存活值
+        self.assertEqual(lost.orphan_reason, "session_deleted")
         with self.assertRaises(ValueError):  # R4：终态审计不留悬空 reason
             domain.approval_transition(approval(),
                                        domain.ApprovalState.ORPHANED)

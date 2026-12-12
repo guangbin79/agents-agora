@@ -16,7 +16,6 @@ import subprocess
 import time
 from collections import Counter
 from datetime import datetime
-from fnmatch import fnmatch
 from pathlib import Path
 
 _RAND = string.ascii_lowercase + string.digits
@@ -83,16 +82,6 @@ def untracked_seg_ok(env_dir, seg):
     if toks[0] in _SEG_RO_HEADS:
         return not any(ch in t for t in toks for ch in _SEG_SUBST)
     return False  # 白名单外段首——转人审
-
-
-class DirtyWorktree(RuntimeError):
-    """Req: F97 ensure_clean 拒绝时携带 porcelain 脏面原始记录（-z 解析后），
-    门侧自动忽略判定不重跑 status、不吃异常文案。"""
-
-    def __init__(self, records):
-        super().__init__("目标仓工作区不干净——请先提交、stash 或清理后重新"
-                         " post(done, commit)")
-        self.records = list(records)
 
 
 def worktree_location_error(repo_toplevel, worktree_path):  # Req: F129
@@ -265,9 +254,8 @@ class Gitx:
         return import_module("agorad.access.gitlock").RepoDeliveryLock(repo_dir)
 
     def _porcelain_records(self, repo_dir: str) -> list[str]:
-        """-z 机读解析统一落点（ensure_clean/status_records 共用——评审环 R2
-        去重防漂移：F97 豁免面与门硬闸面必须判同一脏面）：rename/copy 的
-        orig 路径段非工作树条目跳过。"""
+        """-z 机读解析统一落点（status_records 取数单源——评审环 R2 防漂移）：
+        rename/copy 的 orig 路径段非工作树条目跳过。"""
         r = self._git(["status", "--porcelain", "-z",
                        "--untracked-files=normal"], cwd=repo_dir)
         out, skip = [], False
@@ -281,25 +269,9 @@ class Gitx:
             out.append(rec)
         return out
 
-    def ensure_clean(self, repo_dir: str, exempt=()) -> None:
-        """主检出写前硬闸：任何已跟踪或未跟踪变更都拒绝，防合并/回滚伤用户工作。
-
-        exempt＝clean-ignore 数据层豁免（ag-f5aa4d 产品裁定，有意打破旧「全净
-        口径不变」设计）：门防的是代码任务污染主检出，声明路径上的数据层心跳
-        不再拦门；条目按仓根锚定的目录前缀语义匹配（`data/` 豁免 data 本体与
-        整棵子树，非子串匹配）。缺省空＝逐条目全计，与旧口径行为等价。status
-        用 -z 机读解析：路径含空格/引号/非 ASCII 不撕裂；rename/copy 条目的
-        第二段（orig 路径）非工作树条目，不评脏面。"""
-        bases = [b for b in (e.rstrip("/") for e in exempt) if b]
-        dirty = [rec for rec in self._porcelain_records(repo_dir)
-                 if not any(rec[3:] == b or rec[3:].startswith(b + "/")
-                            for b in bases)]
-        if dirty:
-            raise DirtyWorktree(dirty)
-
     def status_records(self, repo_dir: str) -> list[str]:  # Req: F137
         """porcelain 脏面原始记录——v3 交付执行体 F97 自动豁免判定的取数面
-        （只读；脏面判定与豁免裁归调用方；解析与 ensure_clean 同一单源）。"""
+        （只读；脏面判定与豁免裁归调用方）。"""
         return self._porcelain_records(repo_dir)
 
     def diff_paths(self, repo_dir: str, a: str, b: str) -> list[str]:
@@ -310,23 +282,6 @@ class Gitx:
         会被静默降级 zero-collision，评审环 R2）。"""
         r = self._git(["diff", "--name-only", "-z", a, b], cwd=repo_dir)
         return [p for p in r.stdout.split("\0") if p]
-
-    def clean_ignore(self, repo_dir: str, env_value: str = "") -> list[str]:
-        """clean-ignore 声明解析（ag-f5aa4d）：仓根 .agora/clean-ignore（一行一条，
-        # 注释/空行丢弃）∪ 部署 env AGORA_CLEAN_IGNORE（逗号分隔，调用点透传），
-        文件在前 env 在后，保序去重。缺文件/不可读/非 UTF-8＝空声明（F35 名册
-        解析同款容错）。.agora/ 自身无条件免计（ag-0f60fd 自豁免）：声明文件
-        落在名册自家目录，其存在不得把 .agora/ 变成未跟踪脏面；两层皆缺＝
-        仅剩该自豁免，其余全净口径不变。"""
-        try:
-            lines = (Path(repo_dir) / ".agora" / "clean-ignore").read_text(
-                encoding="utf-8").splitlines()
-        except (OSError, UnicodeDecodeError):
-            lines = []
-        entries = [ln.strip() for ln in lines
-                   if ln.strip() and not ln.strip().startswith("#")]
-        entries += [p.strip() for p in env_value.split(",") if p.strip()]
-        return list(dict.fromkeys([".agora/", *entries]))  # 自豁免恒在＋保序去重
 
     def apply_ignore_roster(self, repo_dir: str, patterns) -> None:  # Req: F35
         """F35：名册幂等写入 info/exclude——空名册零动作（不建文件）；
@@ -1194,42 +1149,11 @@ class Gitx:
                 return branch
         return "main"
 
-    def checkout(self, repo_dir: str, branch: str) -> bool:
-        try:  # 门毕还原分支位；失败不掩盖门结果，回 False 交调用方留痕
-            self._git(["checkout", branch], cwd=repo_dir)
-            return True
-        except RuntimeError:
-            return False
-
-    def touches_gate(self, env_dir: str, patterns, branch: str = None) -> bool:
-        env = Path(env_dir).resolve()
-        names = self._diff_names(env, branch)
-        return any(fnmatch(n, p) or fnmatch(Path(n).name, p) for n in names for p in patterns)
-
-    def diff_check(self, env_dir: str, branch: str = None) -> str:
-        """任务 diff 机械检查（gt-83185d R3）：merge-base..env 跑 `git diff --check`
-        （冲突标记/空白错误）——docs 在 OCR 评审排除面，gate 机械兜底。
-        返回告警文本，空＝干净；git 自身失败（非零退出且无告警输出）宁抛 RuntimeError。"""
-        env = Path(env_dir).resolve()
-        main = self._main(env)
-        base = self._merge_base(env, branch, main)
-        r = self._git(["diff", "--check", base, env.name], cwd=main, check=False)
-        warn = r.stdout.strip()
-        if r.returncode and not warn:  # 检查告警必带输出；空＝git 自身失败，宁抛不假绿
-            raise RuntimeError(f"git diff --check(rc={r.returncode}): {r.stderr.strip()}")
-        return warn
-
-    def _diff_names(self, env: Path, branch: str = None) -> list[str]:
-        main = self._main(env)
-        base = self._merge_base(env, branch, main)
-        out = self._git(["diff", "--name-only", base, env.name], cwd=main).stdout
-        return out.splitlines()  # 换行分隔；split() 会把含空格文件名切碎
-
     def diff_stats(self, env_dir: str, branch: str = None) -> tuple[int, int, str]:
         """F65 quick 包络读数：merge-base..env numstat——（文件数, 增删行合计, 明细）。
 
-        同 _diff_names 的 merge-base 纪律（基线经 baseline()，外部支自有提交
-        不计入）；二进制条目（"-\t-" 占位）按 0 行计、文件数照计。"""
+        基线经 baseline()（F109 本地权威），外部支自有提交不计入；二进制条目
+        （"-\t-" 占位）按 0 行计、文件数照计。"""
         env = Path(env_dir).resolve()
         main = self._main(env)
         base = self._merge_base(env, branch, main)

@@ -25,7 +25,7 @@ _SPEC_SHAPE = {"properties": {"tool": {"type": "string",
 _D_VERIFY_TIMEOUT = "verify 预算秒（≥1，硬顶＝4×）；worker 牌不可设"
 
 
-# ---- 错误模型：业务 code ↔ HTTP 状态 ↔ MCP 负码 三向一处映射 ----
+# ---- 错误模型：业务 code → HTTP 状态 / MCP 负码 单点映射 ----
 # 表值＝(HTTP 状态, MCP 负码, retryable, 缺省 message)
 ERROR_TABLE = {
     "invalid_argument": (400, -32602, False, "Invalid argument"),
@@ -34,8 +34,6 @@ ERROR_TABLE = {
     "not_found": (404, -32004, False, "Not found"),
     "conflict": (409, -32009, True, "Conflict"),
     "internal": (500, -32603, True, "Internal error")}
-_HTTP_TO_CODE = {v[0]: k for k, v in ERROR_TABLE.items()}
-_MCP_TO_CODE = {v[1]: k for k, v in ERROR_TABLE.items()}
 
 
 def http_status(code):
@@ -44,11 +42,6 @@ def http_status(code):
 
 def mcp_code(code):
     return ERROR_TABLE[code][1]
-
-
-def error_code_for_http(status): return _HTTP_TO_CODE.get(status)
-
-def error_code_for_mcp(negative_code): return _MCP_TO_CODE.get(negative_code)
 
 
 def make_error(code, message=None, details=None):
@@ -319,19 +312,6 @@ CATALOG = {
 # v2 兼容面：16 个服务端路由＋sleep；旧名→v3 正名（timer/approval 无旧 schema）
 LEGACY_TO_V3 = {"reverify": "task_reverify", "post": "message_post",
                 "check_mail": "message_pull"}
-_LEGACY_MCP_TOOLS = frozenset(LEGACY_TO_V3) | {
-    "board", "marks", "doctor", "enforce", "repo_board", "sleep",
-    "task_cancel", "task_create", "task_deliver", "task_dispatch",
-    "task_update", "task_wait", "wiki_read", "wiki_write"}  # Req: F190 marks
-
-
-def mcp_schema(name):
-    """旧名生成 v2 MCP schema {name, required, enums}（与 F128 golden 等价）。"""
-    if name not in _LEGACY_MCP_TOOLS:
-        raise ValueError(f"no legacy MCP schema: {name}")
-    spec = CATALOG[LEGACY_TO_V3.get(name, name)]
-    return {"name": name, "required": list(spec.required),
-            "enums": {f: list(v) for f, v in spec.enums.items()}}
 
 
 def validate_params(name, params):

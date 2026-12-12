@@ -379,13 +379,11 @@ class TestAuthBasics(_Base):  # 断言1
         self.assertFalse(
             (self.home.credentials / "ag-unhashable.token").exists())
 
-    def test_revoke_and_revoke_session(self):
-        token, _ = self.auth.issue(WORKER, "worker", task_id=self.seed("ag-t"))
-        self.assertTrue(self.auth.revoke(token))
-        self.assertIsNone(self.auth.identify(token))
-        self.assertFalse(self.auth.revoke(token))  # 再撤＝False
+    def test_revoke_session_by_sid(self):  # Req: F311 revoke(token) 死面删除，吊销面收口 revoke_session
         tok2, _ = self.auth.issue("ses-d2", "dispatcher")
+        self.assertEqual(self.auth.identify(tok2), ("ses-d2", "dispatcher"))
         self.assertTrue(self.auth.revoke_session("ses-d2"))
+        self.assertIsNone(self.auth.identify(tok2))  # 撤后牌面消失
         self.assertFalse(self.auth.revoke_session("ses-d2"))
 
     def test_rotate_root_revokes_old_pins_root_sid(self):
@@ -1379,9 +1377,9 @@ class TestAuthGitPort(unittest.TestCase):
         self.assertEqual(svc.identify(tok_d), ("ses-dx", "dispatcher"))
         self.assertEqual(svc.identify(tok_r), ("root", "root"))
         self.assertEqual(svc.token_for(WORKER), tok_w)
-        self.assertTrue(svc.revoke(tok_d))
+        self.assertTrue(svc.revoke_session("ses-dx"))  # Req: F311 revoke(token) 死面删除，改验 sid 吊销
         self.assertIsNone(svc.identify(tok_d))
-        self.assertFalse(svc.revoke(tok_d))  # 再撤＝False
+        self.assertFalse(svc.revoke_session("ses-dx"))  # 再撤＝False
         self.assertTrue(svc.revoke_session(WORKER))
         self.assertIsNone(svc.identify(tok_w))
         # 重启重放：新仓库实例从外部 secret 文件水合，牌面续用

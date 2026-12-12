@@ -362,113 +362,6 @@ class TestAccessGitx(unittest.TestCase):
         self.gx.remove_integration(str(integration), str(self.repo))
         self.assertEqual(self._worktrees(self.repo), [str(self.repo)])
 
-    def test_ensure_clean_rejects_tracked_and_untracked_changes(self):
-        self.gx.ensure_clean(str(self.repo))
-        untracked = self.repo / "local.note"
-        untracked.write_text("keep me")
-        with self.assertRaises(RuntimeError) as cm:
-            self.gx.ensure_clean(str(self.repo))
-        self.assertIn("工作区不干净", str(cm.exception))
-        self.assertEqual(untracked.read_text(), "keep me")  # 拒绝而非清掉用户文件
-        untracked.unlink()
-        (self.repo / "src.py").write_text("uncommitted")
-        with self.assertRaises(RuntimeError):
-            self.gx.ensure_clean(str(self.repo))
-
-    def test_ensure_clean_exposes_dirty_records_for_auto_ignore(self):  # Req: F97
-        """脏面以 porcelain 原始记录随异常携带（`?? .dir/` 整目录形态）——
-        门侧自动忽略判定不吃异常文案、不重跑 status。"""
-        (self.repo / ".superpowers").mkdir()
-        (self.repo / ".superpowers" / "progress.md").write_text("sdd")
-        with self.assertRaises(RuntimeError) as cm:
-            self.gx.ensure_clean(str(self.repo))
-        self.assertEqual(getattr(cm.exception, "records", None),
-                         ["?? .superpowers/"])
-
-    def test_ensure_clean_exempt_prefix_passes_declared_paths(self):  # Req: ag-f5aa4d
-        """clean-ignore 数据层豁免：仓根锚定目录前缀语义（`data/`＝本体＋子树）；
-        跟踪/未跟踪在豁免路径→放行，不在→拒；`data` 不误放 `database/`（非子串）。"""
-        (self.repo / "data").mkdir()
-        (self.repo / "data" / "heartbeat.db").write_text("v1")
-        self._git(["add", "-A"], cwd=self.repo)
-        self._git(["commit", "-m", "data dir"], cwd=self.repo)
-        self.gx.ensure_clean(str(self.repo), ["data/"])  # 干净仓照常放行
-        (self.repo / "data" / "heartbeat.db").write_text("v2")
-        self.gx.ensure_clean(str(self.repo), ["data/"])  # 跟踪改动在豁免路径→放行
-        with self.assertRaises(RuntimeError):
-            self.gx.ensure_clean(str(self.repo))  # 未声明→拒（旧口径）
-        (self.repo / "data" / "pulse.db").write_text("beat")  # 未跟踪在豁免路径→放行
-        self.gx.ensure_clean(str(self.repo), ["data"])
-        (self.repo / "database").mkdir()  # 前缀按目录边界：`data` 不豁免 `database/`
-        (self.repo / "database" / "x.db").write_text("x")
-        with self.assertRaises(RuntimeError):
-            self.gx.ensure_clean(str(self.repo), ["data/"])
-        (self.repo / "src.py").write_text("uncommitted")  # 豁免外跟踪改动→拒
-        with self.assertRaises(RuntimeError):
-            self.gx.ensure_clean(str(self.repo), ["data/"])
-
-    def test_ensure_clean_z_parsing_spaced_and_quoted_names(self):  # Req: ag-f5aa4d
-        """-z 机读解析：空格/引号路径不撕裂（误撕裂＝漏报或错位匹配）；
-        rename 条目按新路径评脏面，orig 段不参与匹配。"""
-        d = self.repo / "my data dir"
-        d.mkdir()
-        (d / "a b.conf").write_text("v1")
-        (d / 'q "uote.conf').write_text("v1")
-        self._git(["add", "-A"], cwd=self.repo)
-        self._git(["commit", "-m", "spaced"], cwd=self.repo)
-        (d / "a b.conf").write_text("v2")
-        self.gx.ensure_clean(str(self.repo), ["my data dir"])  # 含空格＋引号命中→放行
-        with self.assertRaises(RuntimeError):  # 不在豁免表→拒（解析未撕裂漏放行）
-            self.gx.ensure_clean(str(self.repo))
-        self._git(["add", "-A"], cwd=self.repo)
-        self._git(["commit", "-m", "v2"], cwd=self.repo)
-        self._git(["mv", "src.py", "my data dir/src.py"], cwd=self.repo)  # rename 条目
-        self.gx.ensure_clean(str(self.repo), ["my data dir"])  # 新路径命中→放行
-        with self.assertRaises(RuntimeError):  # orig 段不评脏面：豁免旧路径不放行
-            self.gx.ensure_clean(str(self.repo), ["src.py"])
-        self._git(["reset", "--hard", "HEAD"], cwd=self.repo)  # 收敛夹具
-
-    def test_clean_ignore_union_file_and_env(self):  # Req: ag-f5aa4d
-        """声明两层并集：仓根 .agora/clean-ignore ∪ env（逗号分隔），文件在前
-        env 在后保序去重；# 注释/空行丢；缺声明文件→仅 env 生效；双缺＝仅
-        .agora/ 自豁免（ag-0f60fd）。"""
-        d = self.repo / ".agora"
-        d.mkdir()
-        (d / "clean-ignore").write_text("# 注释\n\n.agent-experiences/\n.dup/\n")
-        self.assertEqual(self.gx.clean_ignore(str(self.repo), ".dup/, data"),
-                         [".agora/", ".agent-experiences/", ".dup/", "data"])
-        (d / "clean-ignore").unlink()
-        d.rmdir()
-        self.assertEqual(self.gx.clean_ignore(str(self.repo), "data/, x"),
-                         [".agora/", "data/", "x"])  # 缺声明文件＝自豁免＋env
-        self.assertEqual(self.gx.clean_ignore(str(self.repo), ""),
-                         [".agora/"])  # 双缺＝仅自豁免
-
-    def test_ensure_clean_self_exempts_roster_dir(self):  # Req: ag-0f60fd
-        """roster 自豁免（ag-0f60fd 三连弹回实证）：仓根 .agora/clean-ignore
-        自身未跟踪时，声明条目与名册自家目录 .agora/ 一起免计——ensure_clean
-        放行。"""
-        d = self.repo / ".agora"
-        d.mkdir()
-        (d / "clean-ignore").write_text(".superpowers/\n")
-        (self.repo / ".superpowers").mkdir()
-        (self.repo / ".superpowers" / "x").write_text("v")
-        self.gx.ensure_clean(str(self.repo),
-                             self.gx.clean_ignore(str(self.repo), ""))
-
-    def test_clean_ignore_self_exemption_independent_of_declaration(self):  # Req: ag-0f60fd
-        """契约②：roster 仅注释/空行（声明面空）——.agora/ 仍免计（自豁免恒在，
-        与声明内容无关）；其他未跟踪路径照旧计脏触发 RuntimeError。"""
-        d = self.repo / ".agora"
-        d.mkdir()
-        (d / "clean-ignore").write_text("# 仅注释\n\n")
-        exempt = self.gx.clean_ignore(str(self.repo), "")
-        self.assertEqual(exempt, [".agora/"])
-        self.gx.ensure_clean(str(self.repo), exempt)  # 未跟踪 .agora/ 免计
-        (self.repo / "local.note").write_text("dirty")
-        with self.assertRaises(RuntimeError):
-            self.gx.ensure_clean(str(self.repo), exempt)
-
     def test_target_branch_start_and_merge(self):  # Req: gt-132747
         self._git(["checkout", "-b", "issue/7"], cwd=self.repo)
         issue_sha = self._commit(self.repo, {"issue.txt": "i1"}, "issue work")
@@ -507,64 +400,28 @@ class TestAccessGitx(unittest.TestCase):
         env = self.gx.build_env(self.repo, "gt-b3", "v1")
         self.assertEqual(self._head(Path(env)), branch_tip)  # 起点＝分支头非 tag
 
-    def test_touches_gate_branch_base_excludes_external_commits(self):  # Req: gt-132747
-        self._git(["checkout", "-b", "issue/9"], cwd=self.repo)
-        fork = self._commit(self.repo, {"pyproject.toml": "[x]"}, "external gate change")
-        self._git(["checkout", "main"], cwd=self.repo)
-        env = self.gx.build_env(self.repo, "gt-b4", "issue/9")
-        self._commit(Path(env), {"feat.txt": "f"}, "task work only")
-        self.assertFalse(self.gx.touches_gate(env, ["pyproject.toml"],
-                                              "issue/9"))  # 外部支提交不计入任务 diff
-        self._commit(Path(env), {"Makefile": "all:"}, "task touches gate")
-        self.assertTrue(self.gx.touches_gate(env, ["Makefile"], "issue/9"))
-
-    def test_diff_check_flags_conflict_markers(self):  # Req: gt-83185d R3
-        env = self.gx.build_env(self.repo, "gt-dc1")
-        self._commit(Path(env), {"c.py": "a = 1\n<<<<<<< HEAD\n"}, "conflicted")
-        warn = self.gx.diff_check(env)
-        self.assertIn("c.py", warn)
-        self.assertIn("leftover conflict marker", warn)  # git --check 冲突标记文案
-        self._commit(Path(env), {"c.py": "a = 1\n"}, "cleanup")
-        self.assertEqual(self.gx.diff_check(env), "")  # 清理后端到端干净
-
-    def test_diff_check_git_failure_raises_not_clean(self):  # Req: gt-83185d R3
-        class BoomGitx(Gitx):  # git 自身失败（坏对象，exit 128 无输出）宁抛不假绿
-            def _git(self, args, cwd, check=True):
-                if "--check" in args:
-                    return subprocess.CompletedProcess(args, 128, "", "fatal: bad object")
-                return super()._git(args, cwd, check)
-
-        gx = BoomGitx()
-        env = gx.build_env(self.repo, "gt-dc2")
-        self._commit(Path(env), {"ok.py": "x"}, "clean work")
-        with self.assertRaises(RuntimeError):
-            gx.diff_check(env)
-
     def test_branch_history_gbk_bytes_degraded_not_fatal(self):  # Req: ag-e96140
-        """分支历史含 GBK 字节（css 资源混入类）：gitx 分支处理不抛、文本降级
-        U+FFFD、闸体判定照常真实（ag-fa17e4 第 8 轮门崩同型复现）。"""
+        """分支历史含 GBK 字节（css 资源混入类）：gitx 分支处理不抛、diff
+        提取与历史读取照常真实（ag-fa17e4 第 8 轮门崩同型复现）。"""
         env = self.gx.build_env(self.repo, "gt-enc1")
         css = Path(env) / "data" / "appstyle" / "style_a" / "darkBlue.css"
         css.parent.mkdir(parents=True)
-        # GBK 内容＋尾随空格：--check 告警携带的内容行即含非法 UTF-8 字节
         css.write_bytes("body { font-family: 微软雅黑; }   \n".encode("gbk"))
         msg = self.tmp / "gbk-msg.txt"
         msg.write_bytes("引入GBK样式数据".encode("gbk"))  # 提交信息带 GBK：历史读取路径
         self._git(["add", "-A"], cwd=env)
         self._git(["commit", "-q", "-F", str(msg)], cwd=env)
-        self.assertTrue(self.gx.touches_gate(env, ["data/appstyle/*"]))  # diff 提取不抛、判定真实
-        warn = self.gx.diff_check(env)  # 告警内容行含原始 GBK：不抛且降级 U+FFFD
-        self.assertIn("darkBlue.css", warn)
-        self.assertIn("\ufffd", warn)
+        files, lines, _ = self.gx.diff_stats(env)  # Req: F311 diff 提取不抛、读数真实（原 touches_gate/diff_check 死面）
+        self.assertEqual((files > 0, lines > 0), (True, True))
         # 历史读取不抛即达标：git log 对非 UTF-8 提交信息自行重编码（latin-1 释义
-        # 出合法 UTF-8，实证 2.55），坏字节到不了本侧解码器——U+FFFD 断言归 diff 路径
+        # 出合法 UTF-8，实证 2.55），坏字节到不了本侧解码器
         hist = self.gx._git(["log", "--oneline", "-1"], cwd=env).stdout
         self.assertTrue(hist.strip())
 
     def test_check_branch_symref_checkout(self):  # Req: gt-132747
         self._git(["checkout", "-b", "issue/8"], cwd=self.repo)
         self.assertEqual(self.gx.symref(str(self.repo)), "issue/8")
-        self.gx.checkout(str(self.repo), "main")
+        self._git(["checkout", "main"], cwd=self.repo)  # Req: F311 gx.checkout 死面已删，还原位走测试自持 _git
         self.assertEqual(self.gx.symref(str(self.repo)), "main")  # 还原位成立
         self.assertIsNone(self.gx.check_branch(str(self.repo), "issue/8"))  # 语法＋存在
         for bad in ("-bad", "a..b", "ghost"):
@@ -576,24 +433,9 @@ class TestAccessGitx(unittest.TestCase):
             self.gx.build_env(self.repo, "gt-b2", "no/such")
         self.assertIn("no/such", str(cm.exception))  # 报因含分支名
 
-    def test_touches_gate_matches_task_diff(self):  # Req: F7
-        env = self.gx.build_env(self.repo, "gt-x5")
-        self._commit(Path(env), {"Makefile": "all:"}, "touch gate")
-        self.assertTrue(self.gx.touches_gate(env, ["Makefile"]))
-        env2 = self.gx.build_env(self.repo, "gt-x6")
-        self._commit(Path(env2), {"src.py": "v9"}, "touch code only")
-        self.assertFalse(self.gx.touches_gate(env2, ["Makefile", "pyproject.toml"]))
-
-
-    def test_touches_gate_handles_spaces_in_names(self):  # Req: F7
-        env = self.gx.build_env(self.repo, "gt-x7")
-        self._commit(Path(env), {"my file.conf": "k=v"}, "touch spaced name")
-        self.assertTrue(self.gx.touches_gate(env, ["my file.conf"]))
-        self.assertFalse(self.gx.touches_gate(env, ["file.conf"]))  # 碎片不得误报
-
     def test_apply_ignore_roster_idempotent_keeps_lines_and_status_clean(self):  # Req: F35
         """F35 名册 exclude 机制化：无尾换行接写不粘连＋幂等零重排＋既有行保留；
-        名册路径不进 status，ensure_clean 放行未跟踪名册目录。"""
+        名册路径不进 status（status_records 全净）。"""
         exclude = self.repo / ".git" / "info" / "exclude"
         exclude.parent.mkdir(parents=True, exist_ok=True)
         exclude.write_text("*.log")  # 预置无尾换行
@@ -605,7 +447,8 @@ class TestAccessGitx(unittest.TestCase):
         (self.repo / ".req-gate" / "s1.md").write_text("gate log")
         self.assertEqual(self._git(["status", "--porcelain"],
                                    cwd=self.repo).stdout.strip(), "")  # 名册路径不进 status
-        self.gx.ensure_clean(str(self.repo))  # 全净谓词放行（不抛）
+        self.assertEqual(self.gx.status_records(str(self.repo)),
+                         [])  # Req: F311 全净谓词放行（原 ensure_clean 死面）
 
     def test_apply_ignore_roster_empty_patterns_zero_action(self):  # Req: F35
         """空名册零动作：缺文件也不建 exclude（缺名册＝现状全净语义）。"""
@@ -1410,8 +1253,8 @@ class TestGateBaselineLocalOnly(unittest.TestCase):
         self.assertFalse(self.gx.contains(str(self.repo), side, "master"))
 
     def test_no_network_spawned_anywhere(self):  # Req: F109
-        """Popen 全记录：baseline/contains/build_env/build_integration/diff_check/
-        diff_stats/touches_gate 全链不 spawn fetch/push/ls-remote。"""
+        """Popen 全记录：baseline/contains/build_env/build_integration/diff_stats
+        全链不 spawn fetch/push/ls-remote。"""
         self._peer_whitespace_advance()  # 夹具先行：本地支严格落后 origin
         real_popen = subprocess.Popen
         with mock.patch.object(gitx_mod.subprocess, "Popen",
@@ -1421,9 +1264,7 @@ class TestGateBaselineLocalOnly(unittest.TestCase):
             self.gx.contains(str(self.repo), self._head(self.repo), "master")
             self._commit(Path(env), {"src.py": "v2"}, "task change")
             self.gx.build_integration(self.repo, env + "__gate", "master")
-            self.gx.diff_check(env)
-            self.gx.diff_stats(env)
-            self.gx.touches_gate(env, ["*.py"])
+            self.gx.diff_stats(env)  # Req: F311 diff 面（原 diff_check/touches_gate 死面出链）
         argv = [c.args[0] for c in pop.call_args_list]
         for args in argv:
             for bad in ("fetch", "push", "ls-remote"):

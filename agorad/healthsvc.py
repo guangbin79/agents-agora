@@ -408,9 +408,9 @@ class HealthService:
 
     def _resolve_wait(self, tid, dep, dep_state) -> bool:
         """CAS 解析单点：read-decide-write 同事务（waiting_on==dep 才清）。
-        与 tasksvc.clear_wait_if 双源有意分立：本面在清除同 UoW 内产审计＋
-        双消息（clear_wait_if 无消息面）——CAS 谓词语义两处保持一致，漂移
-        由 test_v3_health_auth CAS 锚互锁。"""
+        清除同 UoW 内产审计＋双消息；CAS 谓词语义由 test_v3_health_auth
+        CAS 锚互锁（原 tasksvc.clear_wait_if 同谓词死面已随 F311 删除，
+        本面为唯一清除入口）。"""
         now, msgs = self._now(), []
         with self._store.uow():
             fresh = self._store.get_task(tid)

@@ -1090,18 +1090,15 @@ class TestTaskWait(_Base):  # 断言8
                             and "受控等待解除" in self.text(m)
                             for m in disp_msgs))  # 双消息
 
-    def test_register_clear_and_cas(self):
+    def test_register_and_rebind(self):  # Req: F311 clear_wait_if 死面删除，CAS 清除面归 healthsvc._resolve_wait
         t1 = self.seed("ag-t1", state="running")
         a = self.seed("ag-ta", state="running")
         b = self.seed("ag-tb", state="dispatched")
         self.assertEqual(self.svc.wait(t1, DISPATCHER, "dispatcher", a),
                          {"ok": True, "waiting_on": a})
         self.assertEqual(self.storage.get_task(t1).waiting_on, a)
-        self.svc.wait(t1, DISPATCHER, "dispatcher", b)  # 换登记
-        self.assertFalse(self.svc.clear_wait_if(t1, a))  # CAS：旧值不抹
+        self.svc.wait(t1, DISPATCHER, "dispatcher", b)  # 换登记覆盖旧值
         self.assertEqual(self.storage.get_task(t1).waiting_on, b)
-        self.assertTrue(self.svc.clear_wait_if(t1, b))
-        self.assertIsNone(self.storage.get_task(t1).waiting_on)
 
 
 class TestReverifyDeliver(_Base):  # 断言9

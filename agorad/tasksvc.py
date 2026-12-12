@@ -1160,17 +1160,6 @@ class TaskService:
                 now, actor_sid, EV_WAIT_SET, tid, {"dependency": wait_on}))
         return {"ok": True, "waiting_on": wait_on}
 
-    def clear_wait_if(self, tid, dep) -> bool:
-        """CAS 清除（health tick 解析面）：waiting_on==dep 才清——并发换登记
-        不抹（活等待丢失防护）。"""
-        with self._store.uow():
-            fresh = self._store.get_task(tid)
-            if fresh is None or fresh.waiting_on != dep:
-                return False
-            self._store.upsert_task(self._merge_seen(dataclasses.replace(
-                fresh, waiting_on=None, updated_ms=self._now())))
-            return True
-
     def _wait_cycle(self, tid, wait_on, sid):
         """等待边组环检测（waiting_on＋after 双边下钻，报路径；显式栈防深链）。"""
         tasks = {x.id: x for x in self._store.tasks_all()}

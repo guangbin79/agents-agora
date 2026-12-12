@@ -24,9 +24,7 @@ approval_reconciled；decision 缺席（理论不可达——resolving 与 decis
 UoW 落账）→回 pending 可重试；②孤儿三自动——task_cancel（任务终态）＞
 worker_rebind（requester 已不在任务现归属面——worker 换号重派为主形）＞
 session_deleted（requester 牌面消失）；③过期——pending 过 deadline→
-expired＋同 session pending 连带 expired_sibling。oc_restart/
-backend_unavailable 归显式 orphan(sid, reason)（外部信号面——health/宿主
-集成归后续单，本单只落服务面）。
+expired＋同 session pending 连带 expired_sibling。
 
 protocol 后端专用（native 归 T15 spike，未派发）：backend 恒 "protocol"、
 native_request_id 恒 None、question＝business_action（原生 question 禁，
@@ -71,8 +69,6 @@ SPEC_MAX = 2000            # Req: F225 spec（序列化 JSON）上限——命�
 ROOT_SID_DEFAULT = "root"  # 镜像 authsvc.ROOT_SID（分层禁 import——compose
                            # 构造注入对齐单源；daemon 身份不参与 rebind 判定）
 TASK_TERMINAL = FROZEN_TASK_STATES  # Req: F270 冻结集引用（终态审批停摆）
-ORPHAN_REASONS = frozenset({"worker_rebind", "oc_restart", "task_cancel",
-                            "session_deleted", "backend_unavailable"})
 
 EV_CREATED = "approval_created"
 EV_DECIDED = "approval_decided"
@@ -628,8 +624,8 @@ class ApprovalService:
     def _scan_orphans(self, now) -> int:
         """孤儿三自动（优先级：task_cancel＞worker_rebind＞session_deleted
         ——更具体的归属信号先行）。worker_rebind＝requester 已不在任务现
-        归属面（worker 换号重派为主形；dispatcher 侧换号同入此类——五类
-        枚举归设计固定）。"""
+        归属面（worker 换号重派为主形；dispatcher 侧换号同入此类——三类
+        枚举归设计固定，F311 起无显式入口）。"""
         sids = {c.sid for c in self._store.credentials_all()}
         n = 0
         for ap in self._store.approvals_by_status(
@@ -646,19 +642,6 @@ class ApprovalService:
                 reason = "session_deleted"
             else:
                 continue
-            n += 1 if self._orphan_one(ap, reason, now) else 0
-        return n
-
-    def orphan(self, sid, reason) -> int:
-        """显式孤儿（外部信号面）：oc_restart/backend_unavailable 等无自动
-        判据的 reason 归此入口（health/宿主集成归后续单）。值域＝五类。"""
-        if reason not in ORPHAN_REASONS:
-            raise ValueError(
-                f"orphan_reason 须为 {'/'.join(sorted(ORPHAN_REASONS))}"
-                f" 之一（收到 {reason!r}）")
-        now = self._clock()
-        n = 0
-        for ap in self._store.approvals_pending_for_session(sid):
             n += 1 if self._orphan_one(ap, reason, now) else 0
         return n
 

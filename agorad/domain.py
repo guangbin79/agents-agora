@@ -258,34 +258,31 @@ class ApprovalState(str, enum.Enum):
     REJECTED_SIBLING = "rejected_sibling"  # 同 session 连带显式记档（设计 §7）
     EXPIRED = "expired"
     EXPIRED_SIBLING = "expired_sibling"
-    RESOLVED_EXTERNAL = "resolved_external"  # 原生记录消失且无证据——不猜（设计 §7）
-    ORPHANED = "orphaned"  # worker_rebind/oc_restart/task_cancel/session_deleted/backend_unavailable
-    CANCELLED = "cancelled"
+    ORPHANED = "orphaned"  # task_cancel＞worker_rebind＞session_deleted（三类自动，见 approvalsvc._scan_orphans）
     EXECUTED = "executed"  # 非登记方携引用按原 spec 代执行（ag-1488c5 闭环）
 
 
 TERMINAL_APPROVAL_STATES = frozenset({
     ApprovalState.APPROVED, ApprovalState.REJECTED,
     ApprovalState.REJECTED_SIBLING, ApprovalState.EXPIRED,
-    ApprovalState.EXPIRED_SIBLING, ApprovalState.RESOLVED_EXTERNAL,
-    ApprovalState.ORPHANED, ApprovalState.CANCELLED,
+    ApprovalState.EXPIRED_SIBLING, ApprovalState.ORPHANED,
     ApprovalState.EXECUTED})
 
 # pending→resolving＝reply 事务入口（记 attempted_decision）；resolving→pending
-# ＝原生仍 pending 可重试；deadline 自 pending/resolving 过期；orphaned/
-# resolved_external＝恢复面终局（消失且无证据不猜）；sibling 终态自 pending
+# ＝原生仍 pending 可重试；deadline 自 pending/resolving 过期；orphaned＝
+# 恢复面终局（三类自动原因，F311 起无显式入口）；sibling 终态自 pending
 # 直接记档；pending→executed＝批准方携引用代执行写回（ag-1488c5——outcome
 # 回流登记方，reply 不再可达）；全部终态无出边。
 APPROVAL_LEGAL = {
     ApprovalState.PENDING: frozenset({
-        ApprovalState.RESOLVING, ApprovalState.CANCELLED,
+        ApprovalState.RESOLVING,
         ApprovalState.EXPIRED, ApprovalState.ORPHANED,
-        ApprovalState.RESOLVED_EXTERNAL, ApprovalState.REJECTED_SIBLING,
+        ApprovalState.REJECTED_SIBLING,
         ApprovalState.EXPIRED_SIBLING, ApprovalState.EXECUTED}),
     ApprovalState.RESOLVING: frozenset({
         ApprovalState.PENDING, ApprovalState.APPROVED,
         ApprovalState.REJECTED, ApprovalState.EXPIRED,
-        ApprovalState.ORPHANED, ApprovalState.RESOLVED_EXTERNAL}),
+        ApprovalState.ORPHANED}),
 }
 
 
@@ -435,10 +432,10 @@ def approval_transition(approval: Approval, to: ApprovalState, *,
         raise InvalidTransition(approval.id, approval.state.value, to.value,
                                 {s.value for s in legal})
     if to is ApprovalState.ORPHANED and not orphan_reason:
-        # 终态无出边——reason 缺失即永久悬空审计（R4；五类见 ApprovalState.ORPHANED）
+        # 终态无出边——reason 缺失即永久悬空审计（R4；三类见 ApprovalState.ORPHANED）
         raise ValueError(
             f"{approval.id}: ORPHANED 须携带 orphan_reason"
-            "（worker_rebind/oc_restart/task_cancel/session_deleted/backend_unavailable）")
+            "（task_cancel/worker_rebind/session_deleted）")
     return dataclasses.replace(
         approval, state=to,
         resolved_ms=(_now(now_ms) if to in TERMINAL_APPROVAL_STATES
@@ -480,7 +477,7 @@ class DeliveryPolicy:
     KINDS = frozenset({"note", "question", "answer", "done", "verify",
                        "verify_reject", "peer", "process", "result",
                        "escalate", "timer", "approval", "milestone",
-                       "cancel", "credential",  # credential=reinject 兜底
+                       "cancel", "credential",  # credential＝首派与重注入签发同指针（F296）
                        # Req: F275：coord 缺省即 WAKE（下方缺省分支）；
                        # staff_note 走独立 staff 板静默落库不经投递面——
                        # 入封闭集仅为 decision 完备性，生产路径零触达

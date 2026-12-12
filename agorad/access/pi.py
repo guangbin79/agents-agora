@@ -16,7 +16,7 @@ AGORA_HOME 只读挂载＋四件 ro 钉死）拉起容器化 pi worker，容器�
   （pi 1.7.0 实证：流式期无 streamingBehavior 的 prompt 直拒）——适配器
   按 get_state.isStreaming 分流（F185 P5 实证口径）。
 - ``get_state``＝会话态投影（isStreaming＝busy 口径，F28 time 域表达）；
-  ``get_messages``/``get_last_assistant_text``＝消息/末答拉取（拉面非累计
+  ``get_messages``＝消息拉取（拉面非累计
   ——pi 事件流无 dsh 的 session.event 通知账，门/健康消费点按需拉）。
 
 注入语义映射（任务页设计定则）：inject/inject_notify→RPC prompt（唤醒
@@ -139,7 +139,7 @@ class _Worker:
 
 class Pi:
     """pi worker 容器会话适配器：Oc 同形消费面（create/inject×3/alive/
-    session/last_message/messages/last_assistant_text/probe/models）；
+    session/last_message/messages/probe/models）；
     spawn 可注入桩（测试）。"""
 
     def __init__(self, repo_root=None, image=None, home=None, *,
@@ -286,16 +286,6 @@ class Pi:
         if not isinstance(raw, list):
             return []
         return [m for m in (_message_view(x) for x in raw) if m is not None]
-
-    def last_assistant_text(self, sid):
-        """末条 assistant 文本（pi 原生拉面——get_last_assistant_text）；
-        e2e 断言面/终答取证用。空会话/无文本→None。"""
-        w = self._get(sid)
-        if w is None:
-            return None
-        data = self._rpc(w, {"type": "get_last_assistant_text"}) or {}
-        text = data.get("text")
-        return text if isinstance(text, str) and text else None
 
     def probe(self) -> dict:
         return {"ok": True, "pi_image": self.image}

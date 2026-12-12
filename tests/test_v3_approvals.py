@@ -12,9 +12,9 @@
 3 状态机：request→pending＋WAKE 通知 dispatcher；reply→resolving（记
   attempted_decision）→approved/rejected＋消息回流 requester（信封首行带
   approval id）；reject 同 session 连带 rejected_sibling；过期（pending/
-  resolving 过 deadline）→expired＋连带 expired_sibling；孤儿五类 reason
-  （task_cancel/worker_rebind/session_deleted 自动检测；oc_restart/
-  backend_unavailable 显式 orphan()）。
+  resolving 过 deadline）→expired＋连带 expired_sibling；孤儿三类 reason
+  （task_cancel/worker_rebind/session_deleted 自动检测——F311 起显式
+  orphan() 死入口与两不可达原因已删）。
 4 崩溃恢复：resolving 窗 kill（failpoint）→新服务实例 sweep 对账——按
   attempted_decision 补落终态恰一次、消息 dedup 不双投、零双落账；
   resolving 无 attempted_decision 回 pending 可重试。
@@ -28,6 +28,7 @@
 """
 import json
 import os
+from pathlib import Path
 import shutil
 import subprocess
 import tempfile
@@ -464,7 +465,7 @@ class TestExpiry(_SvcBase):  # 断言3
                       ApprovalState.EXPIRED)
 
 
-class TestOrphans(_SvcBase):  # 孤儿五类（断言3）
+class TestOrphans(_SvcBase):  # 孤儿三类（断言3）
 
     def test_task_terminal_orphans_task_cancel(self):
         self.seed_task()
@@ -505,25 +506,18 @@ class TestOrphans(_SvcBase):  # 孤儿五类（断言3）
         self.assertEqual(self.storage.get_approval(aid).orphan_reason,
                          "task_cancel")
 
-    def test_explicit_orphan_oc_restart_and_backend_unavailable(self):
-        self.seed_task()
-        a1 = self.req(ba="act-1")["approval"]
-        a2 = self.req(ba="act-2")["approval"]
-        self.assertEqual(self.svc.orphan(WORKER, "oc_restart"), 2)
-        self.assertEqual(self.storage.get_approval(a1).orphan_reason,
-                         "oc_restart")
-        self.assertEqual(self.storage.get_approval(a2).orphan_reason,
-                         "oc_restart")
-        a3 = self.req(ba="act-3")["approval"]
-        self.svc.orphan(WORKER, "backend_unavailable")
-        self.assertEqual(self.storage.get_approval(a3).orphan_reason,
-                         "backend_unavailable")
-        self.assertEqual(len(self.events("approval_orphaned")), 3)
-
-    def test_orphan_invalid_reason_rejected(self):
-        self.seed_task()
-        with self.assertRaises(ValueError):
-            self.svc.orphan(WORKER, "bogus_reason")
+    def test_dead_orphan_surface_removed(self):  # Req: F311
+        # 显式 orphan 入口与两不可达原因随死态一并删除（源码守卫防回潮）
+        self.assertFalse(hasattr(ApprovalService, "orphan"))
+        root = Path(__file__).resolve().parent.parent
+        svc_src = (root / "agorad" / "approvalsvc.py").read_text(
+            encoding="utf-8")
+        for gone in ("ORPHAN_REASONS", "oc_restart", "backend_unavailable"):
+            self.assertNotIn(gone, svc_src, gone)
+        domain_src = (root / "agorad" / "domain.py").read_text(
+            encoding="utf-8")
+        for gone in ("RESOLVED_EXTERNAL", "ApprovalState.CANCELLED"):
+            self.assertNotIn(gone, domain_src, gone)
 
     def test_root_requester_not_orphaned_by_sweep(self):
         # OCR round1：root 请求者不在任务归属面但 daemon 身份不 rebind——

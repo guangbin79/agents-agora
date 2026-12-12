@@ -73,12 +73,6 @@ class FakeGitx:
     def head(self, repo_dir, branch=None):
         return "aaa111"
 
-    def touches_gate(self, env_dir, patterns, branch=None):
-        return False
-
-    def diff_check(self, env_dir, branch=None):
-        return ""
-
 
 class V3StackShellTest(unittest.TestCase):
     """Req: F213 A 类锚 v3 面吸收（§3.2 条6）：壳契约经 v3 栈（V3Stack

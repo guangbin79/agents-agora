@@ -162,13 +162,16 @@ class TestDomainAndContracts(unittest.TestCase):
         spec = contracts.CATALOG["staff_board"]
         self.assertEqual(spec.roles, ("root", "dispatcher"))
         self.assertEqual(spec.ownership, "global")
-        self.assertEqual(contracts.mcp_schema("post")["enums"]["kind"],
-                         list(contracts.POST_KINDS))
+        # Req: F311：mcp_schema 死面删除后，kind enum 面改经 v3_mcp_tools 验
+        tools = {t["name"]: t for t in serverv3.v3_mcp_tools()}
+        for name in ("message_post", "post"):
+            self.assertEqual(
+                tools[name]["inputSchema"]["properties"]["kind"]["enum"],
+                list(contracts.POST_KINDS), name)
         # golden 同面：legacy post enum 与活码一致（F275 显式偏离基线）
         self.assertEqual(GOLDEN["mcp"]["tools"]["post"]["enums"]["kind"],
                          list(contracts.POST_KINDS))
         # MCP tools/list 广告面（描述＋schema 单源生成）
-        tools = {t["name"]: t for t in serverv3.v3_mcp_tools()}
         self.assertIn("staff_board", tools)
         self.assertIn("staff_board", serverv3._TOOL_DESC)
         self.assertIn("repo", tools["staff_board"]["inputSchema"]["properties"])

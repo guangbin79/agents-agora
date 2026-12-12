@@ -77,27 +77,6 @@ class TestCatalog(unittest.TestCase):
                          ("invalid_argument",))
 
 
-class TestMcpBridge(unittest.TestCase):
-
-    def test_legacy_schema_golden_equivalence(self):
-        tools = GOLDEN["mcp"]["tools"]
-        routes = GOLDEN["mcp"]["http_tool_routes"]
-        self.assertEqual(len(routes), 16)  # 15 v2 根路由＋marks（Req: F190）
-        for legacy in [*routes, "sleep"]:
-            schema = contracts.mcp_schema(legacy)
-            self.assertEqual(sorted(schema), ["enums", "name", "required"],
-                             legacy)
-            self.assertEqual(schema["name"], legacy)
-            self.assertEqual(schema["required"], tools[legacy]["required"],
-                             legacy)
-            self.assertEqual(schema["enums"], tools[legacy]["enums"], legacy)
-
-    def test_v3_only_tool_has_no_legacy_schema(self):
-        for fresh in ("timer_create", "approval_request", "task_reverify"):
-            with self.assertRaises(ValueError):
-                contracts.mcp_schema(fresh)
-
-
 class TestValidator(unittest.TestCase):
 
     def test_valid_passthrough(self):
@@ -171,13 +150,7 @@ class TestErrorModel(unittest.TestCase):
         self.assertEqual(len(codes), 6)
         self.assertEqual(len({contracts.http_status(c) for c in codes}), 6)
         self.assertEqual(len({contracts.mcp_code(c) for c in codes}), 6)
-        for c in codes:
-            self.assertEqual(contracts.error_code_for_http(
-                contracts.http_status(c)), c)
-            self.assertEqual(contracts.error_code_for_mcp(
-                contracts.mcp_code(c)), c)
-        self.assertIsNone(contracts.error_code_for_http(418))
-        self.assertIsNone(contracts.error_code_for_mcp(-32601))
+        # Req: F311 反向查表（error_code_for_http/mcp）死面删除——正映射单源，golden 对账归 test_mapping_matches_golden
 
     def test_mapping_matches_golden(self):
         derived = {str(contracts.http_status(c)): contracts.mcp_code(c)

@@ -144,7 +144,7 @@ class AuthService:
         return (cred.sid, self._role(cred)) if cred is not None else None
 
     def _find(self, token):
-        """按牌文本常时查牌（identify/revoke 共用；非常时入口零个）。"""
+        """按牌文本常时查牌（identify 独用；非常时入口零个）。"""
         if not isinstance(token, str) or not token:
             return None
         digest = hashlib.sha256(token.encode("utf-8")).digest()
@@ -198,15 +198,6 @@ class AuthService:
             old, sid=new_sid, lineage=lineage, created_ms=self._now()))
         self._store.delete_credential(old_sid)
         return old.token
-
-    def revoke(self, token) -> bool:
-        hit = self._find(token)  # 与 identify 同常时口径（评审环 R1 C7）
-        if hit is None:
-            return False
-        with self._store.uow():
-            self._store.delete_credential(hit.sid)
-        self._reload()
-        return True
 
     def revoke_session(self, sid) -> bool:
         """按 sid 作废该会话全部牌（每 sid 一牌＝单删）。"""
