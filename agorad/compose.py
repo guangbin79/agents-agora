@@ -64,8 +64,9 @@ from agorad.ledger_view import LedgerViewService  # Req: F215
 from agorad.mail import send_email  # Req: F207 邮件三件（core/health.send_email v3 新家）
 from agorad.messaging import MessagingService
 # Req: F231 reinject 世代记账；F276 冻结句同源常量；F306 OOB 交付行同源常量
-from agorad.tasksvc import (BOOT_DELIVERY_OOB, BOOT_DONE_FREEZE,
-                            BOOT_PROCESS_SCOPE, TaskService, worker_generation)
+from agorad.tasksvc import (BOOT_COLLAB, BOOT_DANGER_TOOL, BOOT_DELIVERY_OOB,
+                            BOOT_DONE_FREEZE, BOOT_PROCESS_SCOPE, TaskService,
+                            worker_generation)
 from agorad.timersvc import TimerService
 
 # F32 门环境消毒（压缩版）：剥服务自身态变量后显式副本传子进程
@@ -630,23 +631,25 @@ class Recover:
         try:
             self._gitx.head(t.env_dir)  # 环境在册探针：worktree 已失不盲注
             title = " ".join(str(t.title or tid).splitlines())
+            # Req: F312 hs 提前到 boot 构造前（BOOT_DANGER_TOOL 工具名按宿主取用）
+            hs = t.harness or "opencode"
             boot = (f"[agora] {tid}: {title} (reinject)\n"
                     f"page: {self._home}/wiki/tasks/{tid}.md\n"
                     f"env: {t.env_dir}\n"
                     "contract: 会话曾死亡已重建——先 check_mail 补拉断点上下文，"
-                    # Req: F234 reinject 同款 done 协议（与首派 boot 同源）；
-                    # Req: F306 交付行按 deliverable 分流——out_of_band 零提交
-                    # 是交付常态不走 no-op 申报（OOB 句同源常量防漂移），
-                    # managed 行逐字不动
-                    f"{self._done_line(t)}\n{BOOT_DONE_FREEZE}"
+                    # Req: F312 协作行＋危险工具行与首派 BOOT 同源（照
+                    # F276/F292 常量防漂移——重建 worker 原拿不到审批协议
+                    # 与协作纪律，只能撞危险门靠拒因补课）；置于 contract
+                    # 行（含交付行）之后、冻结句之前
+                    f"{self._done_line(t)}\n{BOOT_COLLAB}\n"
+                    f"{BOOT_DANGER_TOOL(tid, hs)}\n{BOOT_DONE_FREEZE}"
                     f"\n{BOOT_PROCESS_SCOPE}")  # Req: F292 进程归属纪律（与首派 boot 同源一句）
             if t.state in ("verify_failed", "reopened"):
                 # Req: F265 续修态重建：说明当前状态＋提示补拉验证输出
                 boot += (f"\nstate: {t.state}（续修态）——先 check_mail "
                          "补拉验证输出，首次工具调用即迁回 running 照旧续作")
             # Req: F184/F191 harness 分流（非 opencode 重建走带 harness 面；
-            # oc 形参零 churn）
-            hs = t.harness or "opencode"
+            # oc 形参零 churn）（F312：hs 已提前到 boot 构造前，此处复用）
             if hs != "opencode":
                 wsid = self._oc.create(t.env_dir, boot, model=t.model,
                                        harness=hs)
