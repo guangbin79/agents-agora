@@ -246,6 +246,46 @@ class TestOperation(_Base):
             again.get_operation("pr-1", "bind", "op-1").payload, '{"a":1}')
 
 
+class TestOperationValidationF316(_Base):
+    def test_poison_created_at_ms_rejected_before_write(self):  # Req: F316
+        # 毒对象根因：put_operation 写入面漏 created_at_ms int 闸——'boom'/
+        # 1.5/True 入账后重放面 _v4_op_from_data 拒收＝close/reopen 即
+        # JournalCorruptionError。写入/重放同闸：写入边界拒，不提交。
+        for bad in ("boom", 1.5, True):
+            with self.subTest(bad=bad):
+                with self.assertRaises(StorageError):
+                    with self.store.uow():
+                        self.store.put_operation(OperationRecord(
+                            principal_id="pr-1", action="bind",
+                            operation_id="op-1", payload="{}",
+                            result={"ok": True}, created_at_ms=bad))
+                fresh = self.reopen()  # 无毒：重放零 JournalCorruptionError
+                self.assertIsNone(fresh.get_operation("pr-1", "bind", "op-1"))
+
+    def test_colon_principal_rejected_for_principal_and_binding(self):  # Req: F316
+        # principal_id 与 credential/operation 同禁 ':'（分隔符保留字符）
+        for fn in (lambda s: s.put_principal("p:a", "worker"),
+                   lambda s: s.put_session_binding("p:a", "ses-1", 1)):
+            with self.subTest(fn=fn):
+                with self.assertRaises(StorageError):
+                    with self.store.uow():
+                        fn(self.store)
+
+    def test_consume_unlink_oserror_wrapped_pointer_forbidden(self):  # Req: F316
+        from unittest import mock
+        self._issue()
+        pointer = os.path.join(self.home.path, ".agora", "credential.json")
+        with mock.patch("os.unlink", side_effect=PermissionError(13, "no")):
+            self._reject(lambda: consume_pointer(
+                self.home.path, ".agora/credential.json", "pr-1", "ses-1"),
+                "pointer_forbidden")  # 非 ENOENT unlink 错不得裸抛
+        self.assertTrue(os.path.exists(pointer))  # 删除失败指针仍在
+        os.unlink(pointer)
+        self._reject(lambda: consume_pointer(  # ENOENT 恒 pointer_missing
+            self.home.path, ".agora/credential.json", "pr-1", "ses-1"),
+            "pointer_missing")
+
+
 class TestSecretFiles(_Base):
     def test_issue_writes_0600_and_pointer_shape(self):  # Req: F315
         issue = self._issue()

@@ -1644,7 +1644,7 @@ class GitStore:
 
     def put_principal(self, principal_id, role) -> dict:
         self._require_uow()
-        pid = _safe(principal_id)
+        pid = _v4_seg(principal_id)  # ':' 保留分隔符——同 credential/operation
         if not isinstance(role, str) or not role:
             raise StorageError("role 须非空 str")
         return self._v4_put("v4_principals", "v4_principal", "put_principal",
@@ -1659,7 +1659,7 @@ class GitStore:
         """version＝业务绑定版本（校验后原样记账）；store 内部对象版本独立
         分配——弃单/CAS 跳号不视为错误。"""
         self._require_uow()
-        pid = _safe(principal_id)
+        pid = _v4_seg(principal_id)  # ':' 保留分隔符——同 credential/operation
         if not isinstance(session_id, str) or not session_id:
             raise StorageError("session_id 须非空 str")
         if type(version) is not int or version < 1:
@@ -1743,7 +1743,8 @@ class GitStore:
                 or not isinstance(rec.operation_id, str)
                 or not rec.operation_id
                 or not isinstance(rec.payload, str)
-                or not isinstance(rec.result, dict)):
+                or not isinstance(rec.result, dict)
+                or type(rec.created_at_ms) is not int):
             raise StorageError("record 须 OperationRecord 且 version=0、"
                                "标量字段类型合法（版本由 store 分配）")
         ident = (f"{_v4_seg(rec.principal_id)}:{_v4_seg(rec.action)}:"

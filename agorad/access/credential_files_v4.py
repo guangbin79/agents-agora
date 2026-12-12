@@ -189,6 +189,8 @@ def consume_pointer(home, pointer_file, principal_id, session_id) -> SecretIssue
     except FileNotFoundError:  # 并发消费败者（TOCTOU 残窗）：契约错误面
         raise SecretFileError("pointer_missing",
                               "指针已被并发消费者删除")
+    except OSError as exc:  # 权限/目录等——同 delete_secret 码，不裸抛（F316）
+        raise SecretFileError("pointer_forbidden", f"指针删除失败: {exc}")
     return SecretIssue(token=token, token_file=TOKEN_FILE,
                        pointer_file=pointer_file,
                        token_sha256=_sha256_hex(token))
