@@ -4,12 +4,16 @@ AGORAD_URL 注入（零 service.json 零生产）、initialize/tools/list/tools/
 _meta.agora 带外鉴权剥离、structuredContent 完整信封、非对象 arguments
 =-32602 保 id、未知 action 刷新 catalog 一次再报错、ERROR_MCP 映射一致、
 不可达→-32000、无 sleep/无永久缓存。夹具复用 test_identity_transport._Base
-（home/store/svc/app/test server 全套）。
+（home/store/svc/app/test server 全套）。F324 增补：ERROR_MCP 8 码端到端
+（conflict 仅表级）、timeout/unavailable 壳层映射 -32000、MCP 响应与
+state 目录 journal 零 token 明文。
 """
 import json
 import os
+import pathlib
 import subprocess
 import sys
+import threading
 import unittest
 
 from tests.v4.test_identity_transport import BOOT, _Base as _HttpBase
@@ -113,30 +117,121 @@ class TestToolsCall(TestMcp):
         self.assertEqual((env["result"]["api_version"],
                           env["result"]["config_version"]), (4, 1))
 
-    def test_error_mapping_matches_error_mcp(self):  # Req: F323
+    def test_error_mapping_covers_8_codes_end_to_end(self):  # Req: F323/F324 L1
         from agorad.api.errors import ERROR_MCP
+        self.assertEqual(ERROR_MCP["conflict"], -32009)  # 表级（无动作路径）
         root = self.root_token
-        cases = [  # (tool, arguments) → 期望 ERROR_MCP 映射码
-            ("system_status", {"_meta": {"agora": {"token": "bad"}}}),
+        with self.store.uow():  # 委派目标 principal 常备
+            for pid in ("pr-vc", "pr-ic"):
+                self.store.put_principal(pid, "dispatcher")
+        # version_conflict 夹具：签发（指针未消费）→MCP 首绑 expected=1≠0；
+        # idempotency 夹具：同 operation_id 首发成功在先（服务层直签）
+        pointer = self.svc.issue_dispatcher(
+            BOOT, "root", "pr-vc", "ses-vc", "op-vc0").pointer_file
+        self.svc.issue_dispatcher(BOOT, "root", "pr-ic", "ses-ic1", "op-ic")
+        dispatcher = self._bound_dispatcher()  # 非 root 持牌（unauthorized 面）
+        orig = self.app.status_provider
+        self.app.status_provider = lambda: 1 / 0  # internal 500 路径
+        self.addCleanup(setattr, self.app, "status_provider", orig)
+        cases = [  # (tool, arguments) → 期望 ERROR_MCP 映射码（8 码端到端）
+            ("system_status", {"_meta": {"agora": {"token": "bad"}}},
+             ERROR_MCP["unauthenticated"]),
             ("credential_get", {"_meta": {"agora": {"token": root}},
                                 "principal_id": "pr-nope",
-                                "session_id": None}),
+                                "session_id": None},
+             ERROR_MCP["not_found"]),
+            ("credential_issue", {"_meta": {"agora": {"token": root}},
+                                  "role": "worker", "operation_id": "op-e1"},
+             ERROR_MCP["invalid_argument"]),
+            ("credential_issue", {"_meta": {"agora": {
+                "token": dispatcher, "session_id": "ses-1"}},
+                "role": "root", "operation_id": "op-e2"},
+             ERROR_MCP["unauthorized"]),
             ("session_bind", {"_meta": {"agora": {"token": root}},
                               "principal_id": BOOT, "session_id": "ses-x",
                               "expected_binding_version": 0,
                               "pointer_file":
                                   "bootstrap/pr/none/credential.json",
-                              "operation_id": "op-m1"}),
+                              "operation_id": "op-e3"},
+             ERROR_MCP["state_conflict"]),
+            ("session_bind", {"_meta": {"agora": {"token": root}},
+                              "principal_id": "pr-vc",
+                              "session_id": "ses-vc",
+                              "expected_binding_version": 1,
+                              "pointer_file": pointer,
+                              "operation_id": "op-e4"},
+             ERROR_MCP["version_conflict"]),
             ("credential_issue", {"_meta": {"agora": {"token": root}},
-                                  "role": "worker",
-                                  "operation_id": "op-m2"}),
+                                  "role": "dispatcher",
+                                  "principal_id": "pr-ic",
+                                  "session_id": "ses-ic2",
+                                  "operation_id": "op-ic"},
+             ERROR_MCP["idempotency_conflict"]),
+            ("system_status", {"_meta": {"agora": {"token": root}}},
+             ERROR_MCP["internal"]),
         ]
-        want = [ERROR_MCP["unauthenticated"], ERROR_MCP["not_found"],
-                ERROR_MCP["state_conflict"], ERROR_MCP["invalid_argument"]]
-        for i, (tool, args) in enumerate(cases):
+        frames = []
+        for tool, args, want in cases:
             out = self.mcp.call(tool, args)
-            self.assertEqual(out["error"]["code"], want[i], tool)
-        self.assertEqual(want, [-32001, -32004, -32009, -32602])  # 单源一致
+            self.assertEqual(out["error"]["code"], want, tool)
+            frames.append(json.dumps(out))
+            rid = (out["error"].get("data") or {}).get("meta", {}) \
+                .get("request_id")  # MCP 错误仍保 request_id（契约 3）
+            self.assertTrue(rid and rid.startswith("mcp-"), tool)
+        self._assert_token_free(frames)  # 帧＋state 目录零 token（契约 1）
+
+    def test_timeout_and_unavailable_map_32000(self):  # Req: F324——壳层映射
+        import http.server
+
+        class _Stub(http.server.BaseHTTPRequestHandler):
+            code = "timeout"
+
+            def log_message(self, *a):
+                pass
+
+            def _reply(self, status, obj):
+                body = json.dumps(obj).encode()
+                self.send_response(status)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def do_GET(self):  # 最小 catalog：够 tools/call 找到工具
+                self._reply(200, {"api_version": 4, "catalog_version": 1,
+                                  "content_hash": "x",
+                                  "actions": [{"resource": "system",
+                                               "action": "status"}]})
+
+            def do_POST(self):  # 服务端 timeout/unavailable 失败信封
+                self._reply(408 if self.code == "timeout" else 503, {
+                    "ok": False, "error": {"code": self.code, "message":
+                    "预算内未完成", "details": {}}, "meta": {
+                    "request_id": "rq-t", "replayed": False}})
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Stub)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        self.addCleanup(server.server_close)
+        mcp = self._spawn(f"http://127.0.0.1:{server.server_address[1]}")
+        self.addCleanup(mcp.close)
+        mcp.rpc("initialize")
+        for code in ("timeout", "unavailable"):
+            _Stub.code = code
+            out = mcp.call("system_status", {})
+            self.assertEqual(out["error"]["code"], -32000, code)
+
+    def _assert_token_free(self, frames):  # Req: F324——契约 1
+        tokens = [p.read_bytes() for p in
+                  pathlib.Path(self.home.path).rglob("credential.token")]
+        self.assertGreaterEqual(len(tokens), 2)  # 扫描面非空
+        for raw in tokens:
+            for frame in frames:
+                self.assertNotIn(raw, frame.encode())  # MCP 帧零明文
+        for p in pathlib.Path(self.home.state).rglob("*"):  # state 目录
+            if p.is_file():
+                blob = p.read_bytes()
+                for raw in tokens:
+                    self.assertNotIn(raw, blob, f"journal 泄漏: {p}")
 
     def test_non_object_arguments_rejects_with_id(self):  # Req: F323
         out = self.mcp.call("system_status", "oops", mid="id-7")
@@ -174,6 +269,7 @@ class TestToolsCall(TestMcp):
             "operation_id": "op-2"})
         self.assertEqual(
             out["result"]["structuredContent"]["result"]["active"], True)
+        self._assert_token_free([json.dumps(out)])  # 成功帧同扫
 
     def test_transport_failure_maps_32000(self):  # Req: F323
         mcp = self._spawn("http://127.0.0.1:1")  # 关闭端口：服务不可达

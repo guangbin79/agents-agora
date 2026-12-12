@@ -178,6 +178,10 @@ class IdentityHttpV4:
             view = self._service.issue_dispatcher(
                 actor["principal_id"], "root", pid, sid, req.operation_id)
         elif role == "root":
+            if req.params.get("session_id") is not None:  # Req: F324/L2
+                raise ApiError(code="invalid_argument",
+                               message="role=root 不接受 session_id"
+                                       "（root 牌 session 恒 None）")
             view = self._service.issue_root(
                 actor["principal_id"], "root", pid, req.operation_id)
         else:
