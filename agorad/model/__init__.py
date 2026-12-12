@@ -1,0 +1,19 @@
+"""agorad.model — v4 纯域模型包（Req: F314）。
+
+纯规则与纯数据，零 I/O；公开名重导出于此，供后续 v4 端点消费。
+"""
+from agorad.model.identity import (
+    Principal,
+    Role,
+    SessionBinding,
+    can_execute_approval,
+    can_reply_approval,
+    escalation_target,
+    validate_bind,
+    worker_principal_for_task,
+)
+
+__all__ = ["Principal", "Role", "SessionBinding",
+           "can_execute_approval", "can_reply_approval",
+           "escalation_target", "validate_bind",
+           "worker_principal_for_task"]
