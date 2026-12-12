@@ -426,6 +426,43 @@ class _LieOnceStore(GitStore):
         return row
 
 
+class _RaceOnceStore:
+    """bind 预检 credential 读后注入并发动作——F322 竞窗复现；其余全委托
+    内层 store（与 ops 同实例，UoW 亲缘不破）；动作锁外/UoW 外完成。"""
+
+    def __init__(self, inner, fire, pid, sid):
+        self._inner, self._fire = inner, fire
+        self._pid, self._sid, self._fired = pid, sid, False
+        self.cred_reads = 0
+
+    def credential_for_session(self, principal_id, session_id):
+        self.cred_reads += 1
+        row = self._inner.credential_for_session(principal_id, session_id)
+        if (not self._fired and row is not None
+                and (principal_id, session_id) == (self._pid, self._sid)):
+            self._fired = True
+            self._fire()  # 预检已见 live——竞窗内并发动作（UoW 外）
+        return row  # 预检持旧视图放行，竞态如实复现
+
+    def __getattr__(self, name):
+        return getattr(self._inner, name)
+
+
+class _CountCredReadsStore:
+    """credential_for_session 读计数——replay 不重读 credential 的取证面。"""
+
+    def __init__(self, inner):
+        self._inner = inner
+        self.cred_reads = 0
+
+    def credential_for_session(self, principal_id, session_id):
+        self.cred_reads += 1
+        return self._inner.credential_for_session(principal_id, session_id)
+
+    def __getattr__(self, name):
+        return getattr(self._inner, name)
+
+
 class TestBindMutateReject(_Base):
     def test_mutate_revalidate_reject_is_api_error(self):  # Req: F321
         v = self._issue()
@@ -440,6 +477,84 @@ class TestBindMutateReject(_Base):
             "op-b1"), "state_conflict")  # UoW 内复核拒（非 FrozenInstanceError）
         self.assertIsNone(self.store.get_session_binding("pr-d1"))  # 已回滚
         self.assertTrue((self.home.path / v.pointer_file).exists())
+
+
+class TestBindRevokeRaceF322(_Base):
+    """Req: F322 — bind 预检后并发 revoke 竞窗：UoW 内活性＋摘要复核。"""
+
+    def _racing(self, fire):
+        """竞窗 bind 面：预检读后（UoW 外）注入 fire 动作。"""
+        return IdentityService(
+            _RaceOnceStore(self.store, fire, "pr-d1", "ses-1"),
+            self.ops, home=self.home.path, clock=lambda: self.now,
+            sessions=self.sessions)
+
+    def test_revoke_between_precheck_and_execute_conflict(self):  # Req: F322
+        v = self._issue()
+        # 指针置 .agora 形（F321 兼容位）——revoke 清 digest 目录连指针，
+        # 此处隔离清理面，专测 bind 拒绝自身不消费指针。
+        pointer = self._write_pair(".agora", "pr-d1", "ses-1",
+                                   token=self._token_of(v).encode("utf-8"))
+        racing = self._racing(lambda: self.svc.revoke_session(
+            "pr-d1", "ses-1", BOOT, "root", "op-race"))  # 锁外 revoke
+        self._reject(lambda: racing.bind(
+            "pr-d1", "ses-1", 0, pointer, "pr-d1", "dispatcher",
+            "op-b1"), "state_conflict")  # UoW 内活性复核拒
+        self.assertIsNone(self.store.get_session_binding("pr-d1"))  # 零绑定
+        self.assertTrue((self.home.path / pointer).exists())  # 指针保留可重试
+
+
+    def test_revoke_reissue_digest_race_not_existence_only(self):  # Req: F322
+        v = self._issue()
+        pointer = self._write_pair(".agora", "pr-d1", "ses-1",
+                                   token=self._token_of(v).encode("utf-8"))
+
+        def fire():  # 预检后 revoke＋重签不同 token——存在性复核挡不住
+            self.svc.revoke_session("pr-d1", "ses-1", BOOT, "root", "op-race")
+            self.svc.issue_dispatcher(BOOT, "root", "pr-d1", "ses-1", "op-re")
+
+        self._reject(lambda: self._racing(fire).bind(
+            "pr-d1", "ses-1", 0, pointer, "pr-d1", "dispatcher",
+            "op-b1"), "state_conflict")  # 旧指针摘要≠新 live，须摘要复核拒
+        self.assertIsNone(self.store.get_session_binding("pr-d1"))
+        self.assertTrue((self.home.path / pointer).exists())  # 指针保留
+
+
+    def test_stale_pointer_rejected_after_revoke_reissue(self):  # Req: F322
+        v1 = self._issue(op="op-i1")
+        old_token = self._token_of(v1)
+        self.svc.revoke_session("pr-d1", "ses-1", BOOT, "root", "op-r1")
+        v2 = self._issue(op="op-i2")  # 重签不同 token
+        self.assertNotEqual(self._token_of(v2), old_token)
+        stale = self._write_pair("stale/ses-1", "pr-d1", "ses-1",
+                                 token=old_token.encode("utf-8"))  # 残持旧指针
+        self._reject(lambda: self.svc.bind(
+            "pr-d1", "ses-1", 0, stale, "pr-d1", "dispatcher", "op-b1"),
+            "state_conflict")  # 旧指针不得通过
+        self.assertTrue((self.home.path / stale).exists())
+        out = self._bind("pr-d1", "ses-1", 0, v2, "op-b2")  # 新指针完成绑定
+        self.assertEqual(out["version"], 1)
+        self.assertIsNone(self.svc.authenticate(old_token, "ses-1"))  # 旧失效
+        self.assertIsNotNone(
+            self.svc.authenticate(self._token_of(v2), "ses-1"))  # 新有效
+
+    def test_replay_after_revoke_returns_first_result(self):  # Req: F322
+        v = self._issue()
+        first = self._bind("pr-d1", "ses-1", 0, v, "op-b1")
+        self.assertTrue(first["pointer_consumed"])
+        self.svc.revoke_session("pr-d1", "ses-1", BOOT, "root", "op-r1")
+        counting = _CountCredReadsStore(self.store)
+        replay_svc = IdentityService(counting, self.ops,
+                                     home=self.home.path,
+                                     clock=lambda: self.now,
+                                     sessions=self.sessions)
+        again = replay_svc.bind("pr-d1", "ses-1", 0, v.pointer_file,
+                                "pr-d1", "dispatcher", "op-b1")
+        self.assertEqual((again["principal_id"], again["session_id"],
+                          again["version"], again["active"]),
+                         ("pr-d1", "ses-1", 1, True))  # 返首次结果
+        self.assertEqual(again["pointer_consumed"], False)  # 记账面（F321 语义）
+        self.assertEqual(counting.cred_reads, 0)  # 不重读 credential
 
 
 class TestSessionShapeGate(_Base):

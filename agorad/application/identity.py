@@ -225,12 +225,21 @@ class IdentityService:
             raise ApiError(code="state_conflict",
                            message=f"旧 session 仍 alive: {old!r}")
 
-    def _bind_mutate(self, pid, session_id, expected, actor, actor_role):
-        """UoW 内复核＋落账：重新 validate（current/occupying 现读）；
+    def _bind_mutate(self, pid, session_id, expected, actor, actor_role,
+                     token_sha256):
+        """UoW 内复核＋落账：先活性＋摘要复核（Req: F322——bind 预检的
+        CAS 面是 binding 版本，与 revoke 的 credential 版本不同面，预检后
+        execute 前并发 revoke/重签可插窗成死绑定；摘要复核兼防重签后
+        「只查存在性」漏判）；再重新 validate（current/occupying 现读）；
         换绑 delete 旧 credential＋put binding 同 UoW（旧 token 失效）；
         同目标 active 幂等不重写。记账面 pointer_consumed 恒 False——
         消费在提交后进行，重放不读文件。validate 的 ApiError 经 _Fail 壳
         穿 UoW CM（frozen 异常不可过 CM，同 _issue）。"""
+        live = self._store.credential_for_session(pid, session_id)
+        if live is None or live.token_sha256 != token_sha256:
+            raise _Fail(ApiError(code="state_conflict",
+                                 message="credential 已撤销或摘要不符"
+                                         "（指针保留）"))
         try:
             binding = self._validate_bind(pid, session_id, expected, actor,
                                           actor_role)
@@ -257,6 +266,8 @@ class IdentityService:
         """session 绑定（Req: F321）：replay 幂等探针→read_pointer 摘要
         对账（无 live credential/摘要不符 state_conflict 指针保留）→
         授权（非 root 仅自绑）→探活闸→CAS＋validate→提交后 consume。
+        UoW mutate 内重做活性＋摘要复核（Req: F322——预检与 execute 不同
+        CAS 面，并发 revoke 竞窗拒于提交前）。
         返回 {principal_id,session_id,version,active,pointer_consumed}；
         消费失败不回滚（False），重放返记账面结果（True 态由指针缺席
         自证）。expected_version 逐字透传（canonical 跨重启稳定）。"""
@@ -297,7 +308,8 @@ class IdentityService:
                 current_version=lambda: self._binding_version_or_zero(pid),
                 mutate=lambda: self._bind_mutate(pid, session_id,
                                                  expected_binding_version,
-                                                 actor, actor_role))
+                                                 actor, actor_role,
+                                                 issue.token_sha256))
         except _Fail as f:  # mutate 内业务拒绝壳出 CM 后转真 ApiError
             raise f.err from None
         result = dict(out.result)
