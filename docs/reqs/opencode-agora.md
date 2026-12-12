@@ -341,6 +341,7 @@ v2 全新开发，无数据迁移：任务状态从零开始。`~/plaza` wiki �
 - F312 重注入 BOOT 补齐协作行与危险工具审批行（两处 BOOT 同源化）（2026-12-12） → entries/F312.md
 - F313 API v4 canonical request/success/error 信封与版本化动作目录（2026-12-12） → entries/F313.md
 - F314 纯 principal/session 身份模型（2026-12-12） → entries/F314.md
+- F315 v4 身份/operation 持久化＋一次性 secret 文件（2026-12-12） → entries/F315.md
 - ag-1488c5 审批 outcome 回流闭环——派发方代执行写回 pending→executed＋登记方回流（2026-12-08，HXNativeApp 三案三现） → entries/ag-1488c5.md
 - ag-419ad3 board_tui 桶归属口径对齐服务端——失败桶漂移修复（2026-11-30） → entries/ag-419ad3.md
 - ag-49312d 合并门基线语义——本地严格落后取 origin 基线＋push 直通（收编，2026-11-03，主树累计评审 H-5，8e41a21） → entries/ag-49312d.md
