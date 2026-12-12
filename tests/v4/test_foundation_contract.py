@@ -5,7 +5,6 @@ owner-cursor 不被扰动/request_id 永不 null/token 零泄漏/catalog 驱动
 """
 import json
 import pathlib
-import re
 import threading
 import unittest
 from types import SimpleNamespace
