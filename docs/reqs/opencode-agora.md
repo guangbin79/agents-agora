@@ -352,6 +352,7 @@ v2 全新开发，无数据迁移：任务状态从零开始。`~/plaza` wiki �
 - F323 身份 API v4 HTTP＋MCP 薄接入（2026-12-12，P0-7 / ag-25b944） → entries/F323.md
 - F324 P0-8 跨层契约硬化＋catalog 驱动身份文档（2026-12-13，ag-861ea4） → entries/F324.md
 - F325 P0 身份地基知识沉淀（2026-12-13，ag-d86a40） → entries/F325.md
+- F326 纯 task 域模型（2026-12-13，ag-901554） → entries/F326.md
 - ag-1488c5 审批 outcome 回流闭环——派发方代执行写回 pending→executed＋登记方回流（2026-12-08，HXNativeApp 三案三现） → entries/ag-1488c5.md
 - ag-419ad3 board_tui 桶归属口径对齐服务端——失败桶漂移修复（2026-11-30） → entries/ag-419ad3.md
 - ag-49312d 合并门基线语义——本地严格落后取 origin 基线＋push 直通（收编，2026-11-03，主树累计评审 H-5，8e41a21） → entries/ag-49312d.md
