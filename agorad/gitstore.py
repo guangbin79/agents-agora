@@ -39,6 +39,7 @@ meta↔body 双向配对），canonical 损毁/重复 seq/缺引用对象 fail-c
 真 Popen 旁路）。基线发布＝单次赋值原子切换快照（读者无锁不撕裂）。
 """
 import contextlib
+import copy
 import dataclasses
 import hashlib
 import json
@@ -431,6 +432,56 @@ def _v4_binding_from_data(d) -> dict:
     return dict(d)
 
 
+# ---- Req: F327——v4 task 全版本快照族（内联契约校验，禁 import
+# agorad.model——gitstore 仅 stdlib；内存形状 task_id→{store_version:data}
+# 全版本驻留，最新视图 max(version) 派生，历史不可变追加）----
+
+_V4_TASK_STATES = frozenset(("todo", "dispatched", "running", "done",
+                             "verify_failed", "reopened", "blocked",
+                             "merged", "closed", "cancelled"))
+_V4_TASK_REQUIRED = ("id", "state", "title", "goal", "owner_principal_id",
+                     "version")
+_V4_TASK_STR_OPTIONAL = ("assignee_principal_id", "project_dir",
+                         "target_branch", "model", "group")
+_V4_TASK_DICT_OPTIONAL = ("review_policy", "verify", "delivery")
+_V4_TASK_OPTIONAL = ("after", "created_at_ms", "updated_at_ms") + \
+    _V4_TASK_STR_OPTIONAL + _V4_TASK_DICT_OPTIONAL
+
+
+def _v4_task_from_data(d) -> dict:
+    """canonical v4 task data → 记录 dict（写入/重放同闸 fail-closed；
+    类型严格：created/updated 须 int 且 bool 拒、after 须 list[str]、
+    字符串字段须 str、未知键一律拒）。"""
+    if not isinstance(d, dict):
+        raise TypeError("data 非对象")
+    keys = set(d)
+    if (not set(_V4_TASK_REQUIRED) <= keys
+            or keys - set(_V4_TASK_REQUIRED) - set(_V4_TASK_OPTIONAL)):
+        raise ValueError("v4 task 字段不符（必填缺席或未知键）")
+    for k in ("id", "state", "title", "goal", "owner_principal_id"):
+        if not isinstance(d[k], str):
+            raise ValueError(f"v4 task {k} 须 str")
+    if d["state"] not in _V4_TASK_STATES:
+        raise ValueError(f"v4 task state 非法: {d['state']!r}")
+    if type(d["version"]) is not int:
+        raise ValueError("v4 task version 须 int")
+    for k in ("created_at_ms", "updated_at_ms"):
+        if k in d and type(d[k]) is not int:
+            raise ValueError(f"v4 task {k} 须 int（bool 拒）")
+    for k in _V4_TASK_STR_OPTIONAL:
+        if k in d and not isinstance(d[k], str):
+            raise ValueError(f"v4 task {k} 须 str")
+    for k in _V4_TASK_DICT_OPTIONAL:
+        if k in d and not isinstance(d[k], dict):
+            raise ValueError(f"v4 task {k} 须对象 dict")
+    if "after" in d and not (isinstance(d["after"], list)
+                             and all(isinstance(x, str)
+                                     for x in d["after"])):
+        raise ValueError("v4 task after 须 list[str]（JSON 形，"
+                         "tuple 由 application 负责换算）")
+    return d
+
+
 def _cred_reg_from_data(d) -> dict | None:
     """canonical 凭据 data → 注册面 dict（tombstone→None）；错型/坏摘要
     形态抛错（重放面 fail-closed，Req: F151）。"""
@@ -482,6 +533,8 @@ _RE_V4_CRED4 = re.compile(
     rf"^objects/v4-credentials/{_H}/(?P<id>.+)/(?P<v>[0-9]{{20}})\.json$")
 _RE_V4_OP = re.compile(
     rf"^objects/v4-operations/{_H}/(?P<id>.+)/(?P<v>[0-9]{{20}})\.json$")
+_RE_V4_TASK = re.compile(
+    rf"^objects/v4-tasks/{_H}/(?P<id>.+)/(?P<v>[0-9]{{20}})\.json$")
 
 # Req: F315——v4 四版本族（重放统一折叠；kind 即对象头 kind）
 _V4_FAMILIES = ((_RE_V4_PRINCIPAL, "v4_principal", _v4_principal_from_data),
@@ -517,7 +570,8 @@ def _empty_state():
             "cursors": {}, "credentials": {}, "events": {}, "txs": {},
             "dedup": {}, "timers": {}, "timer_ents": {}, "cred_reg": {},
             "artifacts": {}, "approvals": {}, "v4_principals": {},
-            "v4_bindings": {}, "v4_credentials": {}, "v4_operations": {}}
+            "v4_bindings": {}, "v4_credentials": {}, "v4_operations": {},
+            "v4_tasks": {}}
 
 
 class GitStore:
@@ -761,6 +815,7 @@ class GitStore:
         tasks, receipts, cursors, creds, timer_ents, artifacts, approvals = (
             {}, {}, {}, {}, {}, {}, {})
         v4_principals, v4_bindings, v4_creds, v4_ops = {}, {}, {}, {}
+        v4_tasks = {}
         metas, bodies, events, txs = {}, {}, {}, {}
         obj_seqs = []
         for path, sha in entries.items():
@@ -859,6 +914,20 @@ class GitStore:
                 cur = approvals.get(m["id"])
                 if cur is None or int(m["v"]) > cur[0]:
                     approvals[m["id"]] = (int(m["v"]), ent)
+                continue
+            m = _RE_V4_TASK.match(path)
+            if m:  # Req: F327 v4 task 全版本族（内存 id→{version:data}
+                # 全版本驻留，不折叠；data id/version 与路径一致性 fail-closed）
+                obj = checked(obj_of(sha, path), path, "v4_task", m["id"],
+                              int(m["v"]), m.group(1))
+                obj_seqs.append(obj["seq"])
+                try:
+                    ent = _v4_task_from_data(obj["data"])
+                except (TypeError, KeyError, ValueError) as exc:
+                    bad(path, f"v4_task 实体还原失败: {exc}")
+                if ent["id"] != m["id"] or ent["version"] != int(m["v"]):
+                    bad(path, "v4_task data id/version 与路径不符")
+                v4_tasks.setdefault(m["id"], {})[int(m["v"])] = ent
                 continue
             v4m = next(((kind, m, parse)
                         for rex, kind, parse in _V4_FAMILIES
@@ -968,7 +1037,8 @@ class GitStore:
                       "v4_principals": v4_principals,
                       "v4_bindings": v4_bindings,
                       "v4_credentials": v4_creds,
-                      "v4_operations": v4_ops}
+                      "v4_operations": v4_ops,
+                      "v4_tasks": v4_tasks}
         for key, top in (("message", max(messages, default=0)),
                          ("event", max(events, default=0)),
                          ("artifact", max(artifacts, default=0)),
@@ -984,6 +1054,9 @@ class GitStore:
             for ident, (v, _e) in table.items():
                 k = (kind, str(ident))
                 self._vhwm[k] = max(self._vhwm.get(k, 0), v)
+        for tid, vers in v4_tasks.items():  # Req: F327 全版本驻留高水位
+            k = ("v4_task", str(tid))
+            self._vhwm[k] = max(self._vhwm.get(k, 0), max(vers))
 
     # ---- UoW（单一写者＋守卫＋overlay）----
 
@@ -1001,7 +1074,7 @@ class GitStore:
                         "timer_ents": {}, "cred_reg": {}, "artifacts": {},
                         "approvals": {}, "v4_principals": {},
                         "v4_bindings": {}, "v4_credentials": {},
-                        "v4_operations": {}}
+                        "v4_operations": {}, "v4_tasks": {}}
             self._owner = threading.get_ident()
             try:
                 self._install_guard()
@@ -1088,6 +1161,9 @@ class GitStore:
                     f"{_safe(ident)}/{_v(version)}.json")
         if kind == "v4_operation":
             return (f"objects/v4-operations/{_bucket(_safe(ident))}/"
+                    f"{_safe(ident)}/{_v(version)}.json")
+        if kind == "v4_task":
+            return (f"objects/v4-tasks/{_bucket(_safe(ident))}/"
                     f"{_safe(ident)}/{_v(version)}.json")
         if kind == "artifact":
             return f"objects/artifacts/{_bucket(ident)}/{_v(ident)}.json"
@@ -1179,6 +1255,14 @@ class GitStore:
                     "v4_principals", "v4_bindings", "v4_credentials",
                     "v4_operations"):
             ns[key] = {**s[key], **ov[key]} if ov[key] else s[key]
+        if ov["v4_tasks"]:  # Req: F327 全版本驻留——per-task 按版本合并
+            # （非最新胜出替换，否则提交后丢历史版本）
+            ns["v4_tasks"] = dict(s["v4_tasks"])
+            for tid, vers in ov["v4_tasks"].items():
+                ns["v4_tasks"][tid] = {**s["v4_tasks"].get(tid, {}),
+                                       **vers}
+        else:
+            ns["v4_tasks"] = s["v4_tasks"]
         self._snap = ns
 
     # ---- 标识符/版本分配（高水位只升不降）----
@@ -1823,6 +1907,77 @@ class GitStore:
         return [dict(b) for _, (_, b) in
                 sorted(self._v4_all_view("v4_bindings").items(),
                        key=lambda kv: kv[0])]
+
+    # ---- Req: F327——v4 task 全版本快照面（历史不可变追加）----
+
+    def _v4_task_versions_view(self, tid):
+        """committed∪overlay 按 store_version 合并（overlay 同版本优先）。"""
+        merged = dict(self._snap["v4_tasks"].get(tid, {}))
+        if self._in_uow():
+            merged.update(self._ov["v4_tasks"].get(tid, {}))
+        return merged
+
+    def put_task_v4(self, data) -> dict:
+        """v4 task 快照入账：版本由 store 派号（输入须完整 dict 且
+        version=0＝待分配、非 0 拒；弃单/CAS 跳号可接受不重号）；契约
+        内联校验（写入/重放同闸 fail-closed），历史版本不可变追加。"""
+        self._require_uow()
+        if (not isinstance(data, dict) or type(data.get("version")) is not int
+                or data["version"] != 0):
+            raise StorageError("data 须完整 dict 且 version=0"
+                               "（版本由 store 分配，非 0 拒）")
+        try:  # 深拷贝与契约同闸（不可深拷贝值拒为专用错）；嵌套 dict
+            # 内容须 JSON 往返不变（同 put_operation 口径：set/混合键→
+            # 提交期裸 TypeError、tuple/int 键→重放形状漂移）
+            stored = copy.deepcopy(data)
+            _v4_task_from_data(stored)
+            raw = json.dumps(stored, ensure_ascii=False,
+                             sort_keys=True).encode("utf-8")  # 同 _obj_bytes
+            if json.loads(raw) != stored:
+                raise ValueError("v4 task data 须 JSON 往返不变")
+        except (TypeError, ValueError) as exc:
+            raise StorageError(str(exc))
+        tid = _v4_seg(stored["id"])
+        cur = self._v4_task_versions_view(tid)
+        fv = max(cur, default=0)
+        v = self._alloc_version("v4_task", tid, fv)
+        stored["version"] = v
+        self._ov["v4_tasks"].setdefault(tid, {})[v] = stored
+        self._ov["writes"].append(_Write("put_task_v4", "v4_task", tid, v,
+                                         stored, from_version=fv))
+        return copy.deepcopy(stored)
+
+    def get_task_v4(self, task_id):
+        """最新版本快照（max(version) 派生），深拷贝；缺席 None。"""
+        vers = self._v4_task_versions_view(task_id)
+        if not vers:
+            return None
+        return copy.deepcopy(vers[max(vers)])
+
+    def tasks_v4_all(self):
+        """每 task 最新版本只读投影（id 排序，深拷贝；基线∪overlay）。"""
+        merged = dict(self._snap["v4_tasks"])
+        if self._in_uow():
+            for tid, vers in self._ov["v4_tasks"].items():
+                merged[tid] = {**merged.get(tid, {}), **vers}
+        return [copy.deepcopy(vers[max(vers)])
+                for _, vers in sorted(merged.items())]
+
+    def task_v4_versions(self, task_id):
+        """历史索引投影（version/state/updated_at_ms，store 版本升序；
+        committed∪overlay 去重合并）。"""
+        vers = self._v4_task_versions_view(task_id)
+        return [{"version": v, "state": vers[v]["state"],
+                 "updated_at_ms": vers[v].get("updated_at_ms")}
+                for v in sorted(vers)]
+
+    def task_v4_at_version(self, task_id, version):
+        """精确历史快照（深拷贝）；版本/任务缺席 None（version 须 int，
+        bool 拒）。"""
+        if type(version) is not int:
+            return None
+        ent = self._v4_task_versions_view(task_id).get(version)
+        return copy.deepcopy(ent) if ent is not None else None
 
     # ---- events（seq 全局单流派号）----
 
