@@ -12,8 +12,14 @@ from agorad.model.identity import (
     validate_bind,
     worker_principal_for_task,
 )
+from agorad.model.task import (
+    TaskCreateSpec, TaskResource, TaskState, can_update_field,
+    transition_task, validate_after,
+)
 
 __all__ = ["Principal", "Role", "SessionBinding",
            "can_execute_approval", "can_reply_approval",
            "escalation_target", "validate_bind",
-           "worker_principal_for_task"]
+           "worker_principal_for_task",
+           "TaskCreateSpec", "TaskResource", "TaskState",
+           "can_update_field", "transition_task", "validate_after"]
