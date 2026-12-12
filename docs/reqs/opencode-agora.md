@@ -337,6 +337,7 @@ v2 全新开发，无数据迁移：任务状态从零开始。`~/plaza` wiki �
 - F307 编排单 regress 行：全量回归只在收尾单跑一次（2026-12-12） → entries/F307.md
 - F308 派发分解失衡收口落盘：技能／README／知识库与代码一致（2026-12-12） → entries/F308.md
 - F310 遗留项处置弧收尾沉淀：知识页 ingest＋未收口清单对现状（2026-12-12） → entries/F310.md
+- F311 死代码清除：12 个零生产调用方函数与方法＋审批状态机死态死入口（2026-12-12） → entries/F311.md
 - ag-1488c5 审批 outcome 回流闭环——派发方代执行写回 pending→executed＋登记方回流（2026-12-08，HXNativeApp 三案三现） → entries/ag-1488c5.md
 - ag-419ad3 board_tui 桶归属口径对齐服务端——失败桶漂移修复（2026-11-30） → entries/ag-419ad3.md
 - ag-49312d 合并门基线语义——本地严格落后取 origin 基线＋push 直通（收编，2026-11-03，主树累计评审 H-5，8e41a21） → entries/ag-49312d.md
