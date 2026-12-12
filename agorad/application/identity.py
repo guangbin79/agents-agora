@@ -49,6 +49,8 @@ class IdentityStore(Protocol):
     def put_session_binding(self, principal_id, session_id, version,
                             active=True): ...             # Req: F321
     def session_binding_for_session(self, session_id): ...  # Req: F321
+    def credentials_v4_all(self): ...                     # Req: F323
+    def session_bindings_all(self): ...                   # Req: F323
     def uow(self): ...  # Req: F319——bootstrap/worker 签发真实调用面
 
 
@@ -336,6 +338,69 @@ class IdentityService:
     def last_contact(self, principal_id):
         """读 last_contact（易失）：缺席 None。"""
         return self._contacts.get(principal_id)
+
+    # ---- v4 元数据查询（Req: F323——scope 过滤在服务，零 token 零摘要） ----
+
+    @staticmethod
+    def _credential_meta(rec: CredentialV4) -> dict:
+        return {"principal_id": rec.principal_id,
+                "session_id": rec.session_id, "role": rec.role,
+                "version": rec.version, "created_at_ms": rec.created_at_ms,
+                "revoked_at_ms": rec.revoked_at_ms}
+
+    def _scope_gate(self, actor_principal_id, actor_role, principal_id):
+        """非 root 仅自身资源；越权 unauthorized（root 全能力放行）。"""
+        if actor_role != "root" and actor_principal_id != principal_id:
+            raise ApiError(code="unauthorized",
+                           message="非 root 仅可查自身资源")
+        return _v4_seg(principal_id)
+
+    def _scoped_rows(self, rows, actor_principal_id, actor_role,
+                     principal_id):
+        """列表 scope 过滤：非 root 强制自身；root 可选 principal 过滤。"""
+        if actor_role == "root":
+            pid = _v4_seg(principal_id) if principal_id is not None else None
+        else:
+            pid = _v4_seg(actor_principal_id)
+            if principal_id is not None and principal_id != pid:
+                raise ApiError(code="unauthorized",
+                               message="非 root 仅可查自身资源")
+        return ([r for r in rows if r["principal_id"] == pid]
+                if pid is not None else rows)
+
+    def get_credential(self, actor_principal_id, actor_role, principal_id,
+                       session_id) -> dict:
+        pid = self._scope_gate(actor_principal_id, actor_role, principal_id)
+        _sess_seg(session_id)  # 形状闸（None=root 牌合法）
+        for rec in self._store.credentials_v4_all():
+            if (rec.principal_id == pid
+                    and rec.session_id == session_id):
+                return self._credential_meta(rec)
+        raise ApiError(code="not_found",
+                       message=f"credential 不存在: {pid}/{session_id}")
+
+    def list_credentials(self, actor_principal_id, actor_role,
+                         principal_id=None) -> dict:
+        rows = [self._credential_meta(rec)
+                for rec in self._store.credentials_v4_all()]
+        return {"credentials": self._scoped_rows(rows, actor_principal_id,
+                                                 actor_role, principal_id)}
+
+    def get_binding(self, actor_principal_id, actor_role,
+                    principal_id) -> dict:
+        pid = self._scope_gate(actor_principal_id, actor_role, principal_id)
+        row = self._store.get_session_binding(pid)
+        if row is None:
+            raise ApiError(code="not_found",
+                           message=f"binding 不存在: {pid}")
+        return dict(row)
+
+    def list_bindings(self, actor_principal_id, actor_role,
+                      principal_id=None) -> dict:
+        rows = self._scoped_rows(self._store.session_bindings_all(),
+                                 actor_principal_id, actor_role,
+                                 principal_id)
+        return {"bindings": rows}
 
     def _view(self, rec: CredentialV4, pointer_file, token_file):
         return CredentialView(principal_id=rec.principal_id,

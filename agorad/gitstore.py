@@ -1811,6 +1811,19 @@ class GitStore:
                 f"同 session 命中多个 active binding: {session_id!r}")
         return hits[0] if hits else None
 
+    def credentials_v4_all(self):
+        """全量 v4 credential 只读投影（Req: F323）：含墓碑（revoked_at_ms
+        在案可审计），ident 排序稳定；零 UoW 依赖（基线∪overlay 读）。"""
+        return [rec for _, (_, rec) in
+                sorted(self._v4_all_view("v4_credentials").items(),
+                       key=lambda kv: kv[0])]
+
+    def session_bindings_all(self):
+        """全量 session binding 只读投影（Req: F323）：ident 排序稳定。"""
+        return [dict(b) for _, (_, b) in
+                sorted(self._v4_all_view("v4_bindings").items(),
+                       key=lambda kv: kv[0])]
+
     # ---- events（seq 全局单流派号）----
 
     def append_event(self, ev: Event) -> Event:

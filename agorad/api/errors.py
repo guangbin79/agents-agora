@@ -20,6 +20,20 @@ ERROR_HTTP = {
     "internal": 500,
 }
 
+# Req: F323——MCP JSON-RPC 单源映射（timeout/unavailable 不在表内：
+# 由 MCP 壳按传输层故障统一映射 -32000，服务端两码不出 HTTP 面）。
+ERROR_MCP = {
+    "invalid_argument": -32602,
+    "unauthenticated": -32001,
+    "unauthorized": -32003,
+    "not_found": -32004,
+    "conflict": -32009,
+    "version_conflict": -32009,
+    "idempotency_conflict": -32009,
+    "state_conflict": -32009,
+    "internal": -32603,
+}
+
 
 @dataclass(frozen=True)
 class ApiError(Exception):

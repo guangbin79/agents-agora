@@ -1,0 +1,327 @@
+"""agorad.transport.http_v4 — API v4 身份面 HTTP 薄传输（Req: F323）。
+
+表驱动 ActionSpec 注册（agorad.api.catalog）＋统一信封（agorad.api.envelope）
+＋ERROR_HTTP 状态映射；鉴权＝Authorization: Bearer token＋X-Agora-Session-Id。
+仅测试装配面（make_test_server）：不接生产入口、零第三方依赖。
+"""
+import dataclasses
+import http.server
+import json
+
+from agorad.api import (API_VERSION, ActionSpec, ApiCatalog, ApiError,
+                        failure, parse_request, success)
+from agorad.access.credential_files_v4 import SecretFileError
+
+_S = {"type": "string"}
+_SN = {"type": ["string", "null"]}
+_I = {"type": "integer"}
+_ANY = ("root", "dispatcher", "worker")
+
+
+def _schema(*required, **props):
+    return {"type": "object", "properties": props, "required": list(required)}
+
+
+_SCHEMA_ISSUE = _schema("role", role=_S, principal_id=_SN, session_id=_SN)
+_SCHEMA_GET_CRED = _schema("principal_id", "session_id",
+                           principal_id=_S, session_id=_SN)
+_SCHEMA_LIST = _schema(principal_id=_SN)
+_SCHEMA_BIND = _schema("principal_id", "session_id",
+                       "expected_binding_version", "pointer_file",
+                       principal_id=_S, session_id=_S,
+                       expected_binding_version=_I, pointer_file=_S)
+_SCHEMA_GET_BIND = _schema("principal_id", principal_id=_S)
+_SCHEMA_REVOKE = _schema("principal_id", principal_id=_S, session_id=_SN)
+_SCHEMA_EMPTY = _schema()
+
+# (resource, action, mutation, telemetry, roles, scope, schema, handler)——
+# catalog 与 handler 同源注册，「路由均在 catalog」由构造即成立。
+_SPECS = (
+    ("credential", "issue", True, False, ("root",), "global",
+     _SCHEMA_ISSUE, "_h_credential_issue"),
+    ("credential", "get", False, False, _ANY, "own",
+     _SCHEMA_GET_CRED, "_h_credential_get"),
+    ("credential", "list", False, False, _ANY, "own",
+     _SCHEMA_LIST, "_h_credential_list"),
+    ("credential", "rotate_root", True, False, ("root",), "global",
+     _SCHEMA_EMPTY, "_h_credential_rotate_root"),
+    ("session", "bind", True, False, _ANY, "own",
+     _SCHEMA_BIND, "_h_session_bind"),
+    ("session", "get", False, False, _ANY, "own",
+     _SCHEMA_GET_BIND, "_h_session_get"),
+    ("session", "list", False, False, _ANY, "own",
+     _SCHEMA_LIST, "_h_session_list"),
+    ("session", "revoke", True, False, _ANY, "own",
+     _SCHEMA_REVOKE, "_h_session_revoke"),
+    ("session", "heartbeat", False, True, _ANY, "own",
+     _SCHEMA_EMPTY, "_h_session_heartbeat"),
+    ("system", "status", False, False, _ANY, "global",
+     _SCHEMA_EMPTY, "_h_system_status"),
+)
+_ACTION_TABLE = tuple(
+    (ActionSpec(resource=r, action=a, entry=r, mutation=m, telemetry=t,
+                roles=roles, scope=s, request_schema=sch), h)
+    for r, a, m, t, roles, s, sch, h in _SPECS)
+
+
+def _default_status():
+    """缺省测试值（不伪造生产来源，真实值经构造注入）。"""
+    return {"config_version": 1, "review_mode": "verify_only",
+            "enforce_on": False, "health": "ok"}
+
+
+def _type_ok(want, value):
+    if want == "string":
+        return isinstance(value, str)
+    if want == "integer":
+        return isinstance(value, int) and not isinstance(value, bool)
+    if want == "boolean":
+        return isinstance(value, bool)
+    if want == "null":
+        return value is None
+    return True  # object/array/number 不严检（业务层守）
+
+
+def _validate_params(spec, params):
+    """request_schema 严检：未知键/缺必填/型不符一律 invalid_argument。"""
+    props = spec.request_schema.get("properties", {})
+    unknown = [k for k in params if k not in props]
+    if unknown:
+        raise ApiError(code="invalid_argument",
+                       message=f"未知 params 键: {', '.join(sorted(unknown))}")
+    missing = [k for k in spec.request_schema.get("required", ())
+               if k not in params]
+    if missing:
+        raise ApiError(code="invalid_argument",
+                       message=f"缺 params 键: {', '.join(missing)}")
+    for key, value in params.items():
+        want = props[key].get("type", "string")
+        if not any(_type_ok(t, value) for t in
+                   (want if isinstance(want, list) else (want,))):
+            raise ApiError(code="invalid_argument",
+                           message=f"params.{key} 型不符")
+
+
+def _require_auth(auth):
+    if auth is None:
+        raise ApiError(code="unauthenticated", message="缺 bearer 或牌无效")
+    return auth
+
+
+def _require_root(auth):
+    auth = _require_auth(auth)
+    if auth["role"] != "root":
+        raise ApiError(code="unauthorized", message="仅 root 可执行")
+    return auth
+
+
+class IdentityHttpV4:
+    """API v4 身份面应用芯：catalog 注册＋信封分派（传输无关）。"""
+
+    def __init__(self, service, *, store, home, status_provider=None):
+        self._service = service
+        self._store = store
+        self._home = str(home)
+        self.status_provider = status_provider or _default_status
+        self.catalog = ApiCatalog()
+        self._specs = {}
+        self._handlers = {}
+        for spec, handler in _ACTION_TABLE:
+            self.catalog.register(spec)
+            self._specs[(spec.resource, spec.action)] = spec
+            self._handlers[(spec.resource, spec.action)] = getattr(self,
+                                                                   handler)
+
+    def catalog_document(self):
+        return self.catalog.catalog_document()
+
+    def handle(self, resource, action, raw, *, token=None, session_id=None):
+        """路由＋统一信封：返回 (http_status, envelope)。合法 request_id
+        永不丢（解析成功后任何错误路径均回显）。"""
+        handler = self._handlers.get((resource, action))
+        if handler is None:
+            err = ApiError(code="not_found",
+                           message=f"无此动作: {resource}.{action}")
+            return err.http_status, failure(err)
+        request_id = None
+        try:
+            spec = self._specs[(resource, action)]
+            req = parse_request(raw, spec.mutation)
+            request_id = req.request_id
+            if "_token" in req.params or "_sid" in req.params:
+                raise ApiError(code="invalid_argument",
+                               message="_token/_sid 不得混入业务 params")
+            auth = (self._service.authenticate(token, session_id)
+                    if token else None)
+            return 200, success(req.request_id,
+                                handler(spec, auth, req, token, session_id))
+        except SecretFileError as err:  # pointer 闸（缺/坏/过期/越白名单）
+            err = ApiError(code="invalid_argument", message=str(err))
+            return err.http_status, failure(err, request_id)
+        except ApiError as err:
+            return err.http_status, failure(err, request_id)
+        except Exception as err:  # 兜底：带因 500，不让连接静默断
+            err2 = ApiError(code="internal", message=str(err))
+            return err2.http_status, failure(err2, request_id)
+
+    # ---- 动作处理器（签名统一：spec/auth/req/token/session_id） ----
+
+    def _h_credential_issue(self, spec, auth, req, token, session_id):
+        actor = _require_root(auth)
+        _validate_params(spec, req.params)
+        role, pid = req.params.get("role"), req.params.get("principal_id")
+        if role == "dispatcher":
+            sid = req.params.get("session_id")
+            if not sid:
+                raise ApiError(code="invalid_argument",
+                               message="role=dispatcher 须具名 session_id")
+            view = self._service.issue_dispatcher(
+                actor["principal_id"], "root", pid, sid, req.operation_id)
+        elif role == "root":
+            view = self._service.issue_root(
+                actor["principal_id"], "root", pid, req.operation_id)
+        else:
+            raise ApiError(code="invalid_argument",
+                           message="role 须 dispatcher|root"
+                                   "（worker 签发仅内部入口）")
+        return dataclasses.asdict(view)
+
+    def _scoped(self, spec, auth, req, fn, *keys):
+        """读面公共壳：鉴权＋严检＋服务 scope 过滤委托。"""
+        actor = _require_auth(auth)
+        _validate_params(spec, req.params)
+        return fn(actor["principal_id"], actor["role"],
+                  *(req.params.get(k) for k in keys))
+
+    def _h_credential_get(self, spec, auth, req, token, session_id):
+        return self._scoped(spec, auth, req, self._service.get_credential,
+                            "principal_id", "session_id")
+
+    def _h_credential_list(self, spec, auth, req, token, session_id):
+        return self._scoped(spec, auth, req, self._service.list_credentials,
+                            "principal_id")
+
+    def _h_credential_rotate_root(self, spec, auth, req, token, session_id):
+        _validate_params(spec, req.params)
+        actor = _require_root(auth)
+        view = self._service.rotate_root(actor["principal_id"], "root",
+                                         req.operation_id)
+        return dataclasses.asdict(view)
+
+    def _h_session_bind(self, spec, auth, req, token, session_id):
+        _validate_params(spec, req.params)
+        p = req.params
+        pid = p["principal_id"]
+        row = self._store.get_principal(pid)
+        if row is None:
+            raise ApiError(code="not_found", message=f"principal 不存在: {pid}")
+        if row["role"] == "root":  # 一律 state_conflict（先于 bearer 分支）
+            raise ApiError(code="state_conflict",
+                           message="target role=root 不可绑定")
+        if auth is not None and auth["role"] == "root":
+            actor_pid, actor_role = auth["principal_id"], "root"  # delegated
+        elif auth is not None:
+            if auth["principal_id"] != pid:
+                raise ApiError(code="unauthorized", message="非 root 仅可自绑")
+            actor_pid, actor_role = auth["principal_id"], auth["role"]
+        elif row["role"] == "worker":  # 首绑特殊：pointer 自证
+            actor_pid, actor_role = pid, "worker"
+        else:
+            raise ApiError(code="unauthenticated",
+                           message="绑定须有效 root bearer")
+        return self._service.bind(pid, p["session_id"],
+                                  p["expected_binding_version"],
+                                  p["pointer_file"], actor_pid, actor_role,
+                                  req.operation_id)
+
+    def _h_session_get(self, spec, auth, req, token, session_id):
+        return self._scoped(spec, auth, req, self._service.get_binding,
+                            "principal_id")
+
+    def _h_session_list(self, spec, auth, req, token, session_id):
+        return self._scoped(spec, auth, req, self._service.list_bindings,
+                            "principal_id")
+
+    def _h_session_revoke(self, spec, auth, req, token, session_id):
+        actor = _require_auth(auth)
+        _validate_params(spec, req.params)
+        return self._service.revoke_session(
+            req.params["principal_id"], req.params.get("session_id"),
+            actor["principal_id"], actor["role"], req.operation_id)
+
+    def _h_session_heartbeat(self, spec, auth, req, token, session_id):
+        actor = _require_auth(auth)
+        _validate_params(spec, req.params)
+        contact = self._service.heartbeat(token, session_id)
+        if contact is None:
+            raise ApiError(code="unauthenticated", message="缺 bearer 或牌无效")
+        return {"principal_id": actor["principal_id"], "last_contact": contact}
+
+    def _h_system_status(self, spec, auth, req, token, session_id):
+        _require_auth(auth)
+        _validate_params(spec, req.params)
+        out = dict(self.status_provider())
+        out.update({"ok": True, "api_version": API_VERSION,
+                    "catalog_version":
+                    self.catalog.catalog_document()["catalog_version"],
+                    "home": self._home})
+        return out
+
+
+class _V4Handler(http.server.BaseHTTPRequestHandler):
+    app = None  # make_test_server 注入
+
+    def log_message(self, *args):  # 测试静默
+        pass
+
+    def _send(self, status, payload):
+        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _bearer(self):
+        value = self.headers.get("Authorization", "")
+        return value[7:] if value.startswith("Bearer ") else None
+
+    def do_GET(self):
+        path = self.path.split("?", 1)[0]
+        if path == "/api/v4/catalog":  # 公开元数据面（零鉴权）
+            self._send(200, self.app.catalog_document())
+            return
+        err = ApiError(code="not_found", message=f"无此资源: {path}")
+        self._send(err.http_status, failure(err))
+
+    def do_POST(self):
+        parts = [p for p in self.path.split("?", 1)[0].split("/") if p]
+        if len(parts) != 4 or parts[0] != "api" or parts[1] != "v4":
+            err = ApiError(code="not_found",
+                           message=f"无此资源: {self.path}")  # legacy 同 404
+            self._send(err.http_status, failure(err))
+            return
+        try:
+            n = int(self.headers.get("Content-Length", 0))
+            raw = json.loads(self.rfile.read(n) or b"null")
+        except (ValueError, OSError):
+            err = ApiError(code="invalid_argument", message="坏 JSON 请求体")
+            self._send(err.http_status, failure(err))
+            return
+        status, env = self.app.handle(
+            parts[2], parts[3], raw, token=self._bearer(),
+            session_id=self.headers.get("X-Agora-Session-Id") or None)
+        self._send(status, env)
+
+
+def make_test_server(app, host="127.0.0.1", port=0):
+    """仅测试装配面（Req: F323）：ThreadingHTTPServer，零生产接线。"""
+    import threading
+
+    class Handler(_V4Handler):
+        pass
+
+    Handler.app = app
+    server = http.server.ThreadingHTTPServer((host, port), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server
