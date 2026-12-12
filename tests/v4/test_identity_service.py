@@ -309,8 +309,9 @@ class TestSecretDigestPathsF319(_Base):
         r2 = self.svc.rotate_root(BOOT, "root", "op-r2")
         self.assertFalse(  # r1 digest 目录已清，死 token 零滞留
             (self.home.path / Path(r1.token_file).parent).exists())
-        self.assertEqual(  # live 内容跨读不变
-            self._read(r2.token_file), self._read(r2.token_file))
+        self.assertEqual(  # live secret 仍在且内容未变：store 摘要↔磁盘互证
+            self._live(BOOT).token_sha256,
+            hashlib.sha256(self._read(r2.token_file)).hexdigest())
         self.assertEqual(self._leaf_dirs(), [str(Path(r2.token_file).parent)])
         self.assertEqual(
             self.svc.revoke_session(BOOT, None, BOOT, "root", "op-rv1"),
