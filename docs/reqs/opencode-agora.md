@@ -348,6 +348,7 @@ v2 全新开发，无数据迁移：任务状态从零开始。`~/plaza` wiki �
 - F319 凭据 secret 目录按 token 摘要派生——rotate/revoke 漂移收口（2026-12-12） → entries/F319.md
 - F320 token 认证与绑定前辅助能力——authenticate/replay/read_pointer 查表面（2026-12-13） → entries/F320.md
 - F321 session.bind/heartbeat/redispatch 与 digest pointer 路径兼容（2026-12-13） → entries/F321.md
+- F322 bind UoW 内 credential 活性＋摘要复核——堵预检后并发 revoke 死绑定竞窗（2026-12-13） → entries/F322.md
 - ag-1488c5 审批 outcome 回流闭环——派发方代执行写回 pending→executed＋登记方回流（2026-12-08，HXNativeApp 三案三现） → entries/ag-1488c5.md
 - ag-419ad3 board_tui 桶归属口径对齐服务端——失败桶漂移修复（2026-11-30） → entries/ag-419ad3.md
 - ag-49312d 合并门基线语义——本地严格落后取 origin 基线＋push 直通（收编，2026-11-03，主树累计评审 H-5，8e41a21） → entries/ag-49312d.md
