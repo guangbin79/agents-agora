@@ -86,16 +86,33 @@ class OperationService:
         self._store = store
         self._clock = clock or (lambda: int(time.time() * 1000))
 
+    def _probe(self, action, principal_id, operation_id,
+               canonical) -> Optional[OperationResult]:
+        """外层快速读共享体：无记录 None（零 UoW 零 mutate）。"""
+        hit = self._store.get_operation(principal_id, action, operation_id)
+        if hit is None:
+            return None
+        return self._replay(hit, canonical)
+
+    def replay(self, action: str, principal_id: str, operation_id: str,
+               payload: Any, expected_version: Optional[int]
+               ) -> Optional[OperationResult]:
+        """只读重放探针（Req: F320）：复用同一 canonical 与外层快速读；
+        无记录返回 None（不调 mutate、不进 UoW）；同键同 canonical 返首
+        result/replayed=True/effect_count=0，不同抛 idempotency_conflict。"""
+        return self._probe(action, principal_id, operation_id,
+                           _canonical(payload, expected_version))
+
     def execute(self, action: str, principal_id: str, operation_id: str,
                 payload: Any, expected_version: Optional[int],
                 current_version: Callable[[], Optional[int]],
                 mutate: Callable[[], dict]) -> OperationResult:
-        """同键同 canonical 直接重放（不触 mutate）；否则 UoW 内复核后
-        单次 mutate＋put_operation 同事务落账。"""
+        """同键同 canonical 直接重放（复用 replay，不触 mutate）；否则
+        UoW 内复核后单次 mutate＋put_operation 同事务落账。"""
         canonical = _canonical(payload, expected_version)
-        hit = self._store.get_operation(principal_id, action, operation_id)
-        if hit is not None:  # 外层仅快速读：已提交基线的零副作用重放/拒
-            return self._replay(hit, canonical)
+        pre = self._probe(action, principal_id, operation_id, canonical)
+        if pre is not None:
+            return pre
         try:
             with self._store.uow():
                 return self._run(action, principal_id, operation_id,

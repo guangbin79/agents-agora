@@ -121,6 +121,68 @@ class TestFastReplay(_Base):
         self.assertIsInstance(self.store, OperationStore)
 
 
+class _NoUow:
+    """UoW 计数壳：replay/execute 重放路径不得进 UoW（外层快速读直连）。"""
+
+    def __init__(self, inner):
+        self.inner = inner
+        self.uow_calls = 0
+
+    def uow(self):
+        self.uow_calls += 1
+        return self.inner.uow()
+
+    def get_operation(self, *a):
+        return self.inner.get_operation(*a)
+
+    def put_operation(self, rec):
+        return self.inner.put_operation(rec)
+
+
+class TestReplayHelper(_Base):
+    def test_replay_none_when_no_record(self):  # Req: F320
+        gate = _NoUow(self.store)
+        svc = OperationService(gate, clock=lambda: self.clock_ms)
+        self.assertIsNone(svc.replay(action="bind", principal_id="pr-1",
+                                     operation_id="op-1", payload={"a": 1},
+                                     expected_version=None))
+        self.assertEqual(gate.uow_calls, 0)  # 无记录零 UoW 零 mutate
+        self.assertIsNone(self.store.get_operation("pr-1", "bind", "op-1"))
+
+    def test_replay_after_execute_returns_first_result(self):  # Req: F320
+        calls = []
+        out = self._run(mutate=lambda: calls.append(1) or {"n": 1})
+        self.assertEqual((out.replayed, out.effect_count), (False, 1))
+        r = self.svc.replay(action="bind", principal_id="pr-1",
+                            operation_id="op-1", payload={"a": 1},
+                            expected_version=None)
+        self.assertEqual((r.replayed, r.effect_count, r.result),
+                         (True, 0, {"n": 1}))
+        self.assertEqual(calls, [1])  # 不二次执行
+
+    def test_replay_drift_conflict(self):  # Req: F320
+        self._run(expected=None)
+        base = dict(action="bind", principal_id="pr-1", operation_id="op-1")
+        for kw in (dict(base, payload={"a": 2}, expected_version=None),
+                   dict(base, payload={"a": 1}, expected_version=7)):
+            with self.subTest(kw=kw):
+                with self.assertRaises(ApiError) as ctx:
+                    self.svc.replay(**kw)
+                self.assertEqual(ctx.exception.code, "idempotency_conflict")
+
+    def test_execute_reuses_replay_zero_uow_on_replay(self):  # Req: F320
+        gate = _NoUow(self.store)
+        svc = OperationService(gate, clock=lambda: self.clock_ms)
+        calls = []
+        mutate = lambda: calls.append(1) or {"ok": True}  # noqa: E731
+        self._run(svc=svc, mutate=mutate)
+        self.assertEqual(gate.uow_calls, 1)  # 新执行恰一次 UoW
+        out = self._run(svc=svc, mutate=mutate)
+        self.assertEqual((out.replayed, out.effect_count), (True, 0))
+        self.assertEqual(calls, [1])
+        self.assertEqual(gate.uow_calls, 1)  # execute 复用 replay：重放零 UoW
+
+
 class TestVersionGate(_Base):
     def test_version_conflict_zero_side_effect(self):  # Req: F317
         calls = []

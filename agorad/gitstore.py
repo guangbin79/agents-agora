@@ -1778,6 +1778,39 @@ class GitStore:
         cur = self._v4_view("v4_operations", ident)
         return cur[1] if cur is not None else None
 
+    def _v4_all_view(self, ov_key):
+        """全键 merged 视图：已提交基线∪UoW overlay（读己之写）。"""
+        merged = dict(self._snap[ov_key])
+        if self._in_uow():
+            merged.update(self._ov[ov_key])
+        return merged
+
+    def credential_v4_for_token(self, token_sha256):
+        """按摘要找 live credential（Req: F320）：revoked 不返、无命中
+        None；同摘要命中多个 live 抛 StorageError（禁按版本/插入序猜）。"""
+        if not isinstance(token_sha256, str) \
+                or not _RE_SHA256.fullmatch(token_sha256):
+            raise StorageError("token_sha256 须 64 位 hex 摘要")
+        hits = [rec for _, rec in self._v4_all_view("v4_credentials").values()
+                if rec.revoked_at_ms is None
+                and rec.token_sha256 == token_sha256]
+        if len(hits) > 1:
+            raise StorageError(
+                f"同摘要命中多个 live credential: {token_sha256[:16]}…")
+        return hits[0] if hits else None
+
+    def session_binding_for_session(self, session_id):
+        """按 session 找 active binding（Req: F320）：无命中 None；同
+        session 多个 active 抛 StorageError（违反唯一占用，禁猜）。"""
+        if not isinstance(session_id, str) or not session_id:
+            raise StorageError("session_id 须非空 str")
+        hits = [dict(b) for _, b in self._v4_all_view("v4_bindings").values()
+                if b["active"] and b["session_id"] == session_id]
+        if len(hits) > 1:
+            raise StorageError(
+                f"同 session 命中多个 active binding: {session_id!r}")
+        return hits[0] if hits else None
+
     # ---- events（seq 全局单流派号）----
 
     def append_event(self, ev: Event) -> Event:

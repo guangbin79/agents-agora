@@ -143,7 +143,8 @@ def issue_secret(home, principal_id, session_id, role: str,
 
 
 def _validated_pointer(home, pointer_file, principal_id, session_id):
-    """读并校验指针（形状/归属/过期/token 键位白名单）→ (dict, 全路径)。"""
+    """读并校验指针（形状/归属/过期/token 键位白名单）——返回值仅供
+    内部读用，调用方不得消费（Req: F320 起 read/consume 共用本闸）。"""
     _safe_rel(pointer_file)
     full = os.path.join(home, pointer_file)
     try:
@@ -168,14 +169,15 @@ def _validated_pointer(home, pointer_file, principal_id, session_id):
     if d["expires_at_ms"] <= int(time.time() * 1000):
         raise SecretFileError("pointer_expired",
                               f"指针已于 {d['expires_at_ms']} 过期")
-    return full
+    return full  # 内部读用；调用方勿消费（consume 自行 join 同值路径）
 
 
-def consume_pointer(home, pointer_file, principal_id, session_id) -> SecretIssue:
-    """一次性消费：校验通过读取 token 并删指针；二次消费＝pointer_missing。"""
+def read_pointer(home, pointer_file, principal_id, session_id) -> SecretIssue:
+    """非消费读取（Req: F320）：与 consume_pointer 共用同一套校验
+    （常规文件/O_NOFOLLOW/形状/归属/过期/token_file 白名单），指针保留
+    可重复读。"""
     home = os.fspath(home)
-    pointer_full = _validated_pointer(home, pointer_file, principal_id,
-                                      session_id)
+    _validated_pointer(home, pointer_file, principal_id, session_id)
     try:
         token = _read_regular(
             os.path.join(home, TOKEN_FILE), "pointer_missing"
@@ -184,16 +186,23 @@ def consume_pointer(home, pointer_file, principal_id, session_id) -> SecretIssue
         raise SecretFileError("pointer_invalid", "token 文件非 UTF-8")
     if not token:
         raise SecretFileError("pointer_invalid", "token 文件空")
+    return SecretIssue(token=token, token_file=TOKEN_FILE,
+                       pointer_file=pointer_file,
+                       token_sha256=_sha256_hex(token))
+
+
+def consume_pointer(home, pointer_file, principal_id, session_id) -> SecretIssue:
+    """一次性消费：read_pointer 校验读取后删指针；二次消费＝pointer_missing。"""
+    home = os.fspath(home)
+    issue = read_pointer(home, pointer_file, principal_id, session_id)
     try:
-        os.unlink(pointer_full)  # 成功读即删——单次消费点
+        os.unlink(os.path.join(home, pointer_file))  # 成功读即删——单次消费点
     except FileNotFoundError:  # 并发消费败者（TOCTOU 残窗）：契约错误面
         raise SecretFileError("pointer_missing",
                               "指针已被并发消费者删除")
     except OSError as exc:  # 权限/目录等——同 delete_secret 码，不裸抛（F316）
         raise SecretFileError("pointer_forbidden", f"指针删除失败: {exc}")
-    return SecretIssue(token=token, token_file=TOKEN_FILE,
-                       pointer_file=pointer_file,
-                       token_sha256=_sha256_hex(token))
+    return issue
 
 
 def delete_secret(home, pointer_file, token_file):

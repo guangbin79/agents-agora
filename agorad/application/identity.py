@@ -39,6 +39,8 @@ class IdentityStore(Protocol):
     def credential_for_session(self, principal_id, session_id): ...
     def delete_credential_v4(self, principal_id, session_id,
                              revoked_at_ms) -> bool: ...
+    def credential_v4_for_token(self, token_sha256): ...  # Req: F320
+    def get_session_binding(self, principal_id): ...      # Req: F320
     def uow(self): ...  # Req: F319——bootstrap/worker 签发真实调用面
 
 
@@ -121,6 +123,28 @@ class IdentityService:
         """CAS 面版本（缺席 None——OperationService 版本闸跳过）。"""
         live = self._store.credential_for_session(principal_id, session_id)
         return live.version if live is not None else None
+
+    def authenticate(self, token, session_id) -> Optional[dict]:
+        """bearer 认证（Req: F320）：token 非空 str→sha256→store 按
+        摘要找 live credential；root 不钉 session；非 root 还须
+        credential.session==传入 session 且 binding.session==传入 session
+        且 active，否则 None。成功恰五键、零 token 明文；失败一律 None
+        （不区分原因，防探测）。"""
+        if not isinstance(token, str) or not token:
+            return None
+        rec = self._store.credential_v4_for_token(
+            hashlib.sha256(token.encode("utf-8")).hexdigest())
+        if rec is None:
+            return None
+        if rec.role != "root":
+            binding = self._store.get_session_binding(rec.principal_id)
+            if (rec.session_id != session_id or binding is None
+                    or binding["session_id"] != session_id
+                    or binding["active"] is not True):
+                return None
+        return {"principal_id": rec.principal_id, "role": rec.role,
+                "session_id": rec.session_id, "version": rec.version,
+                "created_at_ms": rec.created_at_ms}
 
     def _view(self, rec: CredentialV4, pointer_file, token_file):
         return CredentialView(principal_id=rec.principal_id,
