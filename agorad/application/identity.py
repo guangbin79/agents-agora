@@ -1,8 +1,9 @@
 """agorad.application.identity — v4 credential 签发/委派/root 轮换（Req: F318）。
 
-规则全录 docs/reqs/entries/F318.md（目录公式 s<digest>、先落盘、
-只清新目录、CAS 清旧、公开写经 OperationService、_Fail 壳；
-Req: F319——目录按 token_sha256 派生，与 store 版本/墓碑数解耦）。
+规则全录 docs/reqs/entries/F321.md（bind/heartbeat/redispatch、digest
+pointer 兼容）与 F318.md（目录公式 s<digest>、先落盘、只清新目录、
+CAS 清旧、公开写经 OperationService、_Fail 壳；Req: F319——目录按
+token_sha256 派生，与 store 版本/墓碑数解耦）。
 """
 import contextlib
 import dataclasses
@@ -15,12 +16,16 @@ import time
 from typing import Optional, Protocol, runtime_checkable
 
 from agorad.api import ApiError
+from agorad.access.credential_files_v4 import (SecretFileError,
+                                               consume_pointer, read_pointer)
 from agorad.application.operation import OperationService
 from agorad.gitstore import CredentialV4
-from agorad.model import worker_principal_for_task
+from agorad.model import (Role, SessionBinding, validate_bind,
+                          worker_principal_for_task)
 
 _ID_CHARSET = re.compile(r"[0-9A-Za-z][0-9A-Za-z._:@+-]*")
 _BOOTSTRAP_PID = "pr-root-bootstrap"
+_HEARTBEAT_MERGE_MS = 5_000  # last_contact 合并窗（Req: F321）
 
 
 class _Fail(Exception):
@@ -41,7 +46,17 @@ class IdentityStore(Protocol):
                              revoked_at_ms) -> bool: ...
     def credential_v4_for_token(self, token_sha256): ...  # Req: F320
     def get_session_binding(self, principal_id): ...      # Req: F320
+    def put_session_binding(self, principal_id, session_id, version,
+                            active=True): ...             # Req: F321
+    def session_binding_for_session(self, session_id): ...  # Req: F321
     def uow(self): ...  # Req: F319——bootstrap/worker 签发真实调用面
+
+
+@runtime_checkable
+class SessionGateway(Protocol):
+    """session 探活最小面（Req: F321）：换绑闸唯一活源；缺席（None 注入）
+    禁换绑。"""
+    def alive(self, session_id) -> bool: ...
 
 
 @dataclasses.dataclass(frozen=True)
@@ -111,13 +126,15 @@ def _cleanup_dir(home, dir_rel):
 
 
 class IdentityService:
-    """credential 签发/委派/轮换/撤销入口（公开写经 OperationService）。"""
+    """credential 签发/委派/轮换/撤销/绑定入口（公开写经 OperationService）。"""
     def __init__(self, store: IdentityStore, operations: OperationService, *,
-                 home, clock=None):
+                 home, clock=None, sessions: Optional[SessionGateway] = None):
         self._store = store
         self._operations = operations
         self._home = os.fspath(home)
         self._clock = clock or (lambda: int(time.time() * 1000))
+        self._sessions = sessions  # Req: F321——探活闸；None 禁换绑
+        self._contacts = {}  # last_contact 易失面（Req: F321，零持久化）
 
     def _cur_ver(self, principal_id, session_id=None):
         """CAS 面版本（缺席 None——OperationService 版本闸跳过）。"""
@@ -145,6 +162,157 @@ class IdentityService:
         return {"principal_id": rec.principal_id, "role": rec.role,
                 "session_id": rec.session_id, "version": rec.version,
                 "created_at_ms": rec.created_at_ms}
+
+    # ---- 绑定 / 心跳（Req: F321） ----
+
+    @staticmethod
+    def _role_enum(role):
+        """Role 枚举转换：str→Role，未知值 invalid_argument（fail-closed）。"""
+        if isinstance(role, Role):
+            return role
+        try:
+            return Role(role)
+        except ValueError:
+            raise ApiError(code="invalid_argument",
+                           message=f"未知 role: {role!r}") from None
+
+    @staticmethod
+    def _binding_model(d):
+        """store dict→SessionBinding 纯模型（validate_bind 入参形）。"""
+        return SessionBinding(**d) if d is not None else None
+
+    def _validate_bind(self, pid, session_id, expected, actor, actor_role):
+        """validate_bind 组装：current/occupying 现读＋占用者 Role 转换
+        （占用者缺席按非 root 处理——fail-closed 拒）。"""
+        current = self._store.get_session_binding(pid)
+        occupying = self._store.session_binding_for_session(session_id)
+        occ_role = None
+        if occupying is not None and occupying["principal_id"] != pid:
+            row = self._store.get_principal(occupying["principal_id"])
+            occ_role = self._role_enum(row["role"]) if row is not None else None
+        return validate_bind(
+            self._binding_model(current), pid, session_id, expected,
+            occupying_principal_id=(occupying["principal_id"]
+                                    if occupying is not None else None),
+            occupying_principal_role=occ_role,
+            actor_principal_id=actor, actor_role=actor_role)
+
+    def _liveness_gate(self, current, session_id):
+        """换绑探活闸（Req: F321）：有 current 即换绑面——目标须 alive、
+        旧号（异于目标时）须不 alive；sessions=None 一律 state_conflict。
+        首绑（current 缺席）零探活。"""
+        if current is None:
+            return
+        if self._sessions is None:
+            raise ApiError(code="state_conflict",
+                           message="探活不可用（sessions 未注入），禁换绑")
+        if not self._sessions.alive(session_id):
+            raise ApiError(code="state_conflict",
+                           message=f"目标 session 不 alive: {session_id!r}")
+        old = current["session_id"]
+        if old != session_id and self._sessions.alive(old):
+            raise ApiError(code="state_conflict",
+                           message=f"旧 session 仍 alive: {old!r}")
+
+    def _bind_mutate(self, pid, session_id, expected, actor, actor_role):
+        """UoW 内复核＋落账：重新 validate（current/occupying 现读）；
+        换绑 delete 旧 credential＋put binding 同 UoW（旧 token 失效）；
+        同目标 active 幂等不重写。记账面 pointer_consumed 恒 False——
+        消费在提交后进行，重放不读文件。validate 的 ApiError 经 _Fail 壳
+        穿 UoW CM（frozen 异常不可过 CM，同 _issue）。"""
+        try:
+            binding = self._validate_bind(pid, session_id, expected, actor,
+                                          actor_role)
+        except ApiError as err:
+            raise _Fail(err) from None
+        current = self._store.get_session_binding(pid)
+        if current is None or binding.version != current["version"]:
+            self._store.put_session_binding(pid, session_id, binding.version)
+        if current is not None and current["session_id"] != session_id:
+            self._store.delete_credential_v4(pid, current["session_id"],
+                                             self._clock())
+        return {"principal_id": pid, "session_id": session_id,
+                "version": binding.version, "active": True,
+                "pointer_consumed": False}
+
+    def _binding_version_or_zero(self, pid):
+        """CAS 面：binding 缺席映射 0（版本闸以 int 比较，None 伤首绑）。"""
+        cur = self._store.get_session_binding(pid)
+        return cur["version"] if cur is not None else 0
+
+    def bind(self, principal_id, session_id, expected_binding_version,
+             pointer_file, actor_principal_id, actor_role,
+             operation_id) -> dict:
+        """session 绑定（Req: F321）：replay 幂等探针→read_pointer 摘要
+        对账（无 live credential/摘要不符 state_conflict 指针保留）→
+        授权（非 root 仅自绑）→探活闸→CAS＋validate→提交后 consume。
+        返回 {principal_id,session_id,version,active,pointer_consumed}；
+        消费失败不回滚（False），重放返记账面结果（True 态由指针缺席
+        自证）。expected_version 逐字透传（canonical 跨重启稳定）。"""
+        pid = _v4_seg(principal_id)
+        _sess_seg(session_id)  # None/哨兵段拒
+        if type(expected_binding_version) is not int:
+            raise ApiError(code="invalid_argument",
+                           message="expected_binding_version 须 int")
+        actor = _v4_seg(actor_principal_id)
+        actor_role = self._role_enum(actor_role)
+        if actor_role != Role.ROOT and actor != pid:
+            raise ApiError(code="unauthorized", message="非 root 仅可自绑")
+        payload = {"principal_id": pid, "session_id": session_id,
+                   "pointer_file": pointer_file}
+        pre = self._operations.replay(
+            action="bind_session", principal_id=actor,
+            operation_id=operation_id, payload=payload,
+            expected_version=expected_binding_version)
+        if pre is not None:  # 已消费 pointer 的同 operation 重放，不读文件
+            return dict(pre.result)
+        issue = read_pointer(self._home, pointer_file, pid, session_id)
+        live = self._store.credential_for_session(pid, session_id)
+        if live is None:
+            raise ApiError(code="state_conflict",
+                           message="无 live credential 可对账（指针保留）")
+        if live.token_sha256 != issue.token_sha256:
+            raise ApiError(code="state_conflict",
+                           message="pointer token 与 live credential "
+                                   "摘要不符（指针保留）")
+        self._liveness_gate(self._store.get_session_binding(pid), session_id)
+        self._validate_bind(pid, session_id, expected_binding_version,
+                            actor, actor_role)
+        try:
+            out = self._operations.execute(
+                action="bind_session", principal_id=actor,
+                operation_id=operation_id, payload=payload,
+                expected_version=expected_binding_version,
+                current_version=lambda: self._binding_version_or_zero(pid),
+                mutate=lambda: self._bind_mutate(pid, session_id,
+                                                 expected_binding_version,
+                                                 actor, actor_role))
+        except _Fail as f:  # mutate 内业务拒绝壳出 CM 后转真 ApiError
+            raise f.err from None
+        result = dict(out.result)
+        try:
+            consume_pointer(self._home, pointer_file, pid, session_id)
+            result["pointer_consumed"] = True
+        except SecretFileError:
+            result["pointer_consumed"] = False  # 绑定已提交，不回滚
+        return result
+
+    def heartbeat(self, token, session_id):
+        """bearer 认证通过才记 principal 的 last_contact（易失内存面）：
+        5 秒合并、零 operation 记录、零 task 进度写；认证失败 None。"""
+        auth = self.authenticate(token, session_id)
+        if auth is None:
+            return None
+        pid = auth["principal_id"]
+        now = self._clock()
+        last = self._contacts.get(pid)
+        if last is None or now - last >= _HEARTBEAT_MERGE_MS:
+            self._contacts[pid] = now
+        return self._contacts[pid]
+
+    def last_contact(self, principal_id):
+        """读 last_contact（易失）：缺席 None。"""
+        return self._contacts.get(principal_id)
 
     def _view(self, rec: CredentialV4, pointer_file, token_file):
         return CredentialView(principal_id=rec.principal_id,
@@ -350,3 +518,36 @@ class IdentityService:
 
         rec = self._guard(dir_rel, run)
         return self._view(rec, pfile, tfile)
+
+    def redispatch_worker_identity(self, task_id, new_session_id) -> dict:
+        """同 task 复用 worker principal 的重派入口（Req: F321）：同
+        new_session 已 active 绑定幂等返回（不读 pointer）；live 在则
+        复用 view，缺席才 create_worker_identity（原 state_conflict 语义
+        不变）；随后 bind 新 session（换绑经探活闸、旧 token 同 UoW
+        撤销）。返回 {credential: CredentialView, binding: dict} 无 token。
+        内部 bind 以 worker 自身名义记账（actor＝target，operation_id
+        按新 session 派生——同 session 重试天然幂等重放）。"""
+        pid = _v4_seg(worker_principal_for_task(task_id))
+        _sess_seg(new_session_id)
+        live = self._store.credential_for_session(pid, new_session_id)
+        binding = self._store.get_session_binding(pid)
+        if (live is not None and binding is not None and binding["active"]
+                and binding["session_id"] == new_session_id):
+            return {"credential": self._view(live, *_paths(
+                        pid, new_session_id, live.token_sha256[:16])[1:]),
+                    "binding": dict(binding)}  # 幂等：不读 pointer
+        if live is None:
+            credential = self.create_worker_identity(task_id, new_session_id)
+        else:  # live 在而未绑：复用现 view（不重签）
+            credential = self._view(live, *_paths(
+                pid, new_session_id, live.token_sha256[:16])[1:])
+        row = self._store.get_principal(pid)
+        if row is None:
+            raise ApiError(code="state_conflict", message="principal 不存在")
+        current = self._store.get_session_binding(pid)
+        self.bind(pid, new_session_id,
+                  current["version"] if current is not None else 0,
+                  credential.pointer_file, pid, row["role"],
+                  f"redispatch-{new_session_id}")
+        return {"credential": credential,
+                "binding": self._store.get_session_binding(pid)}

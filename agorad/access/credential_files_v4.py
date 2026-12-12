@@ -8,9 +8,10 @@
 session_id, token_file, expires_at_ms}。签发 os.open(O_CREAT|O_EXCL,
 0600)＋fchmod 钉死＋os.replace 原子换名——自诞生即 0600，无先建后
 chmod 窗；消费指针/token 一律 O_NOFOLLOW＋常规文件校验；路径白名单＝
-指针须 home 相对（禁绝对路径/../段），token_file 逐字白名单
-".agora/credential.token"；成功读才删指针（单次消费），校验拒路径不
-消费不删除；错误一律 SecretFileError(code)：pointer_missing/
+指针须 home 相对（禁绝对路径/../段），token_file 逐字白名单＝指针同
+目录推导的 credential.token（Req: F321——.agora 与 digest 目录两形均
+合法，绝对路径/../他名/跨目录拒）；成功读才删指针（单次消费），校验
+拒路径不消费不删除；错误一律 SecretFileError(code)：pointer_missing/
 pointer_forbidden/pointer_invalid/pointer_expired/identity_mismatch。
 issue_secret 只限 UoW 外调用（先落盘后记账——签发铁则）。
 """
@@ -143,8 +144,9 @@ def issue_secret(home, principal_id, session_id, role: str,
 
 
 def _validated_pointer(home, pointer_file, principal_id, session_id):
-    """读并校验指针（形状/归属/过期/token 键位白名单）——返回值仅供
-    内部读用，调用方不得消费（Req: F320 起 read/consume 共用本闸）。"""
+    """读并校验指针（形状/归属/过期/token 键位白名单）——返回
+    (pointer_dict, full_path)（Req: F321：调用方按 token_file 键位取
+    token）。read/consume 共用本闸，调用方不得消费。"""
     _safe_rel(pointer_file)
     full = os.path.join(home, pointer_file)
     try:
@@ -160,33 +162,39 @@ def _validated_pointer(home, pointer_file, principal_id, session_id):
             or not isinstance(d["token_file"], str)
             or type(d["expires_at_ms"]) is not int):
         raise SecretFileError("pointer_invalid", "指针字段类型不符")
-    if d["token_file"] != TOKEN_FILE:  # 逐字白名单：禁绝对路径/../他径
+    # Req: F321——token_file 白名单＝pointer_file 同目录推导的
+    # credential.token（.agora 与 digest 目录两形均合法），逐字比较＋
+    # _safe_rel 同闸：绝对路径/../他名/跨目录一律拒。
+    expected_token = os.path.join(os.path.dirname(pointer_file),
+                                  "credential.token")
+    if d["token_file"] != expected_token:
         raise SecretFileError("pointer_forbidden",
                               f"token_file 键位越白名单: {d['token_file']!r}")
+    _safe_rel(d["token_file"])
     if d["principal_id"] != principal_id or d["session_id"] != session_id:
         raise SecretFileError("identity_mismatch",
                               "指针归属 principal/session 不符")
     if d["expires_at_ms"] <= int(time.time() * 1000):
         raise SecretFileError("pointer_expired",
                               f"指针已于 {d['expires_at_ms']} 过期")
-    return full  # 内部读用；调用方勿消费（consume 自行 join 同值路径）
+    return d, full  # 调用方勿消费（consume 自行按同值路径删指针）
 
 
 def read_pointer(home, pointer_file, principal_id, session_id) -> SecretIssue:
     """非消费读取（Req: F320）：与 consume_pointer 共用同一套校验
     （常规文件/O_NOFOLLOW/形状/归属/过期/token_file 白名单），指针保留
-    可重复读。"""
+    可重复读；Req: F321——按指针内 token_file 键位读 token 并回填。"""
     home = os.fspath(home)
-    _validated_pointer(home, pointer_file, principal_id, session_id)
+    d, _ = _validated_pointer(home, pointer_file, principal_id, session_id)
     try:
         token = _read_regular(
-            os.path.join(home, TOKEN_FILE), "pointer_missing"
+            os.path.join(home, d["token_file"]), "pointer_missing"
         ).decode("utf-8")
     except UnicodeDecodeError:
         raise SecretFileError("pointer_invalid", "token 文件非 UTF-8")
     if not token:
         raise SecretFileError("pointer_invalid", "token 文件空")
-    return SecretIssue(token=token, token_file=TOKEN_FILE,
+    return SecretIssue(token=token, token_file=d["token_file"],
                        pointer_file=pointer_file,
                        token_sha256=_sha256_hex(token))
 
