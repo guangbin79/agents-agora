@@ -74,14 +74,6 @@ def _reject_surrogates(value, name):
             _reject_surrogates(v, name)
 
 
-class _Fail(Exception):
-    """mutate 内拒绝壳：frozen ApiError 不可穿 contextlib CM（同 task）。"""
-
-    def __init__(self, err: ApiError):
-        super().__init__(err.message)
-        self.err = err
-
-
 @runtime_checkable
 class ReviewStore(Protocol):
     """review 持久化最小面（真实存储同形子集，实例注入）。"""
@@ -199,9 +191,12 @@ class ReviewService:
 
     @staticmethod
     def _row_combo(row):
+        # command 分量仅 command 模式取 evidence——attestation evidence
+        # 调用方自由 dict，含 "command" 键也不进组合键（评审环 ocr#6）
         return (row["task_id"], row["head_sha"], row["base_sha"],
                 row["mode"], row["policy_version"],
-                row["evidence"].get("command"))
+                row["evidence"].get("command") if row["mode"] == "command"
+                else None)
 
     def _find_by_combo(self, combo):
         for row in self._store.reviews_v4_all():

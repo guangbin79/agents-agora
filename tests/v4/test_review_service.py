@@ -545,6 +545,12 @@ class TestAttestation(_Base):
         self._code(lambda: self.attest(DISP, "dispatcher", att_bad,
                                        op="op-a10"),
                    "invalid_argument")  # 孤立代理对拒（评审环 B4）
+        att_cmd = {**self.att, "head_sha": sha(14),
+                   "evidence": {"command": "manual pair review"}}
+        ra1 = self.attest(DISP, "dispatcher", att_cmd, op="op-a11")
+        ra2 = self.attest(DISP, "dispatcher", att_cmd, op="op-a12")
+        self.assertEqual(ra1["id"], ra2["id"])  # evidence 含 "command" 键
+        # 不进组合键（评审环 ocr#6——attest 重放仍同 review）
 
     def test_cas_and_supersede(self):  # Req: F345
         r1 = self.attest(DISP, "dispatcher")
