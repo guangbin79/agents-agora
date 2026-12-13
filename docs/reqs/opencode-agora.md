@@ -375,6 +375,7 @@ v2 全新开发，无数据迁移：任务状态从零开始。`~/plaza` wiki �
 - F354 OpenCode 评审执行面真实 HarnessRouter 契约修复（2026-12-14，ag-aee228） → entries/F354.md
 - F355 版本钉住的 CompletionWorkflow（2026-12-14，ag-57b48d） → entries/F355.md
 - F356 attestation 真实恢复＋Completion 确定性配置错终态化（2026-12-14，ag-cde7a1） → entries/F356.md
+- F357 external handoff/deliver、reverify、受控 wait、nudge/escalate 与依赖自动解除（2026-12-14，ag-6aaa5b） → entries/F357.md
 - ag-1488c5 审批 outcome 回流闭环——派发方代执行写回 pending→executed＋登记方回流（2026-12-08，HXNativeApp 三案三现） → entries/ag-1488c5.md
 - ag-419ad3 board_tui 桶归属口径对齐服务端——失败桶漂移修复（2026-11-30） → entries/ag-419ad3.md
 - ag-49312d 合并门基线语义——本地严格落后取 origin 基线＋push 直通（收编，2026-11-03，主树累计评审 H-5，8e41a21） → entries/ag-49312d.md
