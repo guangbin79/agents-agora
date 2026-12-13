@@ -60,6 +60,14 @@ class WorkflowRun:
     updated_at_ms: int
 
     def __post_init__(self):
+        if not isinstance(self.name, WorkflowName):  # Req: F340 补校验
+            raise _invalid("name 必须是 WorkflowName 枚举")
+        if not isinstance(self.state, WorkflowRunState):
+            raise _invalid("state 必须是 WorkflowRunState 枚举")
+        for field in ("id", "step", "task_id"):
+            value = getattr(self, field)
+            if not isinstance(value, str) or not value:
+                raise _invalid(f"{field} 必须是非空 str")
         if type(self.workflow_version) is not int \
                 or self.workflow_version < 1:
             raise _invalid("workflow_version 必须是正 int（bool 拒）")
