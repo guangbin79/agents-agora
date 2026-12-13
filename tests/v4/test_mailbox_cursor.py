@@ -267,6 +267,9 @@ class TestAck(_Base):
                                          "a-x"), "invalid_argument")
         self._code(lambda: self.mbox.ack("", "dispatcher", self.s1, 0,
                                          "a-x"), "invalid_argument")
+        self._code(lambda: self.mbox.ack("a:b", "root", self.s1, 0,
+                                         "a-x"),
+                   "invalid_argument")  # store ident 段保留 ':' 提前拒（ocr 后 B 册）
         self.assertEqual(self.cursor()["cursor_version"], 0)
         self.assertEqual(self.obj_count(), before)  # 全拒零副作用
 

@@ -452,6 +452,8 @@ class MailboxService:
         否则 expected_cursor_version 经 OperationService 版本闸（UoW 内
         权威复核）后 upsert_inbox_cursor＋operation 同事务提交。"""
         actor = self._seg(actor_principal_id)
+        if ":" in actor:  # store ident 段保留分隔符（同 _op_id 口径）：写路径提前拒
+            raise _invalid("principal_id 不得含保留分隔符 ':'")
         self._role(actor_role)
         self._op_id(operation_id)
         if type(through_sequence) is not int or through_sequence < 0:
