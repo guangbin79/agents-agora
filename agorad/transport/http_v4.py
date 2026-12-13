@@ -111,6 +111,37 @@ _TASK_ACTION_TABLE = tuple(
                 roles=roles, scope=s, request_schema=sch), h)
     for r, a, m, t, roles, s, sch, h in _TASK_SPECS)
 
+# message 5 动作（Req: F336）：ACL 语义归 MailboxService（F334：task 链
+# 边/direct root+dispatcher/peer worker/staff root+dispatcher）；retention
+# 维护不入 HTTP/MCP 面。
+_SCHEMA_MESSAGE_CREATE = _schema("channel", "kind", "body", channel=_S,
+                                 kind=_S, body=_S, tag=_S, task_id=_S,
+                                 to_principal_id=_S, repo=_S)
+_SCHEMA_MESSAGE_GET = _schema("message_id", message_id=_S)
+_SCHEMA_MESSAGE_LIST = _schema(channel=_S, kind=_S, tag=_S, task_id=_S,
+                               repo=_S, from_principal_id=_S,
+                               to_principal_id=_S, page_token=_I, limit=_I)
+_SCHEMA_MESSAGE_PULL = _schema(limit=_I)
+_SCHEMA_MESSAGE_ACK = _schema("through_sequence", "expected_cursor_version",
+                              through_sequence=_I,
+                              expected_cursor_version=_I)
+_MESSAGE_SPECS = (
+    ("message", "ack", True, False, _ANY, "own",
+     _SCHEMA_MESSAGE_ACK, "_h_message_ack"),
+    ("message", "create", True, False, _ANY, "own",
+     _SCHEMA_MESSAGE_CREATE, "_h_message_create"),
+    ("message", "get", False, False, _ANY, "own",
+     _SCHEMA_MESSAGE_GET, "_h_message_get"),
+    ("message", "list", False, False, _ANY, "own",
+     _SCHEMA_MESSAGE_LIST, "_h_message_list"),
+    ("message", "pull", False, False, _ANY, "own",
+     _SCHEMA_MESSAGE_PULL, "_h_message_pull"),
+)
+_MESSAGE_ACTION_TABLE = tuple(
+    (ActionSpec(resource=r, action=a, entry=r, mutation=m, telemetry=t,
+                roles=roles, scope=s, request_schema=sch), h)
+    for r, a, m, t, roles, s, sch, h in _MESSAGE_SPECS)
+
 
 def _task_wire(t):
     """TaskResource → wire dict（state 枚举转值、after 元组转列）。"""
@@ -411,6 +442,57 @@ class TaskHttpV4(IdentityHttpV4):
             cancel_reason=req.params.get("cancel_reason")))
 
 
+class MessageHttpV4(TaskHttpV4):
+    """API v4 message 面（Req: F336）：TaskHttpV4 子类叠加注册 5 动作
+    （既有 catalog 动作集零改动）；ACL/scope 语义归 MailboxService
+    （F334）；get 对缺席/scope 外返回 result=null（不漏存在性，非 404）；
+    retention 维护仅服务层不入面。"""
+
+    def __init__(self, service, task_service, mailbox, *, store, home,
+                 status_provider=None):
+        super().__init__(service, task_service, store=store, home=home,
+                         status_provider=status_provider)
+        self._mbox = mailbox
+        for spec, handler in _MESSAGE_ACTION_TABLE:
+            self.catalog.register(spec)
+            self._specs[(spec.resource, spec.action)] = spec
+            self._handlers[(spec.resource, spec.action)] = getattr(self,
+                                                                   handler)
+
+    def _h_message_create(self, spec, auth, req, token, session_id):
+        actor = self._actor(spec, req, auth)
+        return self._mbox.create(actor["principal_id"], actor["role"],
+                                 req.params, req.operation_id)
+
+    def _h_message_get(self, spec, auth, req, token, session_id):
+        actor = self._actor(spec, req, auth)
+        return self._mbox.get(actor["principal_id"], actor["role"],
+                              req.params["message_id"])
+
+    def _h_message_list(self, spec, auth, req, token, session_id):
+        actor = self._actor(spec, req, auth)
+        p = req.params
+        return self._mbox.list(
+            actor["principal_id"], actor["role"],
+            channel=p.get("channel"), task_id=p.get("task_id"),
+            repo=p.get("repo"), kind=p.get("kind"), tag=p.get("tag"),
+            from_principal_id=p.get("from_principal_id"),
+            to_principal_id=p.get("to_principal_id"),
+            page_token=p.get("page_token"), limit=p.get("limit", 20))
+
+    def _h_message_pull(self, spec, auth, req, token, session_id):
+        actor = self._actor(spec, req, auth)
+        return self._mbox.pull(actor["principal_id"], actor["role"],
+                               limit=req.params.get("limit", 50))
+
+    def _h_message_ack(self, spec, auth, req, token, session_id):
+        actor = self._actor(spec, req, auth)
+        return self._mbox.ack(actor["principal_id"], actor["role"],
+                              req.params["through_sequence"],
+                              req.params["expected_cursor_version"],
+                              req.operation_id)
+
+
 _MAX_BODY_BYTES = 4 * 1024 * 1024  # B 册 F1：畸形/超长 Content-Length 先闸
 
 
@@ -486,3 +568,9 @@ def make_test_server(app, host="127.0.0.1", port=0):
     server = http.server.ThreadingHTTPServer((host, port), Handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     return server
+
+
+def make_message_test_server(app, host="127.0.0.1", port=0):
+    """仅测试装配面（Req: F336）：message 面独立测试服务器（与 task 面
+    装配互不共享实例；同一零生产 Handler 机制）。"""
+    return make_test_server(app, host, port)

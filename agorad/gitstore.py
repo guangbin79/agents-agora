@@ -507,6 +507,7 @@ _V4_MSG_KEYS = ("id", "sequence", "channel", "kind", "task_id", "repo",
 _V4_MSG_OPT_STR = ("task_id", "repo", "to_principal_id", "tag")
 _V4_INBOX_CHANNELS = frozenset(("task", "direct", "system"))
 _V4_CURSOR_KEYS = ("principal_id", "last_ack_sequence", "cursor_version")
+_V4_TOMB_KEYS = ("message_id", "expired_at_ms", "version")
 
 
 def _v4_message_from_data(d) -> dict:
@@ -543,6 +544,20 @@ def _v4_cursor_from_data(d) -> dict:
     for k in ("last_ack_sequence", "cursor_version"):
         if type(d[k]) is not int or d[k] < 0:
             raise ValueError(f"v4 mail cursor {k} 须非负 int（bool 拒）")
+    return dict(d)
+
+
+def _v4_tombstone_from_data(d) -> dict:
+    """canonical v4 message tombstone data → 记录 dict（Req: F336 独立
+    墓碑族写入/重放同闸 fail-closed）。"""
+    if not isinstance(d, dict) or set(d) != set(_V4_TOMB_KEYS):
+        raise ValueError("v4 message tombstone 字段不符（形状不符）")
+    if not isinstance(d["message_id"], str) or not d["message_id"]:
+        raise ValueError("v4 message tombstone message_id 须非空 str")
+    for k in ("expired_at_ms", "version"):
+        if type(d[k]) is not int or d[k] < 0:
+            raise ValueError(f"v4 message tombstone {k} 须非负 int"
+                             "（bool 拒）")
     return dict(d)
 
 
@@ -603,6 +618,9 @@ _RE_V4_MESSAGE = re.compile(
     rf"^objects/v4-messages/{_H}/(?P<seq>[0-9]{{20}})\.json$")
 _RE_V4_MAILCUR = re.compile(
     rf"^objects/v4-mail-cursors/{_H}/(?P<id>.+)/(?P<v>[0-9]{{20}})\.json$")
+_RE_V4_MSGTOMB = re.compile(
+    rf"^objects/v4-message-tombstones/{_H}/(?P<id>.+)/(?P<v>[0-9]{{20}})"
+    rf"\.json$")
 
 # Req: F315——v4 四版本族（重放统一折叠；kind 即对象头 kind）
 _V4_FAMILIES = ((_RE_V4_PRINCIPAL, "v4_principal", _v4_principal_from_data),
@@ -639,7 +657,8 @@ def _empty_state():
             "dedup": {}, "timers": {}, "timer_ents": {}, "cred_reg": {},
             "artifacts": {}, "approvals": {}, "v4_principals": {},
             "v4_bindings": {}, "v4_credentials": {}, "v4_operations": {},
-            "v4_tasks": {}, "v4_messages": {}, "v4_cursors": {}}
+            "v4_tasks": {}, "v4_messages": {}, "v4_cursors": {},
+            "v4_msg_tombs": {}}
 
 
 class GitStore:
@@ -885,6 +904,7 @@ class GitStore:
         v4_principals, v4_bindings, v4_creds, v4_ops = {}, {}, {}, {}
         v4_tasks = {}
         v4_msgs, v4_msg_ids, v4_cursors = {}, set(), {}
+        v4_msg_tombs = {}
         metas, bodies, events, txs = {}, {}, {}, {}
         obj_seqs = []
         for path, sha in entries.items():
@@ -1032,6 +1052,25 @@ class GitStore:
                 if cur is None or int(m["v"]) > cur[0]:
                     v4_cursors[m["id"]] = (int(m["v"]), ent)
                 continue
+            m = _RE_V4_MSGTOMB.match(path)
+            if m:  # Req: F336 v4 message tombstone 版本族（latest-wins 按
+                # message id 折叠；data↔路径一致性 fail-closed；objects/
+                # v4-messages 不可变对象零改写）
+                obj = checked(obj_of(sha, path), path,
+                              "v4_message_tombstone", m["id"], int(m["v"]),
+                              m.group(1))
+                obj_seqs.append(obj["seq"])
+                try:
+                    ent = _v4_tombstone_from_data(obj["data"])
+                except (TypeError, KeyError, ValueError) as exc:
+                    bad(path, f"v4_message_tombstone 实体还原失败: {exc}")
+                if ent["message_id"] != m["id"] \
+                        or ent["version"] != int(m["v"]):
+                    bad(path, "v4_message_tombstone data 与路径不符")
+                cur = v4_msg_tombs.get(m["id"])
+                if cur is None or int(m["v"]) > cur[0]:
+                    v4_msg_tombs[m["id"]] = (int(m["v"]), ent)
+                continue
             v4m = next(((kind, m, parse)
                         for rex, kind, parse in _V4_FAMILIES
                         if (m := rex.match(path))), None)
@@ -1142,7 +1181,8 @@ class GitStore:
                       "v4_credentials": v4_creds,
                       "v4_operations": v4_ops,
                       "v4_tasks": v4_tasks,
-                      "v4_messages": v4_msgs, "v4_cursors": v4_cursors}
+                      "v4_messages": v4_msgs, "v4_cursors": v4_cursors,
+                      "v4_msg_tombs": v4_msg_tombs}
         for key, top in (("message", max(messages, default=0)),
                          ("event", max(events, default=0)),
                          ("artifact", max(artifacts, default=0)),
@@ -1156,7 +1196,8 @@ class GitStore:
                             (v4_bindings, "v4_binding"),
                             (v4_creds, "v4_credential"),
                             (v4_ops, "v4_operation"),
-                            (v4_cursors, "v4_mail_cursor")):
+                            (v4_cursors, "v4_mail_cursor"),
+                            (v4_msg_tombs, "v4_message_tombstone")):
             for ident, (v, _e) in table.items():
                 k = (kind, str(ident))
                 self._vhwm[k] = max(self._vhwm.get(k, 0), v)
@@ -1181,7 +1222,8 @@ class GitStore:
                         "approvals": {}, "v4_principals": {},
                         "v4_bindings": {}, "v4_credentials": {},
                         "v4_operations": {}, "v4_tasks": {},
-                        "v4_messages": {}, "v4_cursors": {}}
+                        "v4_messages": {}, "v4_cursors": {},
+                        "v4_msg_tombs": {}}
             self._owner = threading.get_ident()
             try:
                 self._install_guard()
@@ -1277,6 +1319,9 @@ class GitStore:
         if kind == "v4_mail_cursor":
             return (f"objects/v4-mail-cursors/{_bucket(_safe(ident))}/"
                     f"{_safe(ident)}/{_v(version)}.json")
+        if kind == "v4_message_tombstone":
+            return (f"objects/v4-message-tombstones/{_bucket(_safe(ident))}/"
+                    f"{_safe(ident)}/{_v(version)}.json")
         if kind == "artifact":
             return f"objects/artifacts/{_bucket(ident)}/{_v(ident)}.json"
         return f"objects/events/{_bucket(ident)}/{_v(ident)}.json"  # event
@@ -1365,7 +1410,8 @@ class GitStore:
                     "credentials", "events", "dedup", "timers",
                     "timer_ents", "cred_reg", "artifacts", "approvals",
                     "v4_principals", "v4_bindings", "v4_credentials",
-                    "v4_operations", "v4_messages", "v4_cursors"):
+                    "v4_operations", "v4_messages", "v4_cursors",
+                    "v4_msg_tombs"):
             ns[key] = {**s[key], **ov[key]} if ov[key] else s[key]
         if ov["v4_tasks"]:  # Req: F327 全版本驻留——per-task 按版本合并
             # （非最新胜出替换，否则提交后丢历史版本）
@@ -2141,33 +2187,99 @@ class GitStore:
 
     def get_message_v4(self, message_id):
         """按 id 取消息深拷贝（id 不透明；sequence 升序扫描首命中）；
-        缺席/非 str→None。"""
+        缺席/非 str→None。Req: F336 墓碑合并视图：墓碑后追加
+        expired_at_ms 键（原文对象零改写，合并发生在读取投影面）。"""
         if not isinstance(message_id, str) or not message_id:
             return None
         merged = self._v4_messages_view()
         for seq in sorted(merged):
             if merged[seq]["id"] == message_id:
-                return copy.deepcopy(merged[seq])
+                return self._merge_tombs([merged[seq]])[0]
         return None
 
     def messages_v4_all(self):
-        """全部 v4 消息深拷贝（sequence 升序——回放保留顺序）。"""
+        """全部 v4 消息深拷贝（sequence 升序——回放保留顺序；Req: F336
+        合并视图含 expired_at_ms 仅墓碑后才有；已过期行不过滤——维护与
+        ack 已提交面判断必须能看见）。"""
         merged = self._v4_messages_view()
-        return [copy.deepcopy(merged[s]) for s in sorted(merged)]
+        return self._merge_tombs(merged[s] for s in sorted(merged))
 
     def messages_v4_for_principal(self, principal_id, after_sequence=0):
         """个人 inbox 投影（Req: F333）：仅 to_principal_id=principal 且
         channel∈task/direct/system 且 sequence>after，sequence 升序深
-        拷贝；peer/staff 通道不进个人 inbox。"""
+        拷贝；peer/staff 通道不进个人 inbox。Req: F336 合并视图同
+        messages_v4_all（不过滤）。"""
         if not isinstance(principal_id, str) or not principal_id:
             return []
         if type(after_sequence) is not int:
             raise StorageError("after_sequence 须 int（bool 拒）")
         merged = self._v4_messages_view()
-        return [copy.deepcopy(merged[s]) for s in sorted(merged)
-                if s > after_sequence
-                and merged[s]["to_principal_id"] == principal_id
-                and merged[s]["channel"] in _V4_INBOX_CHANNELS]
+        return self._merge_tombs(
+            merged[s] for s in sorted(merged)
+            if s > after_sequence
+            and merged[s]["to_principal_id"] == principal_id
+            and merged[s]["channel"] in _V4_INBOX_CHANNELS)
+
+    # ---- Req: F336——v4 message tombstone 独立对象族（kind=
+    # v4_message_tombstone；对象路径 objects/v4-message-tombstones，禁
+    # 改写 objects/v4-messages 不可变对象或复用同 id 新 sequence）----
+
+    def _v4_msg_tombs_view(self):
+        merged = dict(self._snap["v4_msg_tombs"])
+        if self._in_uow():
+            merged.update(self._ov["v4_msg_tombs"])
+        return merged
+
+    def _merge_tombs(self, rows):
+        """读取投影面：原文深拷贝＋当前墓碑合并（expired_at_ms 键仅墓
+        碑后才有）；get/list 的过期过滤在 application 层，store 不过滤。"""
+        tombs = self._v4_msg_tombs_view()
+        out = []
+        for row in rows:
+            r = copy.deepcopy(row)
+            cur = tombs.get(r["id"])
+            if cur is not None:
+                r["expired_at_ms"] = cur[1]["expired_at_ms"]
+            out.append(r)
+        return out
+
+    def put_message_tombstone_v4(self, message_id, expired_at_ms) -> dict:
+        """墓碑入账（Req: F336）：message_id 须非空 str（':' 为 store
+        ident 段保留分隔符禁入）；expired_at_ms 须非负 int（bool 拒）；
+        版本 store 派号（同 id 递增、弃单不复用）；同 id 同 expired_at_ms
+        幂等返原（零新版本零新 tx），不同值追加新版本（历史留树可审计，
+        latest-wins 按 message id 折叠）。"""
+        self._require_uow()
+        if not isinstance(message_id, str) or not message_id:
+            raise StorageError("message_id 须非空 str")
+        mid = _v4_seg(message_id)
+        if type(expired_at_ms) is not int or expired_at_ms < 0:
+            raise StorageError("expired_at_ms 须非负 int（bool 拒）")
+        cur = self._v4_msg_tombs_view().get(mid)
+        if cur is not None and cur[1]["expired_at_ms"] == expired_at_ms:
+            return dict(cur[1])  # 幂等返原
+        fv = cur[0] if cur is not None else 0
+        v = self._alloc_version("v4_message_tombstone", mid, fv)
+        ent = {"message_id": mid, "expired_at_ms": expired_at_ms,
+               "version": v}
+        self._ov["v4_msg_tombs"][mid] = (v, ent)
+        self._ov["writes"].append(_Write("put_message_tombstone_v4",
+                                         "v4_message_tombstone", mid, v,
+                                         ent, from_version=fv))
+        return dict(ent)
+
+    def get_message_tombstone_v4(self, message_id):
+        """当前墓碑（latest-wins）深拷贝；缺席/非 str→None（raw 查找——
+        键即写入时的原样 id，同 _merge_tombs 口径，非规范 id 恒缺席）。"""
+        if not isinstance(message_id, str) or not message_id:
+            return None
+        cur = self._v4_msg_tombs_view().get(message_id)
+        return dict(cur[1]) if cur is not None else None
+
+    def message_tombstones_v4_all(self) -> dict:
+        """全墓碑投影（message_id→ent，id 排序，深拷贝）。"""
+        merged = self._v4_msg_tombs_view()
+        return {k: dict(v[1]) for k, v in sorted(merged.items())}
 
     def get_inbox_cursor(self, principal_id):
         """inbox cursor 投影（恒 dict——InboxCursor 类型转换归模型/

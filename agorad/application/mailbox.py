@@ -26,6 +26,11 @@ from agorad.model import Channel, MessageKind, Role
 
 __all__ = ["MailboxService", "MailboxStore"]
 
+_RETENTION_ACTOR = "pr-root-bootstrap"  # OperationService principal 固定
+_RETENTION_KEEP = 200                   # 每 (repo, channel) 最新保留条数
+_RETENTION_MS = 2_592_000_000           # 30 天过期窗（毫秒）
+_RETENTION_CHANNELS = frozenset(("peer", "staff"))
+
 _PARAM_KEYS = frozenset({"channel", "kind", "body", "tag", "task_id",
                          "to_principal_id", "repo"})
 _TAGS = frozenset({"claim", "fail", "fact"})
@@ -69,6 +74,8 @@ class MailboxStore(Protocol):
     def get_task_v4(self, task_id): ...
     def tasks_v4_all(self): ...
     def get_principal(self, principal_id): ...
+    def put_message_tombstone_v4(self, message_id, expired_at_ms): ...
+    def message_tombstones_v4_all(self): ...
 
 
 class MailboxService:
@@ -325,6 +332,8 @@ class MailboxService:
         row = self._store.get_message_v4(message_id)
         if row is None or not self._visible(actor, role, row):
             return None  # 缺席与 scope 外同形——不漏存在性
+        if "expired_at_ms" in row:  # Req: F336 过期过滤在 application 层
+            return None
         return row
 
     def list(self, actor_principal_id, actor_role, *, channel=None,
@@ -363,7 +372,8 @@ class MailboxService:
                     if role is Role.DISPATCHER else None)
         peer_repos = self._peer_repos(actor) if role is Role.WORKER else None
         rows = [r for r in self._store.messages_v4_all()
-                if all(v is None or r.get(k) == v for k, v in flt.items())
+                if "expired_at_ms" not in r  # Req: F336 应用层过期过滤
+                and all(v is None or r.get(k) == v for k, v in flt.items())
                 and self._visible(actor, role, r, task_vis=task_vis,
                                   peer_repos=peer_repos)]
         rest = [r for r in rows if r["sequence"] > (page_token or 0)]
@@ -491,3 +501,59 @@ class MailboxService:
         return {"last_ack_sequence": cur["last_ack_sequence"],
                 "cursor_version": cur["cursor_version"],
                 "reentered": False}
+
+    # ---- 保留维护（Req: F336——仅服务层，不暴露 HTTP/MCP） ----
+
+    def maintain_retention(self, now_ms, operation_id):
+        """peer/staff 保留策略（Req: F336）：created_at_ms<now-30天 或
+        超出 (repo, channel) 最新 200 条的最旧记录过期——过期以
+        expired_at_ms 墓碑写独立对象族 objects/v4-message-tombstones
+        （原消息不可变对象与 sequence 零改写）；task/direct/system 永不
+        过期不计数；已过期项跳过（二次维护零新增墓碑）。全部写经
+        OperationService（principal 固定 pr-root-bootstrap，canonical
+        payload 只含调用方 now_ms——过期集在 mutate 内派生避免幂等漂移，
+        重放/冲突路径零扫描）。
+        expired＝本次新增墓碑数；kept＝当前未过期消息总数。"""
+        if type(now_ms) is not int or now_ms < 0:
+            raise _invalid("now_ms 须 int ≥0（bool 拒）")
+        self._op_id(operation_id)
+        try:
+            out = self._operations.execute(
+                action="mailbox_retention",
+                principal_id=_RETENTION_ACTOR,
+                operation_id=operation_id, payload={"now_ms": now_ms},
+                expected_version=None, current_version=lambda: None,
+                mutate=lambda: self._retention_mutate(
+                    self._retention_expire_set(now_ms), now_ms))
+        except _Fail as f:  # 已出 CM：事务回滚毕，转真 ApiError
+            raise f.err from None
+        return out.result
+
+    def _retention_expire_set(self, now_ms):
+        """过期集派生（纯读，mutate 内调用——重放/冲突路径零扫描）：
+        peer/staff 且未墓碑的行，按 30 天窗＋每 (repo, channel) 最新
+        200 条外淘汰；同 (created_at_ms, sequence) 稳定排序。
+        task/direct/system 不入候选。"""
+        dead = set(self._store.message_tombstones_v4_all())
+        groups = {}
+        for r in self._store.messages_v4_all():
+            if r["channel"] in _RETENTION_CHANNELS and r["id"] not in dead:
+                groups.setdefault((r.get("repo"), r["channel"]),
+                                  []).append(r)
+        expire = set()
+        for grp in groups.values():
+            grp.sort(key=lambda r: (r["created_at_ms"], r["sequence"]))
+            expire.update(r["id"] for r in grp
+                          if r["created_at_ms"] < now_ms - _RETENTION_MS)
+            excess = len(grp) - _RETENTION_KEEP
+            if excess > 0:
+                expire.update(r["id"] for r in grp[:excess])
+        return expire
+
+    def _retention_mutate(self, expire, now_ms):
+        for mid in sorted(expire):
+            self._store.put_message_tombstone_v4(mid, now_ms)
+        dead = set(self._store.message_tombstones_v4_all())
+        kept = sum(1 for r in self._store.messages_v4_all()
+                   if r["id"] not in dead)
+        return {"expired": len(expire), "kept": kept}
