@@ -1,0 +1,178 @@
+"""agorad.access.effect_runner — dispatch 逐效果执行面（Req: F341）。
+
+access 孤岛：仅 stdlib（禁 agorad.api/model import——错误类本地定义，
+网关全鸭子类型构造注入，真件适配归 workflow 装配侧）。F340 EffectRunner
+契约实现，run 位置构造期钉死（每次 step 新实例，零跨 run 状态）。逐
+effect 独立记账：operation_id=<run_id>-<step>-<attempt>-<idx>、payload
+稳定、execute 前 replay 探针——已完成效果返回记录结果（输出链 env→
+sid→pointer 按记录结果解链），resume 只执行未完成效果。Recoverable
+穿 UoW 回滚零记录；Unrecoverable 落记录（result 携 error，重放零重
+执行），run failed/task blocked 的 settle 归 workflow（dispatch_fail）。
+
+网关鸭子面：gitx.build_env(project_dir, task_id)->env；
+sessions.create(env, boot, model, harness)->sid（boot 已含首条注入，
+wake 禁重复 prompt）／sessions.alive(sid)->bool（可 None＝禁换绑）；
+identity.create_worker_identity(task_id, session_id)->view(.pointer_file)
+／current_session(principal_id)->str|None／bind_pointer(pid, sid,
+pointer)->dict；operations: OperationService 同形；store: get/put_
+workflow_run（finish 用）。
+"""
+import os
+import time
+
+__all__ = ["RecoverableEffectError", "UnrecoverableEffectError",
+           "DispatchEffectRunner", "EFFECT_ACTION", "EFFECT_PRINCIPAL"]
+
+EFFECT_ACTION = "dispatch_effect"
+# 与 workflows.registry.SYSTEM_PRINCIPAL 同值——access 孤岛禁 import，
+# 对齐由 tests/v4/test_dispatch_workflow.py 钉死
+EFFECT_PRINCIPAL = "system-agorad"
+
+
+class RecoverableEffectError(Exception):
+    """瞬时失败：零记录可重试（run 保持 waiting／task 保持 dispatched）。"""
+
+
+class UnrecoverableEffectError(Exception):
+    """永久失败：先落记录（重放零重执行）再由 workflow settle；code 对齐
+    ApiError 语义（如 state_conflict——换绑闸 sessions 缺席／旧号仍活）。"""
+
+    def __init__(self, message, *, code="internal"):
+        super().__init__(message)
+        self.code = code
+
+
+class DispatchEffectRunner:
+    """F340 EffectRunner 契约实现。run 位置（run_id/step/attempt）构造期
+    钉死——每次 step 新建实例，实例零跨 run 共享状态（_chain 为本轮解链
+    缓存，由 plan 顺序回填）。"""
+
+    def __init__(self, gitx, sessions, identity, operations, store, *,
+                 run_id, step, attempt, task_id, notify=None, clock=None):
+        self._gitx = gitx
+        self._sessions = sessions
+        self._identity = identity
+        self._operations = operations
+        self._store = store
+        self._run_id = run_id
+        self._step = step
+        self._attempt = attempt
+        self._task_id = task_id
+        self._notify = notify
+        self._clock = clock or (lambda: int(time.time() * 1000))
+        self._chain = {}  # action → 记录结果（probe 命中同样回填）
+
+    # ---- EffectRunner 契约 ----
+
+    def execute(self, effect) -> dict:
+        idx = effect.audit["idx"]
+        oid = f"{self._run_id}-{self._step}-{self._attempt}-{idx}"
+        payload = {"run_id": self._run_id, "step": self._step,
+                   "attempt": self._attempt, "idx": idx,
+                   "action": effect.action, "params": dict(effect.params)}
+        probe = self._operations.replay(EFFECT_ACTION, EFFECT_PRINCIPAL,
+                                        oid, payload, None)
+        if probe is not None:  # 已完成效果：返回记录结果，零重执行
+            return self._settle_result(effect, probe.result)
+        out = self._operations.execute(
+            EFFECT_ACTION, EFFECT_PRINCIPAL, oid, payload, expected_version=None,
+            current_version=lambda: None,
+            mutate=lambda: self._mutate(effect))
+        return self._settle_result(effect, out.result)
+
+    def finish(self, run_id, outcome) -> dict:
+        """独立 UoW 推进 run（F340 契约：state=next_state、step=next_step、
+        attempt+1）；operation 幂等保证不重复产生资源效果。"""
+        oid = f'{outcome["run_id"]}-{outcome["step"]}-{outcome["attempt"]}'
+
+        def mutate():
+            cur = self._store.get_workflow_run(outcome["run_id"])
+            d = dict(cur)
+            d.update(version=0, state=outcome["plan"]["next_state"],
+                     step=outcome["plan"]["next_step"],
+                     attempt=cur["attempt"] + 1, updated_at_ms=self._clock())
+            return {**outcome, "run": self._store.put_workflow_run(d)}
+
+        res = self._operations.execute(
+            "workflow_finish", EFFECT_PRINCIPAL, oid,
+            payload={k: outcome[k] for k in
+                     ("run_id", "step", "attempt", "workflow_version")},
+            expected_version=None,
+            current_version=lambda: (self._store.get_workflow_run(
+                outcome["run_id"]) or {}).get("version"),
+            mutate=mutate)
+        return res.result
+
+    # ---- 内部 ----
+
+    def _mutate(self, effect) -> dict:
+        """单 effect 执行记账：Unrecoverable 捕获入记录（重放零重执行）；
+        Recoverable 让其穿 UoW（回滚零记录，重试重执行）。"""
+        try:
+            result = self._handle(effect)
+        except UnrecoverableEffectError as e:
+            return {"params": dict(effect.params),
+                    "error": {"code": e.code, "message": str(e)}}
+        return {"params": dict(effect.params), "result": result}
+
+    def _settle_result(self, effect, recorded) -> dict:
+        if "error" in recorded:  # 记录在案的永久失败：原样再抛（零重执行）
+            raise UnrecoverableEffectError(
+                recorded["error"]["message"],
+                code=recorded["error"].get("code", "internal"))
+        self._chain[effect.action] = recorded["result"]
+        return recorded
+
+    def _handle(self, effect) -> dict:
+        return getattr(self, f"_do_{effect.action}")(effect.params)
+
+    def _do_preflight(self, p) -> dict:
+        # host 前提预检：project_dir 缺席为永久配置错（不进 waiting 环）
+        if not p.get("project_dir") or not os.path.isdir(p["project_dir"]):
+            raise UnrecoverableEffectError(
+                f"preflight project_dir 不存在: {p.get('project_dir')!r}",
+                code="invalid_argument")
+        return {"ok": True, "project_dir": p["project_dir"]}
+
+    def _do_build_env(self, p) -> dict:
+        env = self._gitx.build_env(p["project_dir"], p["task_id"])
+        return {"env": env}
+
+    def _do_create_session(self, p) -> dict:
+        env = self._chain["build_env"]["env"]  # 输出链：env 从记录结果取
+        sid = self._sessions.create(env, p["boot"], p.get("model"),
+                                    p.get("harness"))
+        return {"sid": sid}
+
+    def _do_issue_identity(self, p) -> dict:
+        sid = self._chain["create_session"]["sid"]
+        view = self._identity.create_worker_identity(p["task_id"], sid)
+        return {"pointer_file": view.pointer_file,
+                "principal_id": p["worker_principal_id"]}
+
+    def _do_bind(self, p) -> dict:
+        sid = self._chain["create_session"]["sid"]
+        pointer = self._chain["issue_identity"]["pointer_file"]
+        pid = p["worker_principal_id"]
+        old = self._identity.current_session(pid)
+        if old is not None:  # 换绑面（F321 同闸，access 本地分类）
+            if self._sessions is None:  # 探活缺席禁换绑——永久拒绝
+                raise UnrecoverableEffectError(
+                    "探活不可用（sessions 未注入），禁换绑",
+                    code="state_conflict")
+            if not self._sessions.alive(sid):  # 新建 session 或在启动：可等
+                raise RecoverableEffectError(
+                    f"bind 目标 session 不 alive: {sid!r}")
+            if old != sid and self._sessions.alive(old):  # 禁永久 waiting 环
+                raise UnrecoverableEffectError(
+                    f"bind 旧 session 仍 alive: {old!r}",
+                    code="state_conflict")
+        self._identity.bind_pointer(pid, sid, pointer)
+        return {"bound": True, "session_id": sid}
+
+    def _do_wake(self, p) -> dict:
+        # wake 只记录通知/完成——BOOT 已随 create_session 注入，禁重复 prompt
+        sid = self._chain["create_session"]["sid"]
+        if self._notify is not None:
+            self._notify(p["task_id"], sid)
+        return {"woken": True, "session_id": sid}

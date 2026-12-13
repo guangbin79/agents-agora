@@ -72,7 +72,7 @@ class TaskCreateSpec:
 _TRANSITIONS = {  # closed/cancelled 无出边
     TaskState.TODO: frozenset({TaskState.DISPATCHED, TaskState.CANCELLED}),
     TaskState.BLOCKED: frozenset({TaskState.DISPATCHED, TaskState.CANCELLED}),
-    TaskState.DISPATCHED: frozenset({TaskState.RUNNING, TaskState.CANCELLED}),
+    TaskState.DISPATCHED: frozenset({TaskState.RUNNING, TaskState.BLOCKED, TaskState.CANCELLED}),  # blocked 边 Req: F341
     TaskState.RUNNING: frozenset({TaskState.DONE, TaskState.CANCELLED}),
     TaskState.VERIFY_FAILED: frozenset({TaskState.RUNNING, TaskState.BLOCKED, TaskState.CANCELLED}),
     TaskState.REOPENED: frozenset({TaskState.RUNNING, TaskState.BLOCKED, TaskState.CANCELLED}),

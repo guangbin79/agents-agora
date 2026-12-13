@@ -18,7 +18,7 @@ STATES = ("todo", "dispatched", "running", "done", "verify_failed",
 EDGES = {  # Req: F326 合法迁移矩阵（closed/cancelled 无出边）
     "todo": {"dispatched", "cancelled"},
     "blocked": {"dispatched", "cancelled"},
-    "dispatched": {"running", "cancelled"},
+    "dispatched": {"running", "blocked", "cancelled"},  # blocked 边 Req: F341
     "running": {"done", "cancelled"},
     "verify_failed": {"running", "blocked", "cancelled"},
     "reopened": {"running", "blocked", "cancelled"},
