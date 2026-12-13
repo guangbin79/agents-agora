@@ -161,6 +161,9 @@ class TestWorkflowRead(_WfHttpBase):
             self.assertEqual([r["id"] for r in env["result"]["items"]], want)
         self.assertIsNone(env["result"]["next_page_token"])  # 末页无 token
         self.seed("wr-q", task_id=t1, name="recovery", state="failed")
+        st, env = self._action("workflow", "list", {"page_token": "wr-zz"},
+                               token=tok1, session=sid1)  # 幽灵 token 空页
+        self.assertEqual((st, env["result"]["items"]), (200, []))
         for kw, want in (({"name": "recovery"}, ["wr-q"]),
                          ({"state": "failed"}, ["wr-q"]),
                          ({"name": "recovery", "state": "failed"}, ["wr-q"])):
