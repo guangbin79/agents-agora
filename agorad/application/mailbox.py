@@ -1,0 +1,395 @@
+"""agorad.application.mailbox — v4 MailboxService（Req: F334）。
+
+四通道（task/direct/peer/staff）create/get/list 与单任务路由：规则全录
+docs/reqs/entries/F334.md。存储经 MailboxStore Protocol 注入（真实存储
+同形子集），公开写全走 OperationService（幂等 canonical）；canonical
+payload 只含调用方原始参数（7 键定形）——派生 msg id（msg-<hex>）、
+to_principal、peer repo、created_at_ms 全在 mutate 内，避免换号/rebind
+幂等漂移。通道 ACL：task＝链边 owner/assignee 互发＋root 任意任务＋同
+group 跨链仅 note/question；direct＝root/dispatcher 互发（携 task_id 须
+绑 task.owner）；peer＝worker 同仓广播（repo 由在任 assignee task 推导）；
+staff＝root/dispatcher 显式 repo 广播；system channel 与系统 kind 用户
+一律 unauthorized。get/list scope：root 全量；dispatcher 任务 own＋
+parent/after 后代闭包＋direct to/from self＋staff；worker 任务 assignee/
+直接 own＋direct to/from self＋同仓 peer；scope 外不返回（get 恒 None
+不漏存在性）。
+"""
+import secrets
+import time
+from typing import Protocol, runtime_checkable
+
+from agorad.api import ApiError
+from agorad.application.operation import OperationService
+from agorad.model import Channel, MessageKind, Role
+
+__all__ = ["MailboxService", "MailboxStore"]
+
+_PARAM_KEYS = frozenset({"channel", "kind", "body", "tag", "task_id",
+                         "to_principal_id", "repo"})
+_TAGS = frozenset({"claim", "fail", "fact"})
+_KINDS = {  # 各通道用户可发 kind；其余（含系统 kind）一律 unauthorized
+    Channel.TASK: frozenset({MessageKind.NOTE, MessageKind.QUESTION,
+                             MessageKind.ANSWER}),
+    Channel.DIRECT: frozenset({MessageKind.NOTE, MessageKind.QUESTION,
+                               MessageKind.ANSWER, MessageKind.COORD}),
+    Channel.PEER: frozenset({MessageKind.NOTE}),
+    Channel.STAFF: frozenset({MessageKind.NOTE}),
+}
+_BODY_LIMIT = {Channel.TASK: 2000, Channel.DIRECT: 2000,
+               Channel.PEER: 500, Channel.STAFF: 500}
+
+
+def _invalid(message: str) -> ApiError:
+    return ApiError(code="invalid_argument", message=message)
+
+
+class _Fail(Exception):
+    """mutate 内拒绝壳：frozen ApiError 不可穿 contextlib CM（同 task）。"""
+
+    def __init__(self, err: ApiError):
+        super().__init__(err.message)
+        self.err = err
+
+
+@runtime_checkable
+class MailboxStore(Protocol):
+    """mailbox 持久化最小面（真实存储同形子集，实例注入）。"""
+
+    def uow(self): ...
+    def get_message_v4(self, message_id): ...
+    def messages_v4_all(self): ...
+    def put_message_v4(self, data) -> dict: ...
+    def get_task_v4(self, task_id): ...
+    def tasks_v4_all(self): ...
+    def get_principal(self, principal_id): ...
+
+
+class MailboxService:
+    """mailbox create/get/list（写经 OperationService，读零 operation）。"""
+
+    def __init__(self, store: MailboxStore, operations: OperationService, *,
+                 clock=None):
+        self._store = store
+        self._operations = operations
+        self._clock = clock or (lambda: int(time.time() * 1000))
+
+    # ---- 共用小闸（同 task service 口径） ----
+
+    @staticmethod
+    def _role(role):
+        if isinstance(role, Role):
+            return role
+        try:
+            return Role(role)
+        except ValueError:
+            raise _invalid(f"未知 role: {role!r}") from None
+
+    @staticmethod
+    def _seg(principal_id, name="principal_id"):
+        if not isinstance(principal_id, str) or not principal_id:
+            raise _invalid(f"{name} 须非空 str")
+        return principal_id
+
+    @staticmethod
+    def _op_id(operation_id):
+        if not isinstance(operation_id, str) or not operation_id \
+                or ":" in operation_id:
+            # ':' 禁入——store operation ident 段保留分隔符（单射不变量）
+            raise _invalid("operation_id 须非空 str 且不含 ':'")
+        return operation_id
+
+    # ---- 创建（写经 OperationService，payload 只含调用方原始参数） ----
+
+    def create(self, actor_principal_id, actor_role, params, operation_id):
+        actor = self._seg(actor_principal_id)
+        role = self._role(actor_role)
+        self._op_id(operation_id)
+        payload = self._validate(role, params)
+        try:
+            out = self._operations.execute(
+                action="mailbox_create", principal_id=actor,
+                operation_id=operation_id, payload=payload,
+                expected_version=None, current_version=lambda: None,
+                mutate=lambda: self._create_mutate(actor, role, payload))
+        except _Fail as f:  # 已出 CM：事务回滚毕，转真 ApiError
+            raise f.err from None
+        return out.result
+
+    def _validate(self, role, params):
+        """纯参数闸（零 store 依赖）：错误类型/权限在 execute 前拒绝＝
+        零副作用；store 相关 ACL（路由/推导）在 mutate 内复核。"""
+        if not isinstance(params, dict):
+            raise _invalid("params 须对象 dict")
+        if "from_principal_id" in params:
+            raise _invalid("from_principal_id 不可由调用方指定"
+                           "（恒取 actor）")
+        unknown = sorted(set(params) - _PARAM_KEYS)
+        if unknown:
+            raise _invalid(f"params 未知键: {unknown}")
+        channel = params.get("channel")
+        if not isinstance(channel, str) or not channel:
+            raise _invalid("channel 须非空 str")
+        try:
+            ch = Channel(channel)
+        except ValueError:
+            raise _invalid(f"未知 channel: {channel!r}") from None
+        if ch is Channel.SYSTEM:
+            raise ApiError(code="unauthorized",
+                           message="system channel 用户不可写")
+        kind = params.get("kind")
+        if not isinstance(kind, str) or not kind:
+            raise _invalid("kind 须非空 str")
+        try:
+            kd = MessageKind(kind)
+        except ValueError:
+            raise _invalid(f"未知 kind: {kind!r}") from None
+        if kd not in _KINDS[ch]:
+            raise ApiError(code="unauthorized",
+                           message=f"{ch.value} channel 不接受 kind "
+                                   f"{kind!r}（系统 kind 伪造即拒）")
+        body = params.get("body")
+        if not isinstance(body, str) or not body:
+            raise _invalid("body 须非空 str")
+        if len(body) > _BODY_LIMIT[ch]:
+            raise _invalid(f"{ch.value} body 至多 {_BODY_LIMIT[ch]} 字符")
+        tag = params.get("tag")
+        if tag is not None and (not isinstance(tag, str)
+                                or tag not in _TAGS):
+            raise _invalid("tag 须 claim/fail/fact 或缺省")
+        tid = params.get("task_id")
+        to = params.get("to_principal_id")
+        repo = params.get("repo")
+        for name, v in (("task_id", tid), ("to_principal_id", to),
+                        ("repo", repo)):
+            if v is not None and not isinstance(v, str):
+                raise _invalid(f"{name} 须 str 或缺省")
+        if ch is Channel.TASK:
+            if to is not None or repo is not None:
+                raise _invalid("task channel 不接受 to_principal_id/repo"
+                               "（系统按目标 task 推导）")
+            if not isinstance(tid, str) or not tid:
+                raise _invalid("task channel 须 task_id")
+        elif ch is Channel.DIRECT:
+            if role is Role.WORKER:
+                raise ApiError(code="unauthorized",
+                               message="worker 禁 direct channel")
+            if repo is not None:
+                raise _invalid("direct channel 不接受 repo")
+            if not isinstance(to, str) or not to:
+                raise _invalid("direct channel 须 to_principal_id")
+        elif ch is Channel.PEER:
+            if role is not Role.WORKER:
+                raise ApiError(code="unauthorized",
+                               message="peer channel 仅 worker")
+            for name in ("repo", "task_id", "to_principal_id"):
+                if params.get(name) is not None:
+                    raise _invalid(f"peer channel 不接受 {name}"
+                                   "（repo 由在任 task 推导）")
+            if tag is None:
+                raise _invalid("peer channel 须 tag（claim/fail/fact）")
+        else:  # STAFF
+            if role is Role.WORKER:
+                raise ApiError(code="unauthorized",
+                               message="staff channel 仅 root/dispatcher")
+            if params.get("task_id") is not None \
+                    or params.get("to_principal_id") is not None:
+                raise _invalid("staff channel 不接受 task_id/"
+                               "to_principal_id")
+            if not isinstance(repo, str) or not repo:
+                raise _invalid("staff channel 须非空 repo")
+        # 7 键定形 canonical（缺席记 None）＝幂等判据，派生值不入
+        return {"channel": ch.value, "kind": kd.value, "body": body,
+                "tag": tag, "task_id": tid, "to_principal_id": to,
+                "repo": repo}
+
+    def _create_mutate(self, actor, role, payload):
+        ch = Channel(payload["channel"])
+        tid = payload["task_id"]
+        to = None
+        repo = payload["repo"]
+        if ch is Channel.TASK:
+            to = self._route_task(actor, role, MessageKind(payload["kind"]),
+                                  tid)
+        elif ch is Channel.DIRECT:
+            to = payload["to_principal_id"]
+            target = self._store.get_principal(to)
+            if target is None:
+                raise _Fail(ApiError(code="not_found",
+                                     message=f"principal 不存在: {to}"))
+            if target.get("role") not in ("root", "dispatcher"):
+                raise _Fail(ApiError(code="unauthorized",
+                                     message="direct 目标须 root/dispatcher"))
+            if tid is not None:
+                row = self._store.get_task_v4(tid)
+                if row is None:
+                    raise _Fail(ApiError(code="not_found",
+                                         message=f"task 不存在: {tid}"))
+                if row["owner_principal_id"] != to:
+                    raise _Fail(ApiError(
+                        code="unauthorized",
+                        message="direct 携 task_id 时目标须等于 task.owner"))
+        elif ch is Channel.PEER:
+            repo = self._peer_repo(actor)
+        new_id = "msg-" + secrets.token_hex(6)
+        if self._store.get_message_v4(new_id) is not None:  # 撞既有 fail-closed
+            raise _Fail(ApiError(code="conflict",
+                                 message=f"message id 撞既有消息: {new_id}"))
+        return self._store.put_message_v4({
+            "id": new_id, "sequence": 0, "channel": ch.value,
+            "kind": payload["kind"], "task_id": tid, "repo": repo,
+            "from_principal_id": actor, "to_principal_id": to,
+            "body": payload["body"], "tag": payload["tag"],
+            "created_at_ms": self._clock(),
+            "wake": ch in (Channel.TASK, Channel.DIRECT)})
+
+    def _route_task(self, actor, role, kind, task_id):
+        """task 通道单任务路由：链边互发→root 任意任务→同 group 跨链。"""
+        row = self._store.get_task_v4(task_id)
+        if row is None:
+            raise _Fail(ApiError(code="not_found",
+                                 message=f"task 不存在: {task_id}"))
+        owner = row["owner_principal_id"]
+        assignee = row.get("assignee_principal_id")
+        if actor == assignee:
+            return owner
+        if actor == owner:
+            if not assignee:
+                raise _Fail(ApiError(
+                    code="state_conflict",
+                    message=f"task {task_id} 无 assignee 可路由"))
+            return assignee
+        if role is Role.ROOT:  # root 任意任务：assignee 优先否则 owner
+            return assignee or owner
+        group = row.get("group")  # 第三方：仅同 group 成员跨链
+        if not group or not self._in_group(actor, group):
+            raise _Fail(ApiError(
+                code="unauthorized",
+                message=f"task {task_id} 对 {actor} 非链边且非同 group 成员"))
+        if kind is MessageKind.ANSWER:
+            raise _Fail(ApiError(code="unauthorized",
+                                 message="group 跨链仅 note/question"))
+        if role is Role.WORKER:
+            return owner
+        if not assignee:
+            raise _Fail(ApiError(
+                code="state_conflict",
+                message=f"task {task_id} 无 assignee 可路由"))
+        return assignee
+
+    def _in_group(self, actor, group):
+        """group 成员判定：任一任务中 actor 为 owner 或 assignee 且该任务
+        group 与目标 group 相同（目标 group 非空由调用方保证）。"""
+        return any(r.get("group") == group
+                   and (r["owner_principal_id"] == actor
+                        or r.get("assignee_principal_id") == actor)
+                   for r in self._store.tasks_v4_all())
+
+    def _peer_repo(self, actor):
+        """peer repo 推导：在任 assignee task 的 project_dir（取最新在任）；
+        无在任或皆空 → state_conflict。"""
+        cands = [r for r in self._store.tasks_v4_all()
+                 if r.get("assignee_principal_id") == actor
+                 and r.get("project_dir")]
+        if not cands:
+            raise _Fail(ApiError(
+                code="state_conflict",
+                message=f"worker {actor} 无在任 task 或 project_dir 为空，"
+                        "peer repo 不可推导"))
+        return max(cands, key=lambda r: (r.get("created_at_ms", 0),
+                                         r["id"]))["project_dir"]
+
+    # ---- 读取（scope 三级，只读零 operation） ----
+
+    def get(self, actor_principal_id, actor_role, message_id):
+        role = self._role(actor_role)
+        actor = self._seg(actor_principal_id)
+        row = self._store.get_message_v4(message_id)
+        if row is None or not self._visible(actor, role, row):
+            return None  # 缺席与 scope 外同形——不漏存在性
+        return row
+
+    def list(self, actor_principal_id, actor_role, *, channel=None,
+             task_id=None, repo=None, kind=None, tag=None,
+             from_principal_id=None, to_principal_id=None,
+             page_token=None, limit=20):
+        role = self._role(actor_role)
+        actor = self._seg(actor_principal_id)
+        if type(limit) is not int or not 1 <= limit <= 50:
+            raise _invalid("limit 须 int 1..50（bool 拒）")
+        if page_token is not None and (type(page_token) is not int
+                                       or page_token < 0):
+            raise _invalid("page_token 须 sequence 整数 ≥0（bool 拒）")
+        for name, v, enum in (("channel", channel, Channel),
+                              ("kind", kind, MessageKind)):
+            if v is None:
+                continue
+            if not isinstance(v, str):
+                raise _invalid(f"{name} 须 str 或缺省")
+            try:
+                enum(v)
+            except ValueError:
+                raise _invalid(f"未知 {name}: {v!r}") from None
+        for name, v in (("task_id", task_id), ("repo", repo), ("tag", tag),
+                        ("from_principal_id", from_principal_id),
+                        ("to_principal_id", to_principal_id)):
+            if v is not None and not isinstance(v, str):
+                raise _invalid(f"{name} 须 str 或缺省")
+        flt = {"channel": channel, "task_id": task_id, "repo": repo,
+               "kind": kind, "tag": tag,
+               "from_principal_id": from_principal_id,
+               "to_principal_id": to_principal_id}
+        rows = [r for r in self._store.messages_v4_all()
+                if self._visible(actor, role, r)
+                and all(v is None or r.get(k) == v for k, v in flt.items())]
+        rest = [r for r in rows if r["sequence"] > (page_token or 0)]
+        page = rest[:limit]
+        return {"items": page,
+                "next_page_token": page[-1]["sequence"]
+                if len(rest) > limit else None}
+
+    def _visible(self, actor, role, row):
+        """scope：root 全量；dispatcher 任务闭包＋direct 自身＋staff；
+        worker 任务 assignee/直接 own＋direct 自身＋同仓 peer；system 仅
+        root；peer/staff 对无份角色不出列。"""
+        if role is Role.ROOT:
+            return True
+        ch = row["channel"]
+        if ch == "direct":
+            return actor in (row["from_principal_id"],
+                             row["to_principal_id"])
+        if ch == "staff":
+            return role is Role.DISPATCHER
+        if ch == "task":
+            tid = row.get("task_id")
+            if role is Role.DISPATCHER:
+                return tid in self._dispatch_visible(actor)
+            t = self._store.get_task_v4(tid)
+            return t is not None and (
+                t.get("assignee_principal_id") == actor
+                or t["owner_principal_id"] == actor)
+        if ch == "peer":
+            return role is Role.WORKER \
+                and row.get("repo") in self._peer_repos(actor)
+        return False  # system
+
+    def _dispatch_visible(self, actor):
+        """dispatcher 任务可见集：own ＋ parent/after 后代闭包（同 task）。"""
+        rows = self._store.tasks_v4_all()
+        vis = {r["id"] for r in rows if r["owner_principal_id"] == actor}
+        changed = True
+        while changed:
+            changed = False
+            for r in rows:
+                if r["id"] in vis:
+                    continue
+                if r.get("parent_task_id") in vis \
+                        or set(r.get("after") or ()) & vis:
+                    vis.add(r["id"])
+                    changed = True
+        return vis
+
+    def _peer_repos(self, actor):
+        """worker 同仓 peer scope：在任 assignee task 的非空 project_dir 集。"""
+        return {r["project_dir"] for r in self._store.tasks_v4_all()
+                if r.get("assignee_principal_id") == actor
+                and r.get("project_dir")}
