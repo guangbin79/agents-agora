@@ -442,7 +442,11 @@ _V4_TASK_STATES = frozenset(("todo", "dispatched", "running", "done",
 _V4_TASK_REQUIRED = ("id", "state", "title", "goal", "owner_principal_id",
                      "version")
 _V4_TASK_STR_OPTIONAL = ("assignee_principal_id", "project_dir",
-                         "target_branch", "model", "group")
+                         "target_branch", "model", "group",
+                         # Req: F328——harness/req_id/parent_task_id/
+                         # create_operation_id 随 task 资源落 store 白名单
+                         "harness", "req_id", "parent_task_id",
+                         "create_operation_id")
 _V4_TASK_DICT_OPTIONAL = ("review_policy", "verify", "delivery")
 _V4_TASK_OPTIONAL = ("after", "created_at_ms", "updated_at_ms") + \
     _V4_TASK_STR_OPTIONAL + _V4_TASK_DICT_OPTIONAL

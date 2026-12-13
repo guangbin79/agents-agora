@@ -44,6 +44,10 @@ class TaskResource:
     delivery: dict = field(default_factory=dict)
     created_at_ms: int = 0
     updated_at_ms: int = 0
+    harness: str | None = None
+    req_id: str | None = None
+    parent_task_id: str | None = None
+    create_operation_id: str | None = None
 
     def __post_init__(self):
         for name in ("created_at_ms", "updated_at_ms"):
