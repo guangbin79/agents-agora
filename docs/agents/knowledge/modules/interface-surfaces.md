@@ -1,6 +1,7 @@
-# Interface surfaces（接口面全貌与 2026-12-10/11/12 三次审计弧＋API v4 P0 身份地基）
+# Interface surfaces（接口面全貌与 2026-12-10/11/12 三次审计弧＋API v4 P0 身份地基＋API v4 P1 task/mailbox）
 
 > Last updated: 2026-12-13
+> API v4 P1 task/mailbox 沉淀（Req: F338，ag-5529c6，2026-12-13）：F326–F337 实现事实与边界声明见文末「API v4 P1 task/mailbox」节；素材真源＝`./docs/reqs/entries/F326.md`–`F337.md`＋落点代码。
 > API v4 P0 身份地基沉淀（Req: F325，ag-d86a40，2026-12-13）：F313–F324 实现事实与边界声明见文末「API v4 P0 身份地基」节；素材真源＝`./docs/reqs/entries/F313.md`–`F324.md`＋落点代码。
 > 收尾沉淀（Req: F273，ag-1e5497）：2026-12-10 全接口审计的修复单 F259–F272 与执行期单 F274/F276–F279 全部合并后的主干状态。素材真源＝plaza `wiki/orch/interface-audit-fix-20261210.md`（20 张单背景／裁定／留痕）、`./docs/reqs/entries/F259.md`–`F272.md` 与 `F274/F276/F277/F278/F279.md`、经验记录 `~/.agent-experiences/experiences/20261210-101919-0950.md`。
 > 2026-12-11 二审弧沉淀（Req: F293，ag-f06939）：修复单 F285–F292 全部合并后的主干状态。素材真源＝plaza `wiki/orch/interface-audit2-fix-20261211.md`（「审计发现与处置对照」／goals／留痕）、`./docs/reqs/entries/F285.md`–`F292.md`、经验记录 `~/.agent-experiences/experiences/20261211-204525-5531.md`、`20261211-204525-88c5.md`、`20261211-175011-1057.md`。
@@ -328,7 +329,7 @@
 
 > 2026-12-13 ingest（Req: F325，ag-d86a40）。Source：`./docs/reqs/entries/F313.md`–`F324.md`＋落点代码；本节只记仓内可证事实。
 
-- **边界声明**：P0 仅实现身份地基，未接生产入口（HTTP 仅测试装配 `make_test_server`，MCP 壳零 service.json 零生产回退）；task/plan/workflow 等后续能力均未实现（规划属编排单外部，仓内无真源）。v3 历史未收口项（上文低优先清单与正交/闭合遗留）不由本弧收口，「已修」标号仍以上文各条为准。
+- **边界声明**：P0 仅实现身份地基，未接生产入口（HTTP 仅测试装配 `make_test_server`，MCP 壳零 service.json 零生产回退）；task/plan/workflow 等后续能力 P0 时点均未实现——task 已由 P1 实现见下节（仍未接生产），plan/workflow 至今未实现（规划属编排单外部，仓内无真源）。v3 历史未收口项（上文低优先清单与正交/闭合遗留）不由本弧收口，「已修」标号仍以上文各条为准。
 - **八组实现事实**（F 号→要点）：
   - F313 canonical envelope/catalog：`agorad/api/` 三模块——errors 11 码 ERROR_HTTP→HTTP 状态（v4 独立词汇，不绑 v3 golden）、envelope Request/success/failure 统一信封、catalog 动作注册目录（stdlib-only 可版本化）
   - F314 principal/session 纯模型：`agorad/model/identity.py`（Role/Principal/SessionBinding、validate_bind、worker_principal_for_task；零存储零传输）
@@ -345,3 +346,30 @@
   - F322 bind 预检后 revoke 需锁内活性复核：预检（credential_for_session）与 execute 的 CAS 面（binding 版本）不同，预检后并发 revoke 插窗成「死绑定」且指针被消费无从重试；修＝mutate 内重新读取并复核 live＋摘要（摘要复核兼防 revoke 后重签不同 token 的「只查存在性」漏判）
   - F321/F323 首绑双证：worker 首绑 pointer 自证（零 bearer 时与缺席 principal 同流、交 pointer/live 对账拒绝，无存在性预言机——坏 pointer 400 非 404）；dispatcher 首绑 root bearer（root 签发→代绑 v1）；bind 特殊序 R1 终态（root bearer＝delegated、有效非 root 仅自绑）
 - **验证数字**（2026-12-13 本机实测）：`python3 -m pytest tests/v4/ -q` 183 passed＋13 subtests passed（25.8s）；`python3 -m pytest tests/v4/test_p0_knowledge_f325.py tests/test_docs_contract.py tests/test_architecture.py -q` 46 passed（F325 验收命令）。
+
+## API v4 P1 task/mailbox（F326–F337 已实现；未接生产）
+
+> 2026-12-13 ingest（Req: F338，ag-5529c6）。Source：`./docs/reqs/entries/F326.md`–`F337.md`＋落点代码；本节只记仓内可证事实。
+
+- **边界声明**：P0/P1 均未接生产入口（HTTP 仅测试装配 `make_test_server`/`make_message_test_server`，MCP 壳零 service.json 零生产回退，v3 面仍是唯一生产入口）；task/message 已实现，plan/workflow/P2+ 至今未实现（规划属编排单外部，仓内无真源）；v3 历史未收口项（上文低优先清单与正交/闭合遗留）不由本弧收口。
+- **task 实现事实**（F 号→要点）：
+  - F326 纯 task 域模型：`agorad/model`——TaskResource/TaskState 10 态/TaskCreateSpec 与 can_update_field/transition_task/validate_after（零存储零传输）
+  - F327 task 全版本快照存储：`agorad/gitstore.py` v4-tasks 族 objects/v4-tasks/&lt;bucket&gt;/&lt;task_id&gt;/&lt;version&gt;.json——内存 task_id→{store_version:data} 全版本驻留（非最新胜出折叠，_publish 按 per-task 版本合并）、put_task_v4 版本 store 派号、最新视图 max(version) 派生，task_v4_versions/task_v4_at_version 精确历史（写入/重放同闸 fail-closed）
+  - F328 TaskService 创建/读取/更新/内部派发：公开写全走 OperationService（幂等 canonical＋版本 CAS）；req_id 显式 ^F\d+$ 查重、auto 以 create_operation_id==operation_id 的既有任务为 canonical 锚点保证重放稳定；ownership 三级可见面（root 全量/dispatcher own＋parent-after 后代闭包/worker assignee-own）；worker 建单继承父任务执行面（显式覆盖即拒）
+  - F329 update 与创建面同校验：`_norm_execution_values` 单源（model 正则/绝对路径/harness 枚举）创建/更新共用——update 执行面不再绕过创建面校验；req_id/harness/parent_task_id 恒不可变；worker 权限闸先于值校验
+  - F330 显式 start/cancel：start 仅 assignee worker（三起始态→running，running 幂等不增版）；cancel root/owner（worker busy 闸 force 可破；done 门内 cancel_state=queued replace 直构不走 transition；merged/closed 拒、cancelled 幂等）——WorkerBusy/GateState Protocol 构造注入，v4 不虚构 gate 状态
+  - F331 统一 TaskProjection 与 history/diff：`application/task_projection.py` 拆分（classify 单源，summary/detail/board/diagnostic/marks 五视图＋board_summary/forest 共用）；history＝真实 task_v4_versions 快照分页（limit 1..50）、diff＝两版本 canonical JSON unified diff——只读零 operation，响应经 redact 递归脱敏
+  - F332 task HTTP 8 动作：`TaskHttpV4(IdentityHttpV4)` 表驱动叠加注册 task.create/get/list/update/start/cancel/history/diff（dispatch 不入 HTTP/MCP 面，start 前置走服务层 assign_for_dispatch；start 恰 roles=("worker",)）；catalog 文档分流 render_task_markdown→docs/api/v4-task.md（v4-identity.md 零改动逐字节再生校验）
+- **mailbox 实现事实**（F 号→要点）：
+  - F333 全局 sequence：objects/v4-messages 不可变追加族——store 以独立高水位键 "v4_message" 分配全局递增 sequence（弃单/CAS 跳号不复用，输入 sequence=0 待分配）；个人 inbox cursor objects/v4-mail-cursors 按 principal 持久化
+  - F334 四通道 ACL：task＝链边 owner/assignee 互发＋root 任意任务＋同 group 跨链仅 note/question；direct＝root/dispatcher 互发（携 task_id 须绑 task.owner，worker 禁）；peer＝worker 同仓广播（repo 由在任 assignee task 推导，须 tag）；staff＝root/dispatcher 显式 repo 广播；system channel 用户不可写仅 root 可读，done/timer/approval 等系统 kind 伪造即拒；get/list scope 三级（get 缺席与 scope 外同形 None 不漏存在性）
+  - F335 纯 pull／单调 ack：pull＝个人 inbox 只读投影（task/direct/system 且 to=self 且 sequence&gt;last_ack_sequence 升序，零写零 operation，peer/staff 不进个人 inbox，duplicate_possible＝at-least-once）；ack＝单调游标 CAS——目标态快路径（last_ack&gt;=through）在 OperationService.execute 前返回 reentered=True（零写零版本零 operation），否则 UoW 内权威版本复核后 upsert_inbox_cursor＋operation 同事务提交
+  - F336 独立墓碑保留族：peer/staff 保留策略（created_at_ms&lt;now-30天 或超每 (repo,channel) 最新 200 条即淘汰；task/direct/system 永不过期不计数），过期以 expired_at_ms 墓碑写独立对象族 objects/v4-message-tombstones——原消息不可变对象与 sequence 零改写；message HTTP/MCP 五动作（MessageHttpV4 叠加注册 create/get/list/pull/ack），maintain_retention 仅服务层不入 HTTP/MCP 面
+  - F337 P1B 跨层契约与 mailbox 文档：restart 后 bind/ack 复合、cursor 随 principal 非 session、token 零泄漏 HTTP/MCP/journal、二次维护零新增墓碑；render_message_markdown→docs/api/v4-mailbox.md（分流文档在合流 23 动作 catalog 下逐字节稳定）
+- **HTTP/MCP 叠加与文档分流**：IdentityHttpV4（credential/session/system 10 动作）→TaskHttpV4（＋task 8 动作）→MessageHttpV4（＋message 5 动作）单链继承叠加注册，catalog 合流恰 23 动作；v4-identity.md/v4-task.md/v4-mailbox.md 三文档 catalog 单源生成，子集投影 version/hash 在全目录下逐字节稳定；agora_mcp_v4.py 零特判——catalog 驱动通用代理自动覆盖新增工具
+- **根因与修复证据**（Bug 经验四条）：
+  - F329 update 执行面须与创建面同校验：初版 update execution 绕过 model 正则/绝对路径/harness 枚举校验且可经 execution 整体改写 req_id 锚定语义；修＝`_norm_execution_values` 创建/更新共用单源＋req_id/harness/parent_task_id 恒不可变＋worker 权限闸先于值校验
+  - F328 auto req_id 需重放锚点＋UoW 复核：auto 分配 max+1 在并发/重放下漂移——修＝create_operation_id==operation_id 的既有任务作 canonical 锚点复用既有 req_id，UoW mutate 内候选冲突复核（占用即 conflict，调用方以 auto 重试禁止双发）
+  - F335 ack 目标态快路径须在 execute 前：同 op 重放若先过 OperationService 版本闸会把幂等重试误判版本冲突——修＝last_ack&gt;=through 在 execute 前返回 reentered=True（不校验旧 expected、不增版本、不写 operation）
+  - F336 保留墓碑须独立族且 store 与 application 过滤分责：原地改写 objects/v4-messages 或复用同 id 新 sequence 都破坏 sequence 已提交面（ack 判据）与不可变追加族不变量；store 若过滤过期行则维护看不见候选、ack 的 max sequence 判据被破坏——修＝独立 tombstone 族（latest-wins 折叠）＋store 合并墓碑零过滤、application get/list 过期过滤
+- **验证数字**（2026-12-13 本机实测）：`python3 -m pytest tests/v4/ -q` 417 passed＋132 subtests passed（98.2s）；`python3 -m pytest tests/v4/test_p1_knowledge_f338.py tests/test_docs_contract.py tests/test_architecture.py -q` 49 passed（F338 验收命令）。
