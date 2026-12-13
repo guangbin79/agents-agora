@@ -155,7 +155,7 @@ def _dispatch(method, params):
         return {"protocolVersion": PROTOCOL_VERSION,
                 "capabilities": {"tools": {"listChanged": False}},
                 "serverInfo": {"name": "agora-mcp-v4",
-                               "title": "Agora API v4 identity face",
+                               "title": "agora",
                                "version": "4.0.0"}}
     if method == "tools/list":
         return _tools_document(_fetch_catalog())

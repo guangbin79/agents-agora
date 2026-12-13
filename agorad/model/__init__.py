@@ -16,10 +16,14 @@ from agorad.model.task import (
     TaskCreateSpec, TaskResource, TaskState, can_update_field,
     transition_task, validate_after,
 )
+from agorad.model.message import (
+    Channel, InboxCursor, Message, MessageKind,
+)
 
 __all__ = ["Principal", "Role", "SessionBinding",
            "can_execute_approval", "can_reply_approval",
            "escalation_target", "validate_bind",
            "worker_principal_for_task",
            "TaskCreateSpec", "TaskResource", "TaskState",
-           "can_update_field", "transition_task", "validate_after"]
+           "can_update_field", "transition_task", "validate_after",
+           "Channel", "InboxCursor", "Message", "MessageKind"]

@@ -19,6 +19,11 @@ Req: F210 — Phase 2 approvals 仓库面：objects/approvals/<bucket>/<id>/
 <v>.json 版本族（同 timers 款）＋五仓库方法（upsert/get/all/by_status/
 pending_for_session），ApprovalService 零改动跑 Git 后端；重放族闭合
 （对象头/版本折叠/错型 fail-closed）同 F147 口径。
+Req: F333 — v4 message/inbox cursor 仓库面：objects/v4-messages/<bucket>
+/<seq>.json 不可变追加族（sequence 全局单流派号，独立高水位键
+"v4_message" 勿复用 v3 message）＋objects/v4-mail-cursors 版本族
+（cursor_version 派号递增重启保持）；契约内联校验（禁 import
+agorad.model），个人 inbox 投影仅 task/direct/system 通道。
 
 裸仓 state/journal.git（HEAD 符号指向 refs/agora/journal）作不可变文本账本：
 canonical 对象（tasks/messages/receipts/mail-cursors＋credentials/events/
@@ -488,6 +493,59 @@ def _v4_task_from_data(d) -> dict:
     return d
 
 
+# ---- Req: F333——v4 message/inbox cursor（内联契约校验，禁 import
+# agorad.model——gitstore 仅 stdlib＋domain；sequence 高水位独立键）----
+
+_V4_CHANNELS = frozenset(("task", "direct", "peer", "staff", "system"))
+_V4_KINDS = frozenset(("note", "question", "answer", "coord", "system",
+                       "done", "verify_reject", "timer", "approval",
+                       "credential", "escalate", "process", "result",
+                       "cancel"))
+_V4_MSG_KEYS = ("id", "sequence", "channel", "kind", "task_id", "repo",
+                "from_principal_id", "to_principal_id", "body", "tag",
+                "created_at_ms", "wake")
+_V4_MSG_OPT_STR = ("task_id", "repo", "to_principal_id", "tag")
+_V4_INBOX_CHANNELS = frozenset(("task", "direct", "system"))
+_V4_CURSOR_KEYS = ("principal_id", "last_ack_sequence", "cursor_version")
+
+
+def _v4_message_from_data(d) -> dict:
+    """canonical v4 message data → 记录 dict（写入/重放同闸 fail-closed；
+    类型严格：bool 拒、channel/kind 枚举值合法、未知键/缺键一律拒）。"""
+    if not isinstance(d, dict) or set(d) != set(_V4_MSG_KEYS):
+        raise ValueError("v4 message 字段不符（必填缺席或未知键）")
+    for k in ("id", "from_principal_id"):
+        if not isinstance(d[k], str) or not d[k]:
+            raise ValueError(f"v4 message {k} 须非空 str")
+    if not isinstance(d["body"], str):
+        raise ValueError("v4 message body 须 str")
+    if (d["channel"] not in _V4_CHANNELS or d["kind"] not in _V4_KINDS):
+        raise ValueError(
+            f"v4 message channel/kind 非法: {d['channel']!r}/{d['kind']!r}")
+    for k in _V4_MSG_OPT_STR:
+        if not (d[k] is None or isinstance(d[k], str)):
+            raise ValueError(f"v4 message {k} 须 str|None")
+    if type(d["created_at_ms"]) is not int:
+        raise ValueError("v4 message created_at_ms 须 int（bool 拒）")
+    if type(d["sequence"]) is not int or d["sequence"] < 0:
+        raise ValueError("v4 message sequence 须非负 int（bool 拒）")
+    if type(d["wake"]) is not bool:
+        raise ValueError("v4 message wake 须 bool")
+    return d
+
+
+def _v4_cursor_from_data(d) -> dict:
+    """canonical v4 inbox cursor data → 记录 dict（写入/重放同闸）。"""
+    if not isinstance(d, dict) or set(d) != set(_V4_CURSOR_KEYS):
+        raise ValueError("v4 mail cursor 字段不符（形状不符）")
+    if not isinstance(d["principal_id"], str) or not d["principal_id"]:
+        raise ValueError("v4 mail cursor principal_id 须非空 str")
+    for k in ("last_ack_sequence", "cursor_version"):
+        if type(d[k]) is not int or d[k] < 0:
+            raise ValueError(f"v4 mail cursor {k} 须非负 int（bool 拒）")
+    return dict(d)
+
+
 def _cred_reg_from_data(d) -> dict | None:
     """canonical 凭据 data → 注册面 dict（tombstone→None）；错型/坏摘要
     形态抛错（重放面 fail-closed，Req: F151）。"""
@@ -541,6 +599,10 @@ _RE_V4_OP = re.compile(
     rf"^objects/v4-operations/{_H}/(?P<id>.+)/(?P<v>[0-9]{{20}})\.json$")
 _RE_V4_TASK = re.compile(
     rf"^objects/v4-tasks/{_H}/(?P<id>.+)/(?P<v>[0-9]{{20}})\.json$")
+_RE_V4_MESSAGE = re.compile(
+    rf"^objects/v4-messages/{_H}/(?P<seq>[0-9]{{20}})\.json$")
+_RE_V4_MAILCUR = re.compile(
+    rf"^objects/v4-mail-cursors/{_H}/(?P<id>.+)/(?P<v>[0-9]{{20}})\.json$")
 
 # Req: F315——v4 四版本族（重放统一折叠；kind 即对象头 kind）
 _V4_FAMILIES = ((_RE_V4_PRINCIPAL, "v4_principal", _v4_principal_from_data),
@@ -577,7 +639,7 @@ def _empty_state():
             "dedup": {}, "timers": {}, "timer_ents": {}, "cred_reg": {},
             "artifacts": {}, "approvals": {}, "v4_principals": {},
             "v4_bindings": {}, "v4_credentials": {}, "v4_operations": {},
-            "v4_tasks": {}}
+            "v4_tasks": {}, "v4_messages": {}, "v4_cursors": {}}
 
 
 class GitStore:
@@ -822,6 +884,7 @@ class GitStore:
             {}, {}, {}, {}, {}, {}, {})
         v4_principals, v4_bindings, v4_creds, v4_ops = {}, {}, {}, {}
         v4_tasks = {}
+        v4_msgs, v4_msg_ids, v4_cursors = {}, set(), {}
         metas, bodies, events, txs = {}, {}, {}, {}
         obj_seqs = []
         for path, sha in entries.items():
@@ -935,6 +998,40 @@ class GitStore:
                     bad(path, "v4_task data id/version 与路径不符")
                 v4_tasks.setdefault(m["id"], {})[int(m["v"])] = ent
                 continue
+            m = _RE_V4_MESSAGE.match(path)
+            if m:  # Req: F333 v4 message 不可变追加族（sequence 唯一；
+                # data↔路径一致性＋id 全局唯一 fail-closed）
+                obj = checked(obj_of(sha, path), path, "v4_message",
+                              int(m["seq"]), 1, m.group(1))
+                obj_seqs.append(obj["seq"])
+                try:
+                    ent = _v4_message_from_data(obj["data"])
+                except (TypeError, KeyError, ValueError) as exc:
+                    bad(path, f"v4_message 实体还原失败: {exc}")
+                if ent["sequence"] != int(m["seq"]):
+                    bad(path, "v4_message data sequence 与路径不符")
+                if ent["id"] in v4_msg_ids:
+                    bad(path, f"v4_message id 重复: {ent['id']}")
+                v4_msg_ids.add(ent["id"])
+                v4_msgs[int(m["seq"])] = ent
+                continue
+            m = _RE_V4_MAILCUR.match(path)
+            if m:  # Req: F333 v4 inbox cursor 版本族（同 v3 cursors 款
+                # 折叠；data↔路径一致性 fail-closed）
+                obj = checked(obj_of(sha, path), path, "v4_mail_cursor",
+                              m["id"], int(m["v"]), m.group(1))
+                obj_seqs.append(obj["seq"])
+                try:
+                    ent = _v4_cursor_from_data(obj["data"])
+                except (TypeError, KeyError, ValueError) as exc:
+                    bad(path, f"v4_mail_cursor 实体还原失败: {exc}")
+                if (ent["principal_id"] != m["id"]
+                        or ent["cursor_version"] != int(m["v"])):
+                    bad(path, "v4_mail_cursor data 与路径不符")
+                cur = v4_cursors.get(m["id"])
+                if cur is None or int(m["v"]) > cur[0]:
+                    v4_cursors[m["id"]] = (int(m["v"]), ent)
+                continue
             v4m = next(((kind, m, parse)
                         for rex, kind, parse in _V4_FAMILIES
                         if (m := rex.match(path))), None)
@@ -1044,11 +1141,13 @@ class GitStore:
                       "v4_bindings": v4_bindings,
                       "v4_credentials": v4_creds,
                       "v4_operations": v4_ops,
-                      "v4_tasks": v4_tasks}
+                      "v4_tasks": v4_tasks,
+                      "v4_messages": v4_msgs, "v4_cursors": v4_cursors}
         for key, top in (("message", max(messages, default=0)),
                          ("event", max(events, default=0)),
                          ("artifact", max(artifacts, default=0)),
-                         ("tx", max(txs, default=0))):
+                         ("tx", max(txs, default=0)),
+                         ("v4_message", max(v4_msgs, default=0))):
             self._hwm[key] = max(self._hwm.get(key, 0), top)
         for table, kind in ((tasks, "task"), (receipts, "receipt"),
                             (cursors, "cursor"), (creds, "credential"),
@@ -1056,7 +1155,8 @@ class GitStore:
                             (v4_principals, "v4_principal"),
                             (v4_bindings, "v4_binding"),
                             (v4_creds, "v4_credential"),
-                            (v4_ops, "v4_operation")):
+                            (v4_ops, "v4_operation"),
+                            (v4_cursors, "v4_mail_cursor")):
             for ident, (v, _e) in table.items():
                 k = (kind, str(ident))
                 self._vhwm[k] = max(self._vhwm.get(k, 0), v)
@@ -1080,7 +1180,8 @@ class GitStore:
                         "timer_ents": {}, "cred_reg": {}, "artifacts": {},
                         "approvals": {}, "v4_principals": {},
                         "v4_bindings": {}, "v4_credentials": {},
-                        "v4_operations": {}, "v4_tasks": {}}
+                        "v4_operations": {}, "v4_tasks": {},
+                        "v4_messages": {}, "v4_cursors": {}}
             self._owner = threading.get_ident()
             try:
                 self._install_guard()
@@ -1171,6 +1272,11 @@ class GitStore:
         if kind == "v4_task":
             return (f"objects/v4-tasks/{_bucket(_safe(ident))}/"
                     f"{_safe(ident)}/{_v(version)}.json")
+        if kind == "v4_message":
+            return f"objects/v4-messages/{_bucket(ident)}/{_v(ident)}.json"
+        if kind == "v4_mail_cursor":
+            return (f"objects/v4-mail-cursors/{_bucket(_safe(ident))}/"
+                    f"{_safe(ident)}/{_v(version)}.json")
         if kind == "artifact":
             return f"objects/artifacts/{_bucket(ident)}/{_v(ident)}.json"
         return f"objects/events/{_bucket(ident)}/{_v(ident)}.json"  # event
@@ -1259,7 +1365,7 @@ class GitStore:
                     "credentials", "events", "dedup", "timers",
                     "timer_ents", "cred_reg", "artifacts", "approvals",
                     "v4_principals", "v4_bindings", "v4_credentials",
-                    "v4_operations"):
+                    "v4_operations", "v4_messages", "v4_cursors"):
             ns[key] = {**s[key], **ov[key]} if ov[key] else s[key]
         if ov["v4_tasks"]:  # Req: F327 全版本驻留——per-task 按版本合并
             # （非最新胜出替换，否则提交后丢历史版本）
@@ -1984,6 +2090,120 @@ class GitStore:
             return None
         ent = self._v4_task_versions_view(task_id).get(version)
         return copy.deepcopy(ent) if ent is not None else None
+
+    # ---- Req: F333——v4 message/inbox cursor 仓库面（sequence 高水位
+    # 独立键 "v4_message"；对象路径 objects/v4-messages、
+    # objects/v4-mail-cursors，禁复用旧 objects/messages、mail-cursors）----
+
+    def _v4_messages_view(self):
+        merged = dict(self._snap["v4_messages"])
+        if self._in_uow():
+            merged.update(self._ov["v4_messages"])
+        return merged
+
+    def _v4_cursor_view(self, pid):
+        if self._in_uow() and pid in self._ov["v4_cursors"]:
+            return self._ov["v4_cursors"][pid]
+        return self._snap["v4_cursors"].get(pid)
+
+    def put_message_v4(self, data) -> dict:
+        """v4 消息入账（不可变追加族）：sequence 输入须 0＝待分配，store
+        以独立高水位 "v4_message" 分配全局递增正 int 并覆盖输出（弃单/
+        CAS 跳号不复用）；同 id 同载荷幂等返原、异载荷拒；契约内联校验
+        （写入/重放同闸 fail-closed）。"""
+        self._require_uow()
+        try:  # 深拷贝与契约同闸（非 dict/错型一并拒）＋JSON 往返不变
+            stored = copy.deepcopy(data)
+            _v4_message_from_data(stored)
+            raw = json.dumps(stored, ensure_ascii=False,
+                             sort_keys=True).encode("utf-8")
+            if json.loads(raw) != stored:
+                raise ValueError("v4 message data 须 JSON 往返不变")
+        except (TypeError, ValueError) as exc:
+            raise StorageError(str(exc))
+        if stored["sequence"] != 0:
+            raise StorageError("sequence 须 0＝待分配（store 派号，非 0 拒）")
+        merged = self._v4_messages_view()
+        prior = next((merged[s] for s in sorted(merged)
+                      if merged[s]["id"] == stored["id"]), None)
+        if prior is not None:
+            if ({k: v for k, v in prior.items() if k != "sequence"} !=
+                    {k: v for k, v in stored.items() if k != "sequence"}):
+                raise StorageError(
+                    f"v4 message id {stored['id']} 已在案且载荷不同")
+            return copy.deepcopy(prior)  # 幂等返原（零新 sequence 零新 tx）
+        seq = self._alloc("v4_message")
+        stored["sequence"] = seq
+        self._ov["v4_messages"][seq] = stored
+        self._ov["writes"].append(_Write("put_message_v4", "v4_message",
+                                         seq, 1, stored))
+        return copy.deepcopy(stored)
+
+    def get_message_v4(self, message_id):
+        """按 id 取消息深拷贝（id 不透明；sequence 升序扫描首命中）；
+        缺席/非 str→None。"""
+        if not isinstance(message_id, str) or not message_id:
+            return None
+        merged = self._v4_messages_view()
+        for seq in sorted(merged):
+            if merged[seq]["id"] == message_id:
+                return copy.deepcopy(merged[seq])
+        return None
+
+    def messages_v4_all(self):
+        """全部 v4 消息深拷贝（sequence 升序——回放保留顺序）。"""
+        merged = self._v4_messages_view()
+        return [copy.deepcopy(merged[s]) for s in sorted(merged)]
+
+    def messages_v4_for_principal(self, principal_id, after_sequence=0):
+        """个人 inbox 投影（Req: F333）：仅 to_principal_id=principal 且
+        channel∈task/direct/system 且 sequence>after，sequence 升序深
+        拷贝；peer/staff 通道不进个人 inbox。"""
+        if not isinstance(principal_id, str) or not principal_id:
+            return []
+        if type(after_sequence) is not int:
+            raise StorageError("after_sequence 须 int（bool 拒）")
+        merged = self._v4_messages_view()
+        return [copy.deepcopy(merged[s]) for s in sorted(merged)
+                if s > after_sequence
+                and merged[s]["to_principal_id"] == principal_id
+                and merged[s]["channel"] in _V4_INBOX_CHANNELS]
+
+    def get_inbox_cursor(self, principal_id):
+        """inbox cursor 投影（恒 dict——InboxCursor 类型转换归模型/
+        application，GitStore 不得返回该类型）；无记录全 0 缺省。"""
+        if not isinstance(principal_id, str) or not principal_id:
+            raise StorageError("principal_id 须非空 str")
+        cur = self._v4_cursor_view(principal_id)
+        if cur is None:
+            return {"principal_id": principal_id, "last_ack_sequence": 0,
+                    "cursor_version": 0}
+        return dict(cur[1])
+
+    def upsert_inbox_cursor(self, principal_id, last_ack_sequence) -> dict:
+        """cursor 入账：last_ack_sequence 须 int（bool 拒）且 >= 旧值
+        （单调不回退）；cursor_version 由 store 派号递增（重启经重放
+        保持）；principal 段同 v4 registry 口径（_v4_seg 禁 ':'）。"""
+        self._require_uow()
+        if not isinstance(principal_id, str) or not principal_id:
+            raise StorageError("principal_id 须非空 str")
+        pid = _v4_seg(principal_id)
+        if type(last_ack_sequence) is not int or last_ack_sequence < 0:
+            raise StorageError("last_ack_sequence 须非负 int（bool 拒）")
+        cur = self._v4_cursor_view(pid)
+        fv = cur[0] if cur is not None else 0
+        old = cur[1]["last_ack_sequence"] if cur is not None else 0
+        if last_ack_sequence < old:
+            raise StorageError(
+                f"last_ack_sequence 不可回退: {last_ack_sequence} < {old}")
+        v = self._alloc_version("v4_mail_cursor", pid, fv)
+        ent = {"principal_id": pid, "last_ack_sequence": last_ack_sequence,
+               "cursor_version": v}
+        self._ov["v4_cursors"][pid] = (v, ent)
+        self._ov["writes"].append(_Write("upsert_inbox_cursor",
+                                         "v4_mail_cursor", pid, v, ent,
+                                         from_version=fv))
+        return dict(ent)
 
     # ---- events（seq 全局单流派号）----
 

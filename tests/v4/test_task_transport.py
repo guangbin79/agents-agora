@@ -21,7 +21,7 @@ TASK_EXPECTED = {
     ("task", "start"): (True, False, ("worker",), "own"),
     ("task", "update"): (True, False, _TASK_ROLES, "own"),
 }
-MATRIX_N = sum(len(spec[2]) for spec in TASK_EXPECTED.values())  # 25 正例
+MATRIX_N = sum(len(spec[2]) for spec in TASK_EXPECTED.values())  # 22 正例
 
 
 class _Base(_HttpBase):
