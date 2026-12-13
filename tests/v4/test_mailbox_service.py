@@ -365,6 +365,17 @@ class TestCreateSystemAndUnifiedRules(_Base):
         for good in ("claim", "fail", "fact"):
             self.send(op=f"m-tg-{good}", task_id=t.id, tag=good)
 
+    def test_unencodable_and_mixed_unknown_keys(self):  # Req: F334
+        t = self.task(owner="pr-d1", role="dispatcher", op="op-u")
+        self._code(lambda: self.send(task_id=t.id, body="\ud800"),
+                   "invalid_argument")  # 孤代理 body
+        self._code(lambda: self.send(channel="staff", repo="\ud800"),
+                   "invalid_argument")  # 孤代理 repo
+        self._code(lambda: self.mbox.create("pr-root", "root",
+                                            {1: "x", "zz": "y"}, "m-u"),
+                   "invalid_argument")  # 混合型未知键不裸 TypeError
+        self.assertEqual(self.store.messages_v4_all(), [])  # 零副作用
+
     def test_zero_side_effects_on_rejection(self):  # Req: F334
         t = self.task(op="op-z")
         bads = (

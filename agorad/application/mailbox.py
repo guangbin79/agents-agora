@@ -98,6 +98,15 @@ class MailboxService:
             raise _invalid("operation_id 须非空 str 且不含 ':'")
         return operation_id
 
+    @staticmethod
+    def _utf8(value, name):
+        """孤代理 str 入库会在 store 层抛 StorageError 裸穿——信任边界
+        提前拒为 invalid_argument。"""
+        try:
+            value.encode("utf-8")
+        except UnicodeEncodeError:
+            raise _invalid(f"{name} 含不可编码字符") from None
+
     # ---- 创建（写经 OperationService，payload 只含调用方原始参数） ----
 
     def create(self, actor_principal_id, actor_role, params, operation_id):
@@ -123,7 +132,8 @@ class MailboxService:
         if "from_principal_id" in params:
             raise _invalid("from_principal_id 不可由调用方指定"
                            "（恒取 actor）")
-        unknown = sorted(set(params) - _PARAM_KEYS)
+        unknown = sorted(set(params) - _PARAM_KEYS,
+                         key=repr)  # key=repr：混合型非 str 键不裸 TypeError
         if unknown:
             raise _invalid(f"params 未知键: {unknown}")
         channel = params.get("channel")
@@ -152,6 +162,7 @@ class MailboxService:
             raise _invalid("body 须非空 str")
         if len(body) > _BODY_LIMIT[ch]:
             raise _invalid(f"{ch.value} body 至多 {_BODY_LIMIT[ch]} 字符")
+        self._utf8(body, "body")
         tag = params.get("tag")
         if tag is not None and (not isinstance(tag, str)
                                 or tag not in _TAGS):
@@ -197,6 +208,7 @@ class MailboxService:
                                "to_principal_id")
             if not isinstance(repo, str) or not repo:
                 raise _invalid("staff channel 须非空 repo")
+            self._utf8(repo, "repo")
         # 7 键定形 canonical（缺席记 None）＝幂等判据，派生值不入
         return {"channel": ch.value, "kind": kd.value, "body": body,
                 "tag": tag, "task_id": tid, "to_principal_id": to,
