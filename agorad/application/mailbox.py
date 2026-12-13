@@ -384,9 +384,10 @@ class MailboxService:
 
     def _visible(self, actor, role, row, *, task_vis=None, peer_repos=None):
         """scope：root 全量；dispatcher 任务闭包＋direct 自身＋staff；
-        worker 任务 assignee/直接 own＋direct 自身＋同仓 peer；system 仅
-        root；peer/staff 对无份角色不出列。task_vis/peer_repos＝list 的
-        行不变量预计算集（缺省惰性单行，get 路径）。"""
+        worker 任务 assignee/直接 own＋direct 自身＋同仓 peer；system＝
+        root 全量＋显式 recipient（to_principal_id）可见（Req: F357）；
+        peer/staff 对无份角色不出列。task_vis/peer_repos＝list 的行不变
+        量预计算集（缺省惰性单行，get 路径）。"""
         if role is Role.ROOT:
             return True
         ch = row["channel"]

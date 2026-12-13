@@ -1033,7 +1033,10 @@ class TaskService:
 
     def _deliver_mutate(self, task_id, outcome, commit, base, reason):
         row = self._store.get_task_v4(task_id)
-        self._deliver_precheck(row, commit)  # 漂移复核（_Fail 回滚零账）
+        try:
+            self._deliver_precheck(row, commit)  # 漂移复核（_Fail 回滚零账）
+        except ApiError as err:  # frozen ApiError 禁穿 UoW CM（F317）
+            raise _Fail(err) from None
         task = data_to_resource(row)
         now = self._clock()
         d = dict(task.delivery)
@@ -1201,6 +1204,10 @@ class TaskService:
         返回 {nudged: false, reason}。"""
         actor, _, task = self._notify_gate(actor_principal_id, actor_role,
                                            task_id, operation_id, "nudge")
+        probe = self._operations.replay("task_nudge", actor, operation_id,
+                                        {"task_id": task_id}, None)
+        if probe is not None:  # 重放先于状态早退：恒返首响应
+            return probe.result
         if not task.assignee_principal_id:
             return {"nudged": False, "reason": "no_assignee"}
         if task.state in (TaskState.MERGED, TaskState.CLOSED,

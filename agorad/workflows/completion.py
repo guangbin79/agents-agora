@@ -549,25 +549,47 @@ class CompletionWorkflow:
             bump_probe = self._operations.replay("task_reverify", actor,
                                                  operation_id, payload,
                                                  expected_version)
-            if bump_probe is None:  # ①未在案：全闸后 bump
+            if bump_probe is not None:  # ①已在案＝恢复面（同 op 重试/crash）
+                run_id = self._reverify_recover(task_id)
+            else:  # ①未在案：全闸后 bump
                 self._reverify_gates(task_id)
-            self._op("task_reverify", operation_id, payload,
-                     lambda: self._reverify_bump(task_id, expected_version),
-                     principal=actor, ev=expected_version,
-                     ver_of=lambda: self._store.get_task_v4(task_id)
-                     ["version"])
-            if TaskState(self._store.get_task_v4(task_id)
-                         ["state"]) is not TaskState.DONE:
-                raise _err("state_conflict",
-                           "reverify 窗内漂移（cancel 已收口）——禁孤儿 run")
-            run = self._ensure_run(task_id)  # in-flight 复用／新建（新 UoW）
-        out = self.drive(task_id, run.id)
+                self._op("task_reverify", operation_id, payload,
+                         lambda: self._reverify_bump(task_id,
+                                                     expected_version),
+                         principal=actor, ev=expected_version,
+                         ver_of=lambda: self._store.get_task_v4(task_id)
+                         ["version"])
+                # ②前重读：窗内 cancel 只能落 cancelled（gate 已证无在飞
+                # run）——防 ensure_run 插孤儿 run
+                if TaskState(self._store.get_task_v4(task_id)
+                             ["state"]) is not TaskState.DONE:
+                    raise _err("state_conflict",
+                               "reverify 窗内漂移（cancel 已收口）"
+                               "——禁孤儿 run")
+                run_id = self._ensure_run(task_id).id  # in-flight 复用／新建
+        out = self.drive(task_id, run_id)
         final = self._op("task_reverify_final", operation_id, payload,
                          lambda: {"task": self._store.get_task_v4(task_id),
-                                  "run": self._store.get_workflow_run(run.id),
+                                  "run": self._store.get_workflow_run(run_id),
                                   "outcome": out["outcome"]},
                          principal=actor)
         return self._response(final.result)
+
+    def _reverify_recover(self, task_id) -> str:
+        """①在案的恢复面：done＝in-flight 复用／crash ①②新建；drive 已
+        结算的其余态（closed/awaiting/verify_failed/…）＝重放终态 run
+        （probe-first 零新效果零新 run）；cancelled＝cancel 已收口拒。"""
+        state = TaskState(self._store.get_task_v4(task_id)["state"])
+        if state is TaskState.CANCELLED:
+            raise _err("state_conflict", "reverify 窗内 cancel 已收口")
+        if state is TaskState.DONE:
+            return self._ensure_run(task_id).id
+        runs = [r for r in self._store.workflow_runs_all()
+                if r["task_id"] == task_id
+                and r["name"] == WorkflowName.COMPLETION.value]
+        if not runs:
+            raise _err("state_conflict", "reverify 恢复面缺 completion run")
+        return max(runs, key=lambda r: (r["updated_at_ms"], r["id"]))["id"]
 
     def _reverify_gates(self, task_id):
         row = self._store.get_task_v4(task_id)

@@ -325,6 +325,35 @@ class TestReverifyDelegation(_Base):
         self.assertEqual(again["run"].id, out["run"].id)
         self.assertEqual(len(self.completion_runs("ag-rv2")), 2)
 
+    def test_reverify_retry_in_settle_window(self):  # Req: F357
+        # settle 完成→final 未落账窗内的同 op 重试：返首响应零新 run
+        # （非 state_conflict——B册 finding 1 回归）
+        self.seed_principals()
+        self.make_completion()
+        worker = self.dispatch_running("ag-rw1")
+        self.host.verify_env_outcome = "infra_error"  # done 驻留起点
+        done = self.wf.complete(worker, "worker", "ag-rw1", 3, COMMIT,
+                                "op-cw1")
+        self.assertEqual(done["task"].state.value, "done")
+        ver = done["task"].version
+        self.host.verify_env_outcome = "passed"
+        orig_drive = self.wf.drive
+        box = {}
+
+        def drive_with_retry(task_id, run_id):
+            self.wf.drive = orig_drive  # 还原：仅首 settle 触发一次重试
+            out = orig_drive(task_id, run_id)  # 结算 closed（final 未落账）
+            box["retry"] = self.tasks.reverify("pr-root", "root", task_id,
+                                               ver, "op-rw")
+            return out
+
+        self.wf.drive = drive_with_retry
+        out = self.tasks.reverify("pr-root", "root", "ag-rw1", ver, "op-rw")
+        self.assertEqual(out["task"].state.value, "closed")
+        self.assertEqual(box["retry"]["task"].state.value, "closed")
+        self.assertEqual(out["run"].id, box["retry"]["run"].id)
+        self.assertEqual(len(self.completion_runs("ag-rw1")), 2)  # 零新 run
+
     def test_reverify_gates(self):  # Req: F357
         self.external_full("ag-rv3")  # awaiting
         with self.assertRaises(ApiError) as cm:  # awaiting 拒且不改 handoff
@@ -337,6 +366,14 @@ class TestReverifyDelegation(_Base):
         with self.assertRaises(ApiError) as cm:  # worker 拒
             self.tasks.reverify(WORKER, "worker", "ag-rv3", 5, "op-g3")
         self.assertEqual(cm.exception.code, "unauthorized")
+        self.make_task("ag-rv8", state="closed")
+        with self.assertRaises(ApiError) as cm:  # 终态拒
+            self.tasks.reverify("pr-root", "root", "ag-rv8", 1, "op-g5")
+        self.assertEqual(cm.exception.code, "state_conflict")
+        self.make_task("ag-rv9", state="done", cancel_state="queued")
+        with self.assertRaises(ApiError) as cm:  # cancel queued 拒
+            self.tasks.reverify("pr-root", "root", "ag-rv9", 1, "op-g6")
+        self.assertEqual(cm.exception.code, "state_conflict")
         self.make_task("ag-rv5", state="done")
         bare = TaskService(self.store, self.ops, clock=lambda: NOW)
         with self.assertRaises(ApiError) as cm:  # 缺注入≠裸 AttributeError
@@ -360,6 +397,9 @@ class TestReverifyDelegation(_Base):
         self.host.fail = "verify_env"  # reverify drive 挂 waiting（crash 面）
         with self.assertRaises(RecoverableGateError):
             self.tasks.reverify("pr-root", "root", "ag-rv6", ver, "op-rv6")
+        bumped = self.tasks.get("pr-root", "root", "ag-rv6")
+        self.assertEqual(bumped.version, ver + 1)  # ①bump：done version+1
+        self.assertEqual(bumped.state.value, "done")
         with self.assertRaises(ApiError) as cm:  # 异 op：in-flight＝门内拒
             self.tasks.reverify("pr-root", "root", "ag-rv6", ver, "op-rv7")
         self.assertEqual(cm.exception.code, "state_conflict")
@@ -480,6 +520,11 @@ class TestResolveWaitersWiring(_Base):
         waiter = self.store.get_task_v4("ag-wait1")
         self.assertIsNone(waiter.get("waiting_on"))
         self.assertEqual(waiter["version"], 2)
+        n_msgs = len([m for m in self.msg_rows()
+                      if m["task_id"] == "ag-wait1"])
+        self.wf.drive("ag-m1", out["run"].id)  # 结算重放零重复消息
+        self.assertEqual(len([m for m in self.msg_rows()
+                              if m["task_id"] == "ag-wait1"]), n_msgs)
         # delivery blocked → waiter 解除（dep_state=blocked）
         self.make_task("ag-wait2", state="running", waiting_on="ag-m2")
         worker = self.dispatch_running("ag-m2")
