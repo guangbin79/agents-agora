@@ -1,4 +1,4 @@
-"""agorad.application.mailbox — v4 MailboxService（Req: F334）。
+"""agorad.application.mailbox — v4 MailboxService（Req: F334/F335）。
 
 四通道（task/direct/peer/staff）create/get/list 与单任务路由：规则全录
 docs/reqs/entries/F334.md。存储经 MailboxStore Protocol 注入（真实存储
@@ -12,7 +12,9 @@ staff＝root/dispatcher 显式 repo 广播；system channel 与系统 kind 用�
 一律 unauthorized。get/list scope：root 全量；dispatcher 任务 own＋
 parent/after 后代闭包＋direct to/from self＋staff；worker 任务 assignee/
 直接 own＋direct to/from self＋同仓 peer；scope 外不返回（get 恒 None
-不漏存在性）。
+不漏存在性）。pull/ack（Req: F335，规则全录 F335.md）：pull＝个人 inbox
+纯只读投影（零写零 operation）；ack＝单调游标 CAS（目标态快路径零写、
+UoW 内权威版本复核后 upsert_inbox_cursor＋operation 同事务提交）。
 """
 import secrets
 import time
@@ -59,6 +61,11 @@ class MailboxStore(Protocol):
     def get_message_v4(self, message_id): ...
     def messages_v4_all(self): ...
     def put_message_v4(self, data) -> dict: ...
+    def messages_v4_for_principal(self, principal_id,
+                                  after_sequence=0): ...
+    def get_inbox_cursor(self, principal_id): ...
+    def upsert_inbox_cursor(self, principal_id,
+                            last_ack_sequence) -> dict: ...
     def get_task_v4(self, task_id): ...
     def tasks_v4_all(self): ...
     def get_principal(self, principal_id): ...
@@ -415,3 +422,70 @@ class MailboxService:
         return {r["project_dir"] for r in self._store.tasks_v4_all()
                 if r.get("assignee_principal_id") == actor
                 and r.get("project_dir")}
+
+    # ---- pull/ack（Req: F335——纯只读投影＋单调游标 CAS） ----
+
+    def pull(self, actor_principal_id, actor_role, *, limit=50):
+        """个人 inbox 只读投影：task/direct/system to=self 且
+        sequence>last_ack_sequence，升序取前 limit 条；零写零 operation
+        （消息与 cursor 两路投影，不承诺并发写下同帧一致）。has_more＝
+        还有未确认后续消息；duplicate_possible＝items 非空（at-least-once）。"""
+        role = self._role(actor_role)
+        actor = self._seg(actor_principal_id)
+        if type(limit) is not int or not 1 <= limit <= 50:
+            raise _invalid("limit 须 int 1..50（bool 拒）")
+        cur = self._store.get_inbox_cursor(actor)
+        rest = self._store.messages_v4_for_principal(
+            actor, cur["last_ack_sequence"])
+        page = rest[:limit]
+        return {"items": page,
+                "inbox": {"last_ack_sequence": cur["last_ack_sequence"],
+                          "cursor_version": cur["cursor_version"]},
+                "has_more": len(rest) > len(page),
+                "duplicate_possible": bool(page)}
+
+    def ack(self, actor_principal_id, actor_role, through_sequence,
+            expected_cursor_version, operation_id):
+        """单调 ack：through 只认已提交 sequence（未来/跳号空洞拒）；
+        目标态快路径（last_ack>=through）在 execute 前返回当前游标
+        reentered=True（不校验旧 expected、不增版本、不写 operation）；
+        否则 expected_cursor_version 经 OperationService 版本闸（UoW 内
+        权威复核）后 upsert_inbox_cursor＋operation 同事务提交。"""
+        actor = self._seg(actor_principal_id)
+        self._role(actor_role)
+        self._op_id(operation_id)
+        if type(through_sequence) is not int or through_sequence < 0:
+            raise _invalid("through_sequence 须 int ≥0（bool 拒）")
+        if type(expected_cursor_version) is not int \
+                or expected_cursor_version < 0:
+            raise _invalid("expected_cursor_version 须 int ≥0（bool 拒）")
+        seqs = {m["sequence"] for m in self._store.messages_v4_all()}
+        top = max(seqs, default=0)
+        # 0＝游标原点恒合法；1..top 非在案号即弃单空洞（永不复用，拒绝无害）
+        if through_sequence > top or (through_sequence != 0
+                                      and through_sequence not in seqs):
+            raise _invalid(f"through_sequence 越过已提交面: "
+                           f"{through_sequence}（max={top}）")
+        cur = self._store.get_inbox_cursor(actor)
+        if cur["last_ack_sequence"] >= through_sequence:  # 目标态快路径
+            return {"last_ack_sequence": cur["last_ack_sequence"],
+                    "cursor_version": cur["cursor_version"],
+                    "reentered": True}
+        try:
+            out = self._operations.execute(
+                action="mailbox_ack", principal_id=actor,
+                operation_id=operation_id,
+                payload={"through_sequence": through_sequence},
+                expected_version=expected_cursor_version,
+                current_version=lambda: self._store.get_inbox_cursor(
+                    actor)["cursor_version"],
+                mutate=lambda: self._ack_mutate(actor, through_sequence))
+        except _Fail as f:  # 已出 CM：事务回滚毕，转真 ApiError
+            raise f.err from None
+        return out.result
+
+    def _ack_mutate(self, actor, through_sequence):
+        cur = self._store.upsert_inbox_cursor(actor, through_sequence)
+        return {"last_ack_sequence": cur["last_ack_sequence"],
+                "cursor_version": cur["cursor_version"],
+                "reentered": False}
