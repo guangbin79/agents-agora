@@ -338,19 +338,26 @@ class MailboxService:
                "kind": kind, "tag": tag,
                "from_principal_id": from_principal_id,
                "to_principal_id": to_principal_id}
+        # scope 集每调用一次（行不变量，同 TaskService.list 口径），
+        # 先廉价精确过滤再 scope，滤除行不触任务表扫描
+        task_vis = (self._dispatch_visible(actor)
+                    if role is Role.DISPATCHER else None)
+        peer_repos = self._peer_repos(actor) if role is Role.WORKER else None
         rows = [r for r in self._store.messages_v4_all()
-                if self._visible(actor, role, r)
-                and all(v is None or r.get(k) == v for k, v in flt.items())]
+                if all(v is None or r.get(k) == v for k, v in flt.items())
+                and self._visible(actor, role, r, task_vis=task_vis,
+                                  peer_repos=peer_repos)]
         rest = [r for r in rows if r["sequence"] > (page_token or 0)]
         page = rest[:limit]
         return {"items": page,
                 "next_page_token": page[-1]["sequence"]
                 if len(rest) > limit else None}
 
-    def _visible(self, actor, role, row):
+    def _visible(self, actor, role, row, *, task_vis=None, peer_repos=None):
         """scope：root 全量；dispatcher 任务闭包＋direct 自身＋staff；
         worker 任务 assignee/直接 own＋direct 自身＋同仓 peer；system 仅
-        root；peer/staff 对无份角色不出列。"""
+        root；peer/staff 对无份角色不出列。task_vis/peer_repos＝list 的
+        行不变量预计算集（缺省惰性单行，get 路径）。"""
         if role is Role.ROOT:
             return True
         ch = row["channel"]
@@ -362,14 +369,17 @@ class MailboxService:
         if ch == "task":
             tid = row.get("task_id")
             if role is Role.DISPATCHER:
-                return tid in self._dispatch_visible(actor)
+                vis = task_vis if task_vis is not None \
+                    else self._dispatch_visible(actor)
+                return tid in vis
             t = self._store.get_task_v4(tid)
             return t is not None and (
                 t.get("assignee_principal_id") == actor
                 or t["owner_principal_id"] == actor)
         if ch == "peer":
-            return role is Role.WORKER \
-                and row.get("repo") in self._peer_repos(actor)
+            repos = peer_repos if peer_repos is not None \
+                else self._peer_repos(actor)
+            return role is Role.WORKER and row.get("repo") in repos
         return False  # system
 
     def _dispatch_visible(self, actor):
