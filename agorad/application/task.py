@@ -9,8 +9,14 @@ waiting_on/env_active_seconds_ago 恒 None。
 显式 start/cancel（Req: F330）：start 仅 assignee worker；cancel
 root/owner——busy 由 WorkerBusy、门内 in_gate 由 GateState Protocol 构造
 注入（均缺省 False），门内 done 置 cancel_state=queued（replace 直构）。
+统一投影拆分（Req: F331）：TaskProjection 移至 application.task_projection
+（本模块 re-export 同一对象保旧 import 面）；list 五视图（＋marks）经
+classify 单源注入 worker_busy/gate_state；history/diff 走真实
+task_v4_versions/task_v4_at_version 快照（分页/脱敏/只读零 operation）。
 """
 import dataclasses
+import difflib
+import json
 import os
 import re
 import secrets
@@ -19,6 +25,8 @@ from typing import Protocol, runtime_checkable
 
 from agorad.api import ApiError
 from agorad.application.operation import OperationService
+from agorad.application.task_projection import (DEFAULT_REVIEW,
+                                                TaskProjection, redact)
 from agorad.model import (Role, TaskCreateSpec, TaskResource, TaskState,
                           can_update_field, transition_task, validate_after)
 
@@ -47,15 +55,6 @@ _WORKER_UPDATE_DENIED = frozenset(
 # worker update execution 子字段恒拒（F329；harness/parent_task_id/
 # req_id 对所有角色恒不可变，单列于 _norm_update_value）
 _WORKER_EXEC_DENY = frozenset({"model", "project_dir"})
-_DEFAULT_REVIEW = {"mode": "verify_only", "policy_version": 1}
-_STALE_MS = 20 * 60 * 1000  # running/reopened fresh/stalled 阈（v3 同款 20min）
-_BUCKETS = {"active": frozenset({"todo", "dispatched", "running", "reopened"}),
-            "attention": frozenset({"blocked", "verify_failed"}),
-            "done": frozenset({"done"}), "merged": frozenset({"merged",
-                                                              "closed"}),
-            "cancelled": frozenset({"cancelled"})}
-_TERMINAL = frozenset(s.value for s in (TaskState.MERGED, TaskState.CLOSED,
-                                        TaskState.CANCELLED))  # 单源派生
 _OPT_STR = ("assignee_principal_id", "project_dir", "target_branch", "model",
             "group", "harness", "req_id", "parent_task_id",
             "create_operation_id",
@@ -83,6 +82,8 @@ class TaskStore(Protocol):
     def tasks_v4_all(self): ...
     def put_task_v4(self, data) -> dict: ...
     def get_principal(self, principal_id): ...  # assign worker 存在闸
+    def task_v4_versions(self, task_id): ...  # Req: F331 历史索引只读
+    def task_v4_at_version(self, task_id, version): ...  # Req: F331 精确快照
 
 
 @runtime_checkable
@@ -107,7 +108,7 @@ def data_to_resource(d: dict) -> TaskResource:
         title=d["title"], goal=d["goal"],
         owner_principal_id=d["owner_principal_id"],
         after=tuple(d.get("after") or ()),
-        review_policy=dict(d.get("review_policy") or _DEFAULT_REVIEW),
+        review_policy=dict(d.get("review_policy") or DEFAULT_REVIEW),
         verify=dict(d.get("verify") or {}),
         delivery=dict(d.get("delivery") or {}),
         created_at_ms=d.get("created_at_ms", 0),
@@ -155,89 +156,6 @@ def _norm_execution_values(value):
     if harness is not None and harness not in _HARNESSES:
         raise _invalid(f"harness 须 opencode/dsh/pi，得到 {harness!r}")
     return model, project_dir, harness
-
-
-class TaskProjection:
-    """v4 list 投影（Req: F328）：统一 classification 单源；summary/
-    detail/board/diagnostic 四视图共用。终态分类恒 None。"""
-
-    @staticmethod
-    def classification(row, now_ms=None):
-        s = row["state"]
-        if s in _TERMINAL:
-            return None
-        if s == "done":
-            return "queued"
-        if s in ("blocked", "verify_failed"):
-            return "attention"
-        if s == "todo":
-            return "ready"
-        if s == "dispatched":
-            return "dispatched"
-        # running/reopened：updated 超 20min 视为 stalled（时钟注入可测）
-        if now_ms is not None \
-                and now_ms - (row.get("updated_at_ms") or 0) > _STALE_MS:
-            return "stalled"
-        return "fresh"
-
-    @staticmethod
-    def summary(row):
-        return {"id": row["id"], "state": row["state"], "title": row["title"],
-                "owner_principal_id": row["owner_principal_id"],
-                "assignee_principal_id": row.get("assignee_principal_id"),
-                "created_at_ms": row.get("created_at_ms", 0),
-                "updated_at_ms": row.get("updated_at_ms", 0),
-                "project_dir": row.get("project_dir"), "model": row.get("model"),
-                "delivery": row.get("delivery"), "waiting_on": None}
-
-    @staticmethod
-    def detail(row, now_ms=None):
-        fill = {"after": (), "review_policy": _DEFAULT_REVIEW, "verify": {},
-                "delivery": {}}
-        out = {}
-        for f in dataclasses.fields(TaskResource):
-            v = row.get(f.name)
-            if v is None:
-                v = fill.get(f.name, v)
-            out[f.name] = list(v) if f.name == "after" else (
-                dict(v) if isinstance(v, dict) else v)
-        out["completion_result"] = None  # v4 无门面，不虚构
-        out["classification"] = TaskProjection.classification(row, now_ms)
-        return out
-
-    @staticmethod
-    def diagnostic(row, now_ms):
-        return {**TaskProjection.summary(row),
-                "classification": TaskProjection.classification(row, now_ms),
-                "age_seconds": max(0, (now_ms
-                                       - (row.get("created_at_ms") or 0))
-                                   // 1000),
-                "env_active_seconds_ago": None}  # v4 无 env 面
-
-    @staticmethod
-    def board_summary(rows, now_ms=None):
-        buckets = {k: [] for k in _BUCKETS}
-        counts = {}
-        for r in sorted(rows, key=lambda r: r["id"]):
-            for name, states in _BUCKETS.items():
-                if r["state"] in states:
-                    buckets[name].append(r["id"])
-                    break
-            counts[r["state"]] = counts.get(r["state"], 0) + 1
-        return {"buckets": buckets, "counts": counts,
-                "forest": TaskProjection.forest(rows)}
-
-    @staticmethod
-    def forest(rows):
-        """parent_task_id 森林（缺父/父不在可见集→根；id 排序稳定）。"""
-        nodes = {r["id"]: {"id": r["id"], "children": []}
-                 for r in sorted(rows, key=lambda r: r["id"])}
-        roots = []
-        for r in sorted(rows, key=lambda r: r["id"]):
-            p = r.get("parent_task_id")
-            (roots if p not in nodes else nodes[p]["children"]).append(
-                nodes[r["id"]])
-        return roots
 
 
 class TaskService:
@@ -485,7 +403,7 @@ class TaskService:
         d = {"id": new_id, "version": 0, "state": "todo",
              "title": payload["title"], "goal": payload["goal"],
              "owner_principal_id": payload["owner_principal_id"],
-             "review_policy": dict(_DEFAULT_REVIEW),
+             "review_policy": dict(DEFAULT_REVIEW),
              "verify": payload["verify"], "delivery": payload["delivery"],
              "created_at_ms": now, "updated_at_ms": now,
              "after": payload["after"],
@@ -511,7 +429,7 @@ class TaskService:
              fields=None, repo=None) -> dict:
         role = self._role(actor_role)
         actor = self._seg(actor_principal_id)
-        if view not in ("summary", "detail", "board", "diagnostic"):
+        if view not in ("summary", "detail", "board", "diagnostic", "marks"):
             raise _invalid(f"未知 view: {view!r}")
         if role is Role.ROOT:
             rows = self._store.tasks_v4_all()
@@ -528,11 +446,18 @@ class TaskService:
             rows = [r for r in rows if r.get("project_dir") == repo]
         rows = sorted(rows, key=lambda r: r["id"])
         now = self._clock()
-        build = {"summary": TaskProjection.summary,
-                 "detail": lambda r: TaskProjection.detail(r, now),
-                 "diagnostic": lambda r: TaskProjection.diagnostic(r, now)}
-        items = [build[view](r) for r in rows] if view != "board" else \
-            [TaskProjection.summary(r) for r in rows]
+        # classify 单源注入（Req: F331）：五视图同实现，detail/diagnostic
+        # 同 now 同分类
+        kw = dict(tasks_map={r["id"]: r for r in rows},
+                  worker_busy=self._worker_busy, gate_state=self._gate_state)
+        if view == "detail":
+            items = [TaskProjection.detail(r, now, **kw) for r in rows]
+        elif view == "diagnostic":
+            items = [TaskProjection.diagnostic(r, now, **kw) for r in rows]
+        elif view == "marks":  # 第五视图（Req: F331）：仅非终态恰三键
+            items = TaskProjection.marks(rows)
+        else:  # summary/board 同为 per-row summary
+            items = [TaskProjection.summary(r) for r in rows]
         if fields is not None:
             if not isinstance(fields, (list, tuple)) \
                     or not all(isinstance(f, str) for f in fields):
@@ -543,6 +468,65 @@ class TaskService:
             return {"tasks": items, "result": {"summary":
                     TaskProjection.board_summary(rows, now)}}
         return {"tasks": items}
+
+    # ---- 历史与版本 diff（Req: F331，只读零 operation） ----
+
+    def history(self, actor_principal_id, actor_role, task_id, cursor=None,
+                limit=20) -> dict:
+        """真实 task_v4_versions 快照元数据（version 升序分页）；scope 同
+        get；limit 须 int 1..50、cursor 须 int（bool 拒）或缺省——非法即
+        invalid_argument；响应经 redact 递归脱敏。"""
+        role = self._role(actor_role)
+        actor = self._seg(actor_principal_id)
+        if not isinstance(task_id, str) or not task_id:
+            raise _invalid("task_id 须非空 str")
+        if cursor is not None and type(cursor) is not int:
+            raise _invalid("cursor 须 int 或缺省")
+        if type(limit) is not int or not 1 <= limit <= 50:
+            raise _invalid("limit 须 int 1..50")
+        row = self._store.get_task_v4(task_id)
+        if row is None:
+            raise ApiError(code="not_found", message=f"task 不存在: {task_id}")
+        self._visibility(role, actor, row)
+        rest = [v for v in redact(self._store.task_v4_versions(task_id))
+                if v["version"] > (cursor or 0)]
+        page = rest[:limit]
+        return {"versions": page, "next_page_token":
+                page[-1]["version"] if len(rest) > limit else None}
+
+    def diff(self, actor_principal_id, actor_role, task_id, from_version,
+             to_version) -> dict:
+        """两历史快照的 canonical JSON unified diff；from>to 或非 int
+        （bool 拒）invalid_argument，任务/版本缺失 not_found；from==to
+        空串；只读无 operation_id；响应经 redact 递归脱敏（不得含
+        token）。"""
+        role = self._role(actor_role)
+        actor = self._seg(actor_principal_id)
+        if not isinstance(task_id, str) or not task_id:
+            raise _invalid("task_id 须非空 str")
+        if type(from_version) is not int or type(to_version) is not int:
+            raise _invalid("from/to_version 须 int（bool 拒）")
+        if from_version > to_version:
+            raise _invalid("from_version 不得大于 to_version")
+        row = self._store.get_task_v4(task_id)
+        if row is None:
+            raise ApiError(code="not_found", message=f"task 不存在: {task_id}")
+        self._visibility(role, actor, row)
+        snaps = []
+        for v in (from_version, to_version):
+            s = self._store.task_v4_at_version(task_id, v)
+            if s is None:
+                raise ApiError(code="not_found",
+                               message=f"task 版本不存在: {task_id}@{v}")
+            snaps.append(s)
+        if from_version == to_version:
+            return {"diff": ""}
+        canon = lambda s: json.dumps(redact(s), ensure_ascii=False,
+                                     sort_keys=True).splitlines()
+        d = difflib.unified_diff(canon(snaps[0]), canon(snaps[1]),
+                                 fromfile=f"v{from_version}",
+                                 tofile=f"v{to_version}", lineterm="")
+        return {"diff": "\n".join(d)}
 
     # ---- 更新（Req: F328 读/更新规则） ----
 

@@ -2,8 +2,8 @@
 
 先红后绿：创建规则（goal/title 缺省/model/group/project/harness/delivery 校验、
 req_id 显式/auto/查重/锚点重放稳定、after 经模型校验、幂等全载荷）、worker
-嵌套继承与显式覆盖逐项拒绝、ownership 三级可见面（get/list/update）、list 四
-视图与 fields/repo 过滤与统一 classification、update 字段白名单/状态/worker
+嵌套继承与显式覆盖逐项拒绝、ownership 三级可见面（get/list/update）、list
+五视图与 fields/repo 过滤与统一 classification、update 字段白名单/状态/worker
 权限/after 环/零副作用、assign_for_dispatch 合法态/assignee/版本 CAS；
 harness/req_id/parent_task_id/create_operation_id 在模型与 store 回放不丢；
 应用层零 GitStore 依赖（AST 锁）。
@@ -295,8 +295,10 @@ class TestListViews(_Base):
                                  "op-b")
         self._put_raw("ag-done", state="done", owner="pr-root")
         self._put_raw("ag-blk", state="blocked", owner="pr-root")
-        self._put_raw("ag-run", state="running", owner="pr-root")
-        self._put_raw("ag-stale", state="running", owner="pr-root")
+        self._put_raw("ag-run", state="running", owner="pr-root",
+                      assignee_principal_id="pr-w1")
+        self._put_raw("ag-stale", state="running", owner="pr-root",
+                      assignee_principal_id="pr-w1")
 
     @staticmethod
     def _ids(items):
@@ -333,23 +335,29 @@ class TestListViews(_Base):
         i = next(x for x in g["tasks"] if x["id"] == self.a.id)
         self.assertEqual(set(i), set(SUMMARY_KEYS) | {
             "classification", "age_seconds", "env_active_seconds_ago"})
+        # F331 词汇：无 assignee→None（旧 ready 口径 dropped）
         self.assertEqual((i["classification"], i["age_seconds"],
-                          i["env_active_seconds_ago"]), ("ready", 0, None))
-        self.now += 1_800_000  # +30min：running 超 20min→stalled
+                          i["env_active_seconds_ago"]), (None, 0, None))
+        self.now += 1_800_000  # +30min：running 超 20min→stale_candidate
         i = next(x for x in self.svc.list(root, "root",
                                           view="diagnostic")["tasks"]
                  if x["id"] == "ag-stale")
-        self.assertEqual(i["classification"], "stalled")
+        self.assertEqual(i["classification"], "stale_candidate")
 
-    def test_classification_vocabulary(self):  # Req: F328
-        self._put_raw("ag-m", state="merged", owner="pr-root")
-        self._put_raw("ag-q", state="cancelled", owner="pr-root")
+    def test_classification_vocabulary(self):  # Req: F331
+        self._put_raw("ag-m", state="merged", owner="pr-root",
+                      assignee_principal_id="pr-w1")
+        self._put_raw("ag-q", state="cancelled", owner="pr-root",
+                      assignee_principal_id="pr-w1")
+        self._put_raw("ag-d", state="done", owner="pr-root",
+                      assignee_principal_id="pr-w1")
         items = {i["id"]: i["classification"] for i in
                  self.svc.list("pr-root", "root", view="diagnostic")["tasks"]}
         self.assertIsNone(items["ag-m"])  # 终态无分类
         self.assertIsNone(items["ag-q"])
-        self.assertEqual(items["ag-done"], "queued")
-        self.assertEqual(items["ag-blk"], "attention")
+        self.assertEqual(items["ag-d"], "fresh")  # done 无门内他任务→按龄
+        self.assertIsNone(items["ag-blk"])  # 无 assignee→None
+        self.assertEqual(items["ag-run"], "fresh")  # 派任且新鲜
 
     def test_fields_and_repo_filters(self):  # Req: F328
         s = self.svc.list("pr-root", "root", fields=["id", "state"])
@@ -550,13 +558,15 @@ class TestUpdateExecutionContractF329(_Base):
         self.assertEqual((cur.version, cur.model), (1, "p/m"))
 
     def test_detail_view_passes_now_to_classification(self):  # Req: F329
-        self._put_raw("ag-run", state="running", owner="pr-root")
+        self._put_raw("ag-run", state="running", owner="pr-root",
+                      assignee_principal_id="pr-w1")
         items = lambda: {x["id"]: x for x in
                          self.svc.list("pr-root", "root",
                                        view="detail")["tasks"]}
         self.assertEqual(items()["ag-run"]["classification"], "fresh")
-        self.now += 1_800_000  # +30min：running 超 20min→detail 亦 stalled
-        self.assertEqual(items()["ag-run"]["classification"], "stalled")
+        self.now += 1_800_000  # +30min：running 超 20min→detail 亦陈旧
+        self.assertEqual(items()["ag-run"]["classification"],
+                         "stale_candidate")
 
 
 class TestAssignForDispatch(_Base):
@@ -601,7 +611,23 @@ class TestLayeringAst(unittest.TestCase):
                 self.assertTrue(
                     name.split(".")[0] in sys.stdlib_module_names
                     or name in ("agorad", "agorad.api", "agorad.model",
-                                "agorad.application.operation"),
+                                "agorad.application.operation",
+                                "agorad.application.task_projection"),
+                    f"非法 import {name}")
+
+    def test_projection_module_never_imports_storage(self):  # Req: F331
+        text = (ROOT / "agorad/application/task_projection.py").read_text(
+            encoding="utf-8")
+        self.assertNotIn("GitStore", text)
+        for node in ast.walk(ast.parse(text)):
+            if not isinstance(node, (ast.Import, ast.ImportFrom)):
+                continue
+            names = ([a.name for a in node.names] if isinstance(node, ast.Import)
+                     else [node.module or ""])
+            for name in names:
+                self.assertTrue(
+                    name.split(".")[0] in sys.stdlib_module_names
+                    or name in ("agorad", "agorad.model"),
                     f"非法 import {name}")
 
 
