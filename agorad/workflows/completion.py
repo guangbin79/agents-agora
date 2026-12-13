@@ -1,0 +1,707 @@
+"""agorad.workflows.completion — 版本钉住的完成工作流（Req: F355）。
+
+complete(actor, role, task_id, expected_version, result, operation_id)
+-> {task, run, outcome}：入口 task_lock 仅覆盖校验＋accept＋ensure_run
+（drive 不持锁；装配侧 gate_state=gate.in_gate）。result 严格二选一
+（commit 40hex 小写归一／out_of_band）；managed/external 必须 commit、
+OOB 必须 OOB 且仅 verify_only review mode，不匹配 state_conflict 零
+operation。accept＝独立稳定 operation（completion_accept、expected_
+version CAS）running→done＋写 completion_result；随后 ensure completion
+run（registry 钉版本，重启不漂移）。accept↔run crash：done＋相同
+result 恢复（同/异 caller op 皆可），异 result state_conflict；resume
+禁读 live HEAD（head＝持久 result.sha、base＝gate.env_base）。commit
+初次 accept 要求 current_head==result.sha 且 env_base 为 40hex。
+
+drive＝WorkflowExecutor 逐 step：start(verify_env)→review→integration→
+delivery；每 step finish 同 UoW 结算 task+run（mutate 内重读校验，外层
+零 task CAS），结算点复核 cancel queued→completion_cancel 收口
+（suppressed_by_cancel）。delivery 外发＋结算持同一 task_lock 与
+cancel 互斥（queued 零外发；closed 后 cancel 被终态闸拒）；外发前重读
+live current_head 安全复核（不进 canonical），漂移即 completion_settle
+reopened（outcome=head_changed，零 delivery）。全绿同 UoW done→merged→
+closed 两跳＋run SUCCEEDED；notify 仅在 closed 提交后经 gate 纯通知
+（effect_id probe-first，重放零重复外发）；closed＋同 result＋notify
+在飞可纯通知 resume，其他 closed 重入 state_conflict。
+
+review：verify_only 经 ReviewService 稳定记 review_not_required 恰一次；
+opencode/command 无当前证明时 run 同组合（调用恒在 Completion
+operation/UoW 外；expected_version＝accept 后重读 task.version，
+version_conflict＋queued 走 cancel 结算）；attestation 只认已有当前
+passed attestation（禁 run），缺席→done/FAILED review_required；
+failed→reopened/SUCCEEDED；error→done/FAILED（证据保留、零自动重试，
+同 head/base passed attestation 后再次 complete 继续）。状态映射与
+Gate 幂等全录 docs/reqs/entries/F355.md。
+"""
+import dataclasses
+import re
+import time
+
+from agorad.api import ApiError
+from agorad.access.completion_gate import (COMPLETION_EFFECT,
+                                           GateUnavailable,
+                                           RecoverableGateError)
+from agorad.application.task import (data_to_resource, resource_to_data,
+                                     task_lock)
+from agorad.model import (Role, TaskState, transition_task, WorkflowName,
+                          WorkflowRunState)
+from agorad.workflows.executor import WorkflowExecutor
+from agorad.workflows.registry import (Effect, EffectPlan, SYSTEM_PRINCIPAL,
+                                       run_from_data)
+
+__all__ = ["CompletionWorkflow", "CompletionEffectRunner", "DELIVERED",
+           "CANCELLED_OUTCOME"]
+
+_WORKFLOW_VERSION = 1
+DELIVERED = "delivered"
+CANCELLED_OUTCOME = "suppressed_by_cancel"
+_ZEROS = "0" * 40  # ReviewService 形参闸需 40hex（verify_only 不落账）
+_INFLIGHT = frozenset(s.value for s in (WorkflowRunState.PENDING,
+                                        WorkflowRunState.RUNNING,
+                                        WorkflowRunState.WAITING))
+_TERMINAL = frozenset(s.value for s in (WorkflowRunState.SUCCEEDED,
+                                        WorkflowRunState.FAILED,
+                                        WorkflowRunState.CANCELLED))
+_SHA_RE = re.compile(r"[0-9A-Fa-f]{40}\Z")
+# 步骤冻结：step→(effect action, next_step)；next_step "done"＝终局
+_STEPS = {"start": ("verify_env", "review"),
+          "review": ("review", "integration"),
+          "integration": ("verify_integration", "delivery"),
+          "delivery": ("deliver", "done")}
+# step→(失败 task 态, outcome 名)；infra→run FAILED 的 outcome 名
+_FAIL_TO = {"start": (TaskState.VERIFY_FAILED, "env_verify_failed"),
+            "integration": (TaskState.REOPENED, "integration_failed"),
+            "review": (TaskState.REOPENED, "review_failed")}
+_INFRA_NAME = {"start": "env_verify_infra_error",
+               "integration": "integration_infra_error",
+               "review": "review_error"}
+
+
+def _invalid(message: str) -> ApiError:
+    return ApiError(code="invalid_argument", message=message)
+
+
+def _err(code, message) -> ApiError:
+    return ApiError(code=code, message=message)
+
+
+class _Shell(Exception):
+    """frozen ApiError 不可穿 UoW CM——mutate 内抛壳，CM 外转真错（F317）。"""
+
+    def __init__(self, err: ApiError):
+        super().__init__(err.message)
+        self.err = err
+
+
+class _CancelQueued(Exception):
+    """cancel queued（或已 cancelled）壳：结算点复核命中，转收口。"""
+
+
+class _HeadChanged(Exception):
+    """delivery 前 live current_head 漂移壳：零外发，转 settle reopened。"""
+
+
+def _run_to_data(run) -> dict:
+    return {"id": run.id, "name": run.name.value,
+            "workflow_version": run.workflow_version, "version": run.version,
+            "state": run.state.value, "step": run.step, "attempt": run.attempt,
+            "task_id": run.task_id, "created_at_ms": run.created_at_ms,
+            "updated_at_ms": run.updated_at_ms}
+
+
+class CompletionEffectRunner:
+    """F340 EffectRunner 契约实现（run 位置构造期钉死，每 step 新实例）。
+    效果＝gate 效果＋review 判定；finish＝task+run 同 UoW 结算＋cancel
+    复核。workflow 零 Gitx/runner/SessionGateway 直调——宿主面全经
+    CompletionGate。"""
+
+    def __init__(self, store, operations, gate, review, *, run_id, step,
+                 attempt, task_id, clock=None):
+        self._store = store
+        self._operations = operations
+        self._gate = gate
+        self._review = review
+        self._run_id = run_id
+        self._step = step
+        self._attempt = attempt
+        self._task_id = task_id
+        self._clock = clock or (lambda: int(time.time() * 1000))
+
+    def execute(self, effect) -> dict:
+        return getattr(self, f"_do_{effect.action}")(effect)
+
+    def finish(self, run_id, outcome) -> dict:
+        """独立 UoW：cancel queued 复核→outcome 分支结算 task+run 同账。"""
+        now = self._clock()
+        payload = {k: outcome[k] for k in
+                   ("run_id", "step", "attempt", "workflow_version")}
+
+        def mutate():
+            cur = self._store.get_workflow_run(run_id)
+            if cur is None:
+                raise _Shell(_err("not_found",
+                                  f"workflow run 不存在: {run_id}"))
+            if cur["state"] in _TERMINAL:
+                raise _Shell(_err("state_conflict",
+                                  f"run 已终态 {cur['state']}，禁重复 finish"))
+            task_row = self._store.get_task_v4(self._task_id)
+            if task_row.get("state") == "cancelled" \
+                    or task_row.get("cancel_state") == "queued":
+                raise _CancelQueued()  # 下一安全点：取消收口，停后续效果
+            if task_row.get("state") != "done":
+                raise _Shell(_err("state_conflict", f"complete 结算须 done，"
+                                  f"得 {task_row.get('state')}"))
+            settle = self._settle(outcome, task_row, cur, now)
+            return {**outcome, "task": settle["task"], "run": settle["run"],
+                    "outcome": settle["outcome"]}
+
+        res = self._operations.execute(
+            "workflow_finish", SYSTEM_PRINCIPAL,
+            f'{outcome["run_id"]}-{outcome["step"]}-{outcome["attempt"]}',
+            payload=payload, expected_version=None,
+            current_version=lambda: (self._store.get_workflow_run(run_id)
+                                     or {}).get("version"),
+            mutate=mutate)
+        return res.result
+
+    # ---- 效果 ----
+
+    def _effect_id(self, effect) -> str:
+        return f"{self._run_id}-{self._step}-{self._attempt}-" \
+               f"{effect.audit['idx']}"
+
+    def _pinned(self, effect):
+        """head/base＝持久 completion_result＋effect 记录（禁 live HEAD）。"""
+        p = effect.params
+        return p.get("task_id"), p.get("head"), p.get("base")
+
+    def _do_verify_env(self, effect) -> dict:
+        tid, head, base = self._pinned(effect)
+        out = self._gate.verify_env(tid, head, base, self._effect_id(effect))
+        return {"outcome": out.get("outcome")}
+
+    def _do_verify_integration(self, effect) -> dict:
+        tid, head, base = self._pinned(effect)
+        out = self._gate.verify_integration(tid, head, base,
+                                            self._effect_id(effect))
+        return {"outcome": out.get("outcome")}
+
+    def _do_deliver(self, effect) -> dict:
+        p = effect.params
+        task_row = self._store.get_task_v4(p["task_id"])
+        if task_row.get("cancel_state") == "queued" \
+                or task_row.get("state") == "cancelled":
+            raise _CancelQueued()  # queued 已存在：零外发
+        if task_row.get("state") != "done":
+            raise _Shell(_err("state_conflict",
+                              f"delivery 须 done，得 {task_row.get('state')}"))
+        result = task_row.get("completion_result") or {}
+        oob = result.get("kind") == "out_of_band"
+        head, base = (None, None) if oob else (result.get("sha"),
+                                               p.get("base"))
+        if not oob:  # 最终 delivery 前安全复核（不进 canonical）
+            if self._gate.current_head(p["task_id"]) != head:
+                raise _HeadChanged()
+            policy = (task_row.get("review_policy") or {}) \
+                .get("mode", "verify_only")
+            if policy != "verify_only" \
+                    and self._proof(p["task_id"], head, base, None) is None:
+                raise _Shell(_err("state_conflict",
+                                  "交付前无当前 head/base 的 passed review"))
+        out = self._gate.deliver(p["task_id"], head, base,
+                                 self._effect_id(effect))
+        return {"outcome": out.get("outcome"), "error": out.get("error")}
+
+    def _do_review(self, effect) -> dict:
+        p = effect.params
+        tid = p["task_id"]
+        task = data_to_resource(self._store.get_task_v4(tid))
+        mode = (task.review_policy or {}).get("mode", "verify_only")
+        result = task.completion_result or {}
+        oob = result.get("kind") == "out_of_band"
+        head = None if oob else result.get("sha")
+        base = None if oob else self._gate.env_base(tid)
+        if mode == "verify_only":  # ReviewService 稳定记 review_not_required
+            self._review.run(tid, _ZEROS, _ZEROS, task.version, "verify_only",
+                             self._effect_id(effect))
+            return {"outcome": "review_ok", "proof": "verify_only"}
+        if mode == "attestation":  # 只认已有当前 passed attestation（禁 run）
+            row = self._proof(tid, head, base, "attestation")
+            if row is not None:
+                return {"outcome": "review_ok", "proof": "attestation",
+                        "review_id": row["id"]}
+            return {"outcome": "review_required"}
+        row = self._proof(tid, head, base, None)  # 机器模式：当前证明即免跑
+        if row is not None:
+            return {"outcome": "review_ok", "proof": row["mode"],
+                    "review_id": row["id"]}
+        command = None
+        if mode == "command":
+            command = (self._store.get_task_v4(tid).get("verify") or {}) \
+                .get("review_cmd")
+        try:  # ReviewService 调用恒在 Completion operation/UoW 外
+            row = self._review.run(tid, head, base, task.version, mode,
+                                   self._effect_id(effect), command=command)
+        except ApiError as e:
+            if e.code == "version_conflict":  # cancel queued 撞版本：走 cancel
+                cur = self._store.get_task_v4(tid)
+                if cur.get("cancel_state") == "queued" \
+                        or cur.get("state") == "cancelled":
+                    raise _CancelQueued() from None
+            raise
+        if row["state"] == "passed":
+            return {"outcome": "review_ok", "proof": mode,
+                    "review_id": row["id"]}
+        if row["state"] == "failed":
+            return {"outcome": "review_failed", "review_id": row["id"]}
+        return {"outcome": "review_error",  # 非终态/失效态：证据保留零自动重试
+                "error": (row.get("evidence") or {}).get("error"),
+                "review_id": row["id"]}
+
+    def _proof(self, task_id, head, base, mode):
+        """当前 passed review（superseded/cancelled 不算）。"""
+        for row in self._store.reviews_v4_all():
+            if (row["task_id"] == task_id and row["state"] == "passed"
+                    and row["head_sha"] == head and row["base_sha"] == base
+                    and (mode is None or row["mode"] == mode)):
+                return row
+        return None
+
+    # ---- 结算分支（task+run 同 UoW） ----
+
+    def _run_write(self, cur, state, now, *, step=None, advance=False):
+        d = dict(cur)
+        d.update(version=0, state=state, updated_at_ms=now)
+        if advance:
+            d.update(step=step, attempt=cur["attempt"] + 1)
+        return self._store.put_workflow_run(d)
+
+    def _settle(self, outcome, task_row, cur, now) -> dict:
+        results = (outcome.get("effect_result") or {}).get("results") or []
+        eff = results[0] if results else {}
+        o = eff.get("outcome") if isinstance(eff, dict) else None
+        step = outcome["step"]
+        task = data_to_resource(task_row)
+
+        def task_to(to):
+            updated = transition_task(task, to, now)
+            return self._store.put_task_v4(resource_to_data(updated))
+
+        if step == "delivery":
+            if o == "delivered":  # 两跳同 UoW 单写：消灭 merged 中间窗
+                closed = transition_task(
+                    transition_task(task, TaskState.MERGED, now),
+                    TaskState.CLOSED, now)
+                return {"task": self._store.put_task_v4(
+                            resource_to_data(closed)),
+                        "run": self._run_write(cur, "succeeded", now),
+                        "outcome": {"outcome": DELIVERED,
+                                    "notify_effect_id":
+                                        f"{cur['id']}-notify-1-0"}}
+            return {"task": task_to(TaskState.BLOCKED),  # 终局失败
+                    "run": self._run_write(cur, "failed", now),
+                    "outcome": {"outcome": "delivery_failed",
+                                "error": eff.get("error")}}
+        if o == "passed" or (step == "review" and o == "review_ok"):
+            return {"task": task_row,
+                    "run": self._run_write(cur, "waiting", now, step=_STEPS[
+                        step][1], advance=True),
+                    "outcome": {"outcome": o}}
+        if o == "failed" or o == "review_failed":
+            to, name = _FAIL_TO[step]
+            return {"task": task_to(to),
+                    "run": self._run_write(cur, "succeeded", now),
+                    "outcome": {"outcome": name}}
+        if o == "review_required":  # attestation 缺席：禁 run，显式重试面
+            return {"task": task_row,
+                    "run": self._run_write(cur, "failed", now),
+                    "outcome": {"outcome": "review_required"}}
+        return {"task": task_row,  # 确定性 infra：done/FAILED，outcome 保留
+                "run": self._run_write(cur, "failed", now),
+                "outcome": {"outcome": _INFRA_NAME.get(step, "infra_error"),
+                            "error": eff.get("error"),
+                            "review_id": eff.get("review_id")}}
+
+
+class CompletionWorkflow:
+    """版本钉住完成入口（F340 registry/executor 复用，零网关直调）。"""
+
+    def __init__(self, registry, operations, review, gate, *, clock=None):
+        self._registry = registry
+        self._store = registry.store
+        self._operations = operations
+        self._review = review
+        self._gate = gate
+        self._clock = clock or (lambda: int(time.time() * 1000))
+        self._executor = WorkflowExecutor(registry, operations,
+                                          clock=self._clock)
+        try:  # 重复装配（同 registry 双实例）幂等
+            registry.register(WorkflowName.COMPLETION, _WORKFLOW_VERSION,
+                              self._plan_factory)
+        except ApiError as e:
+            if e.code != "conflict":
+                raise
+        registry.activate(WorkflowName.COMPLETION, _WORKFLOW_VERSION)
+
+    def _op(self, action, oid, payload, mutate, *, principal=SYSTEM_PRINCIPAL,
+            ev=None, ver_of=None):
+        """稳定 operation 包装：_Shell 转 ApiError（UoW CM 不可穿冻结错）。"""
+        try:
+            return self._operations.execute(action, principal, oid, payload,
+                                            expected_version=ev,
+                                            current_version=ver_of
+                                            or (lambda: None), mutate=mutate)
+        except _Shell as s:
+            raise s.err from None
+
+    # ---- 入口 ----
+
+    def complete(self, actor_principal_id, actor_role, task_id,
+                 expected_version, result, operation_id) -> dict:
+        actor = self._seg(actor_principal_id)
+        role = self._role(actor_role)
+        if not isinstance(operation_id, str) or not operation_id \
+                or ":" in operation_id:  # ':' 为 store ident 段保留符
+            raise _invalid("operation_id 须非空 str 且不含 ':'")
+        if isinstance(expected_version, bool) \
+                or not isinstance(expected_version, int):
+            raise _invalid("expected_version 须 int（bool 拒）")
+        result = self._norm_result(result)
+        payload = {"task_id": task_id, "result": result}
+        try:
+            with task_lock(task_id):  # 仅覆盖校验＋accept＋ensure_run
+                plan = self._complete_locked(actor, role, task_id,
+                                             expected_version, result,
+                                             operation_id)
+        except GateUnavailable as e:  # head/base 读面 fail-closed
+            raise _err(e.code, str(e)) from None
+        if plan["kind"] == "response":  # 同键重放
+            return plan["response"]
+        if plan["kind"] == "closed":  # 纯通知恢复（零 verify/deliver）
+            outcome, run_id = plan["outcome"], plan["run_id"]
+        else:  # drive 锁外（delivery step 自持 task_lock 与 cancel 互斥）
+            out = self.drive(task_id, plan["run_id"])
+            outcome, run_id = out["outcome"], out["run"].id
+        final = self._op("task_complete", operation_id, payload,
+                         lambda: self._final_mutate(task_id, run_id, outcome),
+                         principal=actor)
+        return self._response(final.result)
+
+    def _seg(self, value):
+        if not isinstance(value, str) or not value:
+            raise _invalid("principal_id 须非空 str")
+        return value
+
+    def _role(self, value):
+        try:
+            return value if isinstance(value, Role) else Role(value)
+        except ValueError:
+            raise _invalid(f"未知 role: {value!r}") from None
+
+    def _norm_result(self, result) -> dict:
+        if not isinstance(result, dict):
+            raise _invalid("result 须对象 dict")
+        kind = result.get("kind")
+        if kind == "commit":
+            if set(result) != {"kind", "sha"}:
+                raise _invalid("commit result 键须恰 {kind, sha}")
+            sha = result["sha"]
+            if not isinstance(sha, str) or not _SHA_RE.fullmatch(sha):
+                raise _invalid("commit.sha 须完整 40 位 hex")
+            return {"kind": "commit", "sha": sha.lower()}  # 小写归一
+        if kind == "out_of_band":
+            if set(result) - {"kind", "reference", "summary"} \
+                    or not isinstance(result.get("reference"), str) \
+                    or not result["reference"]:
+                raise _invalid("out_of_band result 须非空 str reference"
+                               "（summary 可选）")
+            out = {"kind": "out_of_band", "reference": result["reference"]}
+            if "summary" in result:
+                if not isinstance(result["summary"], str):
+                    raise _invalid("summary 须 str")
+                out["summary"] = result["summary"]
+            return out
+        raise _invalid(f"result.kind 须 commit/out_of_band: {kind!r}")
+
+    def _complete_locked(self, actor, role, task_id, expected_version,
+                         result, operation_id) -> dict:
+        """锁内段：校验＋（accept）＋ensure_run。返回 {kind: response}（同键
+        重放）、{kind: closed, run_id, outcome}（纯通知恢复）或 {kind: drive,
+        run_id}（锁外续跑）。"""
+        row = self._store.get_task_v4(task_id)
+        if row is None:
+            raise _err("not_found", f"task 不存在: {task_id}")
+        if not (role is Role.ROOT
+                or (role is Role.WORKER
+                    and row.get("assignee_principal_id") == actor)):
+            raise _err("unauthorized", f"task {task_id} 仅 root/assignee "
+                                       f"worker 可 complete")
+        self._check_kind(row, result)  # 类型匹配闸：零 operation
+        payload = {"task_id": task_id, "result": result}
+        probe = self._operations.replay("task_complete", actor, operation_id,
+                                        payload, None)
+        if probe is not None:  # 同键重放：首跑响应，零副作用
+            return {"kind": "response", "response": self._response(
+                probe.result)}
+        state = TaskState(row["state"])
+        if state is TaskState.CLOSED:
+            outcome, run_id = self._resume_closed(row, task_id, result)
+            return {"kind": "closed", "run_id": run_id, "outcome": outcome}
+        if state is TaskState.DONE:
+            if data_to_resource(row).completion_result != result:
+                raise _err("state_conflict",
+                           "result 与持久 completion_result 不符（accept 后"
+                           "不可变）")
+            run_id = self._ensure_run(task_id).id
+        elif state is TaskState.RUNNING:
+            self._precheck_commit(task_id, result)
+            self._accept(actor, task_id, result, expected_version,
+                         operation_id)
+            run_id = self._ensure_run(task_id).id
+        else:
+            raise _err("state_conflict",
+                       f"complete 非法起始态: {state.value}")
+        return {"kind": "drive", "run_id": run_id}
+
+    def _final_mutate(self, task_id, run_id, outcome) -> dict:
+        return {"task": self._store.get_task_v4(task_id),
+                "run": self._store.get_workflow_run(run_id),
+                "outcome": outcome}
+
+    def _response(self, recorded) -> dict:
+        return {"task": data_to_resource(recorded["task"]),
+                "run": run_from_data(recorded["run"]),
+                "outcome": recorded["outcome"]}
+
+    def _check_kind(self, row, result):
+        deliverable = (row.get("delivery") or {}).get("deliverable",
+                                                      "managed")
+        kind = result["kind"]
+        if deliverable in ("managed", "external_branch") and kind != "commit":
+            raise _err("state_conflict", "managed/external 交付须 commit "
+                       "result——请先在 env 提交（git commit）后以 "
+                       "{kind: commit, sha} 重试 complete")
+        if deliverable == "out_of_band" and kind != "out_of_band":
+            raise _err("state_conflict", "out_of_band 交付须 out_of_band "
+                       "result")
+        if kind == "out_of_band" and (row.get("review_policy") or {}) \
+                .get("mode", "verify_only") != "verify_only":
+            raise _err("state_conflict", "OOB result 仅允许 verify_only "
+                       "review mode")
+
+    def _precheck_commit(self, task_id, result):
+        """commit 初次 accept：env_base 40hex＋current_head==sha（UoW 外）。"""
+        if result["kind"] != "commit":
+            return
+        base = self._gate.env_base(task_id)  # 缺失/非法 fail-closed
+        if not re.fullmatch(r"[0-9a-f]{40}", base):
+            raise _err("state_conflict", f"env_base 非法: {base!r}")
+        head = self._gate.current_head(task_id)
+        if head != result["sha"]:
+            raise _err("state_conflict", f"current_head {head} 与 "
+                       f"result.sha {result['sha']} 不符（请提交后重试）")
+
+    def _accept(self, actor, task_id, result, expected_version, operation_id):
+        """独立稳定 operation：running→done＋completion_result（CAS）。"""
+        payload = {"task_id": task_id, "result": result}
+
+        def mutate():
+            task = data_to_resource(self._store.get_task_v4(task_id))
+            if task.state is not TaskState.RUNNING:
+                raise _Shell(_err("state_conflict", f"accept 非法起始态: "
+                                  f"{task.state.value}"))
+            done = dataclasses.replace(
+                transition_task(task, TaskState.DONE, self._clock()),
+                completion_result=dict(result))
+            return self._store.put_task_v4(resource_to_data(done))
+
+        return self._op("completion_accept", f"{operation_id}-accept", payload,
+                        mutate, principal=actor, ev=expected_version,
+                        ver_of=lambda: self._store.get_task_v4(task_id)
+                        ["version"])
+
+    def _ensure_run(self, task_id):
+        """在飞 run resume；无在飞（首跑/crash 窗/FAILED 重试）新建。"""
+        rows = [r for r in self._store.workflow_runs_all()
+                if r["task_id"] == task_id
+                and r["name"] == WorkflowName.COMPLETION.value
+                and r["state"] in _INFLIGHT]
+        if rows:
+            return run_from_data(max(rows,
+                                     key=lambda r: (r["updated_at_ms"],
+                                                    r["id"])))
+        return self._registry.new_run(WorkflowName.COMPLETION, task_id)
+
+    # ---- drive（锁外；delivery step 持 task_lock 与 cancel 互斥） ----
+
+    def drive(self, task_id, run_id) -> dict:
+        """crash 恢复面：续跑在飞 run（终态 run 探测回放零新效果）。"""
+        while True:
+            run = self._registry.resume(run_id)
+            if run.state.value in _TERMINAL:
+                outcome = self._finish_outcome(run_id)
+                if outcome.get("outcome") == DELIVERED:
+                    outcome = self._notify_outcome(task_id, outcome)
+                return self._respond(task_id, run_id, outcome)
+            runner = CompletionEffectRunner(
+                self._store, self._operations, self._gate, self._review,
+                run_id=run_id, step=run.step, attempt=run.attempt,
+                task_id=task_id, clock=self._clock)
+            try:
+                if run.step == "delivery":  # 外发＋结算同锁，与 cancel 互斥
+                    with task_lock(task_id):
+                        self._executor.step(run_id, runner)
+                else:
+                    self._executor.step(run_id, runner)
+            except (_CancelQueued, _HeadChanged) as shell:
+                run = self._registry.resume(run_id)
+                if isinstance(shell, _HeadChanged):
+                    try:
+                        return self._settle_head_changed(run, task_id)
+                    except _CancelQueued:
+                        run = self._registry.resume(run_id)
+                return self._settle_cancel(run, task_id)
+
+    def _finish_outcome(self, run_id) -> dict:
+        """终态 run 的结算 outcome：finish 落账位（历史倒数第二快照）读记录。"""
+        pos = self._store.workflow_run_versions(run_id)[-2]
+        rec = self._store.get_operation(
+            SYSTEM_PRINCIPAL, "workflow_finish",
+            f"{run_id}-{pos['step']}-{pos['attempt']}")
+        if rec is None:
+            raise _err("state_conflict", f"终态 run 缺 finish 记录: {run_id}")
+        return rec.result["outcome"]
+
+    def _notify_outcome(self, task_id, outcome) -> dict:
+        try:  # closed 提交后纯通知；crash 重放经 gate probe 零重复外发
+            self._gate.notify(task_id, outcome["notify_effect_id"])
+            return {"outcome": DELIVERED, "notify": "sent"}
+        except RecoverableGateError:
+            return {"outcome": DELIVERED, "notify": "pending"}
+
+    def _respond(self, task_id, run_id, outcome) -> dict:
+        return {"task": data_to_resource(self._store.get_task_v4(task_id)),
+                "run": run_from_data(self._store.get_workflow_run(run_id)),
+                "outcome": outcome}
+
+    # ---- closed 重入（纯通知恢复） ----
+
+    def _resume_closed(self, row, task_id, result):
+        if data_to_resource(row).completion_result != result:
+            raise _err("state_conflict", "closed 重入：result 与持久 "
+                       "completion_result 不符")
+        runs = [r for r in self._store.workflow_runs_all()
+                if r["task_id"] == task_id
+                and r["name"] == WorkflowName.COMPLETION.value
+                and r["state"] == "succeeded"]
+        if not runs:
+            raise _err("state_conflict", "closed 重入：缺 completion run")
+        run_id = max(runs, key=lambda r: (r["updated_at_ms"], r["id"]))["id"]
+        notify_effect = f"{run_id}-notify-1-0"
+        if self._store.get_operation(SYSTEM_PRINCIPAL, COMPLETION_EFFECT,
+                                     notify_effect) is not None:
+            raise _err("state_conflict", "closed 重入：notify 已完成")
+        outcome = self._notify_outcome(task_id, {"outcome": DELIVERED,
+                                                 "notify_effect_id":
+                                                     notify_effect})
+        return outcome, run_id
+
+    # ---- 取消收口 ----
+
+    def _settle_cancel(self, run, task_id) -> dict:
+        """completion_cancel：task done→cancelled（清 queued）＋run
+        cancelled＋suppressed_by_cancel，同 UoW。"""
+        now = self._clock()
+        with task_lock(task_id):
+            payload = {"run_id": run.id, "task_id": task_id,
+                       "step": run.step, "attempt": run.attempt}
+            outcome = {"outcome": CANCELLED_OUTCOME, "suppressed_by_cancel":
+                       True}
+
+            def mutate():
+                cur = self._store.get_workflow_run(run.id)
+                if cur is None:
+                    raise _Shell(_err("not_found",
+                                      f"workflow run 不存在: {run.id}"))
+                if cur["state"] == "cancelled":  # 重复结算幂等
+                    return {"task": self._store.get_task_v4(task_id),
+                            "run": cur, "outcome": outcome}
+                if cur["state"] in ("succeeded", "failed"):
+                    raise _Shell(_err("state_conflict", f"run 已终态 "
+                                      f"{cur['state']}，禁 cancel 结算"))
+                task_row = self._store.get_task_v4(task_id)
+                if task_row.get("state") != "cancelled":
+                    if task_row.get("cancel_state") != "queued" \
+                            or task_row.get("state") != "done":
+                        raise _Shell(_err("state_conflict", "cancel 结算须 "
+                                          "done+queued 或已 cancelled"))
+                    updated = dataclasses.replace(
+                        transition_task(
+                            data_to_resource(task_row), TaskState.CANCELLED,
+                            now),
+                        cancel_state=None)
+                    task_row = self._store.put_task_v4(
+                        resource_to_data(updated))
+                d = dict(cur)
+                d.update(version=0, state="cancelled", updated_at_ms=now)
+                return {"task": task_row,
+                        "run": self._store.put_workflow_run(d),
+                        "outcome": outcome}
+
+            out = self._op("completion_cancel", f"{run.id}-cancel", payload,
+                           mutate, ev=run.version,
+                           ver_of=lambda: (self._store.get_workflow_run(
+                               run.id) or {}).get("version"))
+        return self._respond(task_id, run.id, out.result["outcome"])
+
+    def _settle_head_changed(self, run, task_id) -> dict:
+        """completion_settle：task done→reopened＋run SUCCEEDED，零 delivery。"""
+        now = self._clock()
+        payload = {"run_id": run.id, "task_id": task_id, "step": run.step,
+                   "attempt": run.attempt, "outcome": "head_changed"}
+        outcome = {"outcome": "head_changed"}
+
+        def mutate():
+            cur = self._store.get_workflow_run(run.id)
+            if cur["state"] == "succeeded":  # 重复结算幂等
+                return {"task": self._store.get_task_v4(task_id),
+                        "run": cur, "outcome": outcome}
+            if cur["state"] in ("failed", "cancelled"):
+                raise _Shell(_err("state_conflict", f"run 已终态 "
+                                  f"{cur['state']}，禁 head_changed 结算"))
+            task_row = self._store.get_task_v4(task_id)
+            if task_row.get("state") == "cancelled" \
+                    or task_row.get("cancel_state") == "queued":
+                raise _CancelQueued()
+            task = data_to_resource(task_row)
+            if task.state is not TaskState.DONE:
+                raise _Shell(_err("state_conflict", f"head_changed 结算须 "
+                                  f"done，得 {task.state.value}"))
+            reopened = self._store.put_task_v4(resource_to_data(
+                transition_task(task, TaskState.REOPENED, now)))
+            d = dict(cur)
+            d.update(version=0, state="succeeded", updated_at_ms=now)
+            return {"task": reopened, "run": self._store.put_workflow_run(d),
+                    "outcome": outcome}
+
+        out = self._op("completion_settle",
+                       f"{run.id}-settle-{run.step}-{run.attempt}", payload,
+                       mutate, ver_of=lambda: (self._store.get_workflow_run(
+                           run.id) or {}).get("version"))
+        return self._respond(task_id, run.id, out.result["outcome"])
+
+    # ---- pinned factory（restart 不漂移） ----
+
+    def _plan_factory(self, run) -> EffectPlan:
+        """确定性 plan：task 字段＋持久 result＋effect 记录（禁 live HEAD）。"""
+        task = data_to_resource(self._store.get_task_v4(run.task_id))
+        result = task.completion_result or {}
+        oob = result.get("kind") == "out_of_band"
+        head = None if oob else result.get("sha")
+        base = None if oob else self._gate.env_base(run.task_id)
+        action, next_step = _STEPS[run.step]
+        next_state = WorkflowRunState.SUCCEEDED if next_step == "done" \
+            else WorkflowRunState.WAITING
+        return EffectPlan(
+            (Effect(action, {"task_id": run.task_id, "head": head,
+                             "base": base}, audit={"idx": 0}),),
+            next_state, next_step)

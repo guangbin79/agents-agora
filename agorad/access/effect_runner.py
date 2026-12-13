@@ -138,7 +138,9 @@ class DispatchEffectRunner:
 
     def _do_build_env(self, p) -> dict:
         env = self._gitx.build_env(p["project_dir"], p["task_id"])
-        return {"env": env}
+        # Req: F355——base＝env_base 权威记录（dispatch 期 HEAD，供
+        # CompletionGate 解析；不改 canonical params）
+        return {"env": env, "base": self._gitx.head(env)}
 
     def _do_create_session(self, p) -> dict:
         env = self._chain["build_env"]["env"]  # 输出链：env 从记录结果取

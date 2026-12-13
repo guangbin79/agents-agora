@@ -4,8 +4,9 @@
 docs/reqs/entries/F328.md。存储经 TaskStore Protocol 注入（真实存储同形
 子集），公开写全走 OperationService（幂等 canonical＋版本 CAS）；req_id
 auto 以 create_operation_id==operation_id 的既有任务为 canonical 锚点保证
-重放稳定。v4 阶段 in_gate 恒 False（不虚构 gate 状态），completion_result/
-waiting_on/env_active_seconds_ago 恒 None。
+重放稳定。v4 阶段 in_gate 恒 False（不虚构 gate 状态），waiting_on/
+env_active_seconds_ago 恒 None；completion_result 由 CompletionWorkflow
+accept 面写入（Req: F355），本服务只读投影。
 显式 start/cancel（Req: F330）：start 仅 assignee worker；cancel
 root/owner——busy 由 WorkerBusy、门内 in_gate 由 GateState Protocol 构造
 注入（均缺省 False），门内 done 置 cancel_state=queued（replace 直构）。
@@ -124,6 +125,7 @@ class GateState(Protocol):
 def data_to_resource(d: dict) -> TaskResource:
     """store dict → TaskResource（缺省补齐；after list→tuple）。"""
     kw = {k: d[k] for k in _OPT_STR if d.get(k) is not None}
+    cr = d.get("completion_result")  # Req: F355
     return TaskResource(
         id=d["id"], version=d["version"], state=TaskState(d["state"]),
         title=d["title"], goal=d["goal"],
@@ -133,7 +135,8 @@ def data_to_resource(d: dict) -> TaskResource:
         verify=dict(d.get("verify") or {}),
         delivery=dict(d.get("delivery") or {}),
         created_at_ms=d.get("created_at_ms", 0),
-        updated_at_ms=d.get("updated_at_ms", 0), **kw)
+        updated_at_ms=d.get("updated_at_ms", 0),
+        completion_result=dict(cr) if cr is not None else None, **kw)
 
 
 def resource_to_data(t: TaskResource) -> dict:
@@ -143,6 +146,8 @@ def resource_to_data(t: TaskResource) -> dict:
          "review_policy": dict(t.review_policy), "verify": dict(t.verify),
          "delivery": dict(t.delivery), "created_at_ms": t.created_at_ms,
          "updated_at_ms": t.updated_at_ms, "after": list(t.after)}
+    if t.completion_result is not None:  # Req: F355
+        d["completion_result"] = dict(t.completion_result)
     for k in _OPT_STR:
         v = getattr(t, k)
         if v is not None:

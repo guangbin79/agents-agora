@@ -28,8 +28,9 @@ from tests import v3_harness as harness
 ROOT = Path(__file__).resolve().parent.parent.parent
 NOW = 1_700_000_000_000
 FRESH_MAX = 1_200_000  # 20min（ms）——fresh/stale_candidate 阈
-DETAIL_KEYS = tuple(f.name for f in dataclasses.fields(TaskResource)) + \
-    ("completion_result", "classification")
+DETAIL_KEYS = tuple(dict.fromkeys(  # Req: F355——completion_result 入模型字段，去双计
+    tuple(f.name for f in dataclasses.fields(TaskResource))
+    + ("completion_result", "classification")))
 STATES = ("todo", "dispatched", "running", "reopened", "done", "blocked",
           "verify_failed", "merged", "closed", "cancelled")
 

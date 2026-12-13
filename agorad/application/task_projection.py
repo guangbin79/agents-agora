@@ -87,7 +87,6 @@ class TaskProjection:
                 v = fill.get(f.name, v)
             out[f.name] = list(v) if f.name == "after" else (
                 dict(v) if isinstance(v, dict) else v)
-        out["completion_result"] = None  # v4 无门面，不虚构
         out["classification"] = TaskProjection.classify(
             row, tasks_map or {}, now_ms, worker_busy=worker_busy,
             gate_state=gate_state)

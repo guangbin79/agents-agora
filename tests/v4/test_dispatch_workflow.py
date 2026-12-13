@@ -50,11 +50,16 @@ class _FailOnce:
 class FakeGitx(_FailOnce):
     def __init__(self):
         self.calls = []
+        self.head_calls = []
 
     def build_env(self, project_dir, tid, branch=None):
         self.calls.append(("build_env", project_dir, tid))
         self._maybe_fail("build_env")
         return f"/envs/{tid}-env"
+
+    def head(self, env):  # Req: F355——build_env 记录 base 权威面
+        self.head_calls.append(env)
+        return "9" * 40
 
 
 class FakeSessions(_FailOnce):
@@ -198,6 +203,11 @@ class TestHappyPath(_Base):
             # 输出链 env→sid→pointer 全部来自上游记录结果
             self.assertEqual(self.gitx.calls,
                              [("build_env", str(self.home.path), tid)])
+            self.assertEqual(self.gitx.head_calls,
+                             [f"/envs/{tid}-env"])  # base＝记录权威（F355）
+            self.assertEqual(  # build_env effect 记录携 env_base（F355）
+                self.effect_op(run.id, 1).result["result"]["base"],
+                "9" * 40)
             self.assertEqual(self.sessions.calls,
                              [("create", f"/envs/{tid}-env", DISPATCH_BOOT,
                                model, harness_)])

@@ -26,8 +26,9 @@ NOW = 1_700_000_000_000
 SUMMARY_KEYS = ("id", "state", "title", "owner_principal_id",
                 "assignee_principal_id", "created_at_ms", "updated_at_ms",
                 "project_dir", "model", "delivery", "waiting_on")
-DETAIL_KEYS = tuple(f.name for f in dataclasses.fields(TaskResource)) + \
-    ("completion_result", "classification")
+DETAIL_KEYS = tuple(dict.fromkeys(  # Req: F355——completion_result 入模型字段，去双计
+    tuple(f.name for f in dataclasses.fields(TaskResource))
+    + ("completion_result", "classification")))
 
 
 def spec(goal="g", **kw):

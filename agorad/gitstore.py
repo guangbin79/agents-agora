@@ -458,7 +458,9 @@ _V4_TASK_STR_OPTIONAL = ("assignee_principal_id", "project_dir",
                          "create_operation_id",
                          # Req: F330——门内取消排队面/取消原因落 store 白名单
                          "cancel_state", "cancel_reason")
-_V4_TASK_DICT_OPTIONAL = ("review_policy", "verify", "delivery")
+_V4_TASK_DICT_OPTIONAL = ("review_policy", "verify", "delivery",
+                          # Req: F355——completion_result 随 task 落 store 白名单
+                          "completion_result")
 _V4_TASK_OPTIONAL = ("after", "created_at_ms", "updated_at_ms") + \
     _V4_TASK_STR_OPTIONAL + _V4_TASK_DICT_OPTIONAL
 

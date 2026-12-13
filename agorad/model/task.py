@@ -51,6 +51,9 @@ class TaskResource:
     # Req: F330——门内取消排队面（"queued"）与取消原因；非取消路径恒 None
     cancel_state: str | None = None
     cancel_reason: str | None = None
+    # Req: F355——完成结果（{kind: commit, sha}／{kind: out_of_band, …}）；
+    # accept 后 done 期内不可变，仅新一轮 running→done accept 可替换
+    completion_result: dict | None = None
 
     def __post_init__(self):
         for name in ("created_at_ms", "updated_at_ms"):
