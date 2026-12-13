@@ -87,8 +87,8 @@ class FakeSessions:
         self._alive = alive
         self._last = last
 
-    def create(self, env, boot, model, harness_):
-        self.created.append((env, boot, model, harness_))
+    def create(self, env, boot, title=None, model=None, harness=None):
+        self.created.append((env, boot, model, harness))
         return "sid-1"
 
     def alive(self, sid):
@@ -262,13 +262,14 @@ class TestCommandMode(_Base):
         self.assertTrue(out["id"].startswith("rv-"))
         self.assertEqual(out["head_sha"], sha(1))
         self.assertEqual(out["base_sha"], sha(2))
+        tid = t["id"]
         self.assertEqual(out["reviewer"], {"principal_id":
-                                           f"pr-reviewer-{t["id"]}",
+                                           f"pr-reviewer-{tid}",
                                            "role": "worker"})
         self.assertEqual(out["evidence"], {"command": CMD, "rc": 0})
-        self.assertEqual(eb.calls, [("/repo", t["id"], sha(2))])
+        self.assertEqual(eb.calls, [("/repo", tid, sha(2))])
         self.assertEqual(runner.calls, [(
-            CMD, f"/co-{t["id"]}",
+            CMD, f"/co-{tid}",
             {"AGORA_REVIEW_TASK_ID": t["id"], "AGORA_REVIEW_BASE": sha(2),
              "AGORA_REVIEW_HEAD": sha(1), "AGORA_REVIEW_OUT": "review.json"},
             DEFAULT_REVIEW_TIMEOUT_MS)])
@@ -335,6 +336,9 @@ class TestCommandMode(_Base):
                                  "op-e3", command="  "), "invalid_argument")
         self._code(lambda: s.run(t["id"], sha(3), sha(2), t["version"], "command",
                                  "op-e4", command=7), "invalid_argument")
+        self._code(lambda: s.run(t["id"], sha(3), sha(2), t["version"],
+                                 "command", "op-e7", command="x\ud800"),
+                   "invalid_argument")  # 孤立代理对拒（评审环 B4）
         self._code(lambda: ReviewService(
             self.store, self.ops, clock=lambda: self.now,
             command_runner=FakeRunner({"rc": 0, "report": "", "error": None})
@@ -363,7 +367,7 @@ class TestOpencodeMode(_Base):
         self.assertEqual(out["state"], "passed")
         self.assertEqual(out["findings"], [finding("low")])  # low 仅警告
         self.assertEqual(out["reviewer"]["principal_id"],
-                         f"pr-reviewer-{self.t["id"]}")
+                         f'pr-reviewer-{self.t["id"]}')
         self.assertNotEqual(out["reviewer"]["principal_id"], WORK)
         self.assertEqual(eb.calls, [("/repo", self.t["id"], sha(2))])
         env, boot, model, harness_ = ses.created[0]
@@ -418,6 +422,59 @@ class TestSupersedeAndIdempotency(_Base):
         self.assertGreaterEqual(len(self.store.review_v4_versions(r1["id"])),
                                 4)  # queued/running/passed/superseded
         self.assertEqual(r2["state"], "passed")
+
+    def test_new_base_and_policy_create_new_run(self):  # Req: F345 — 换
+        # base/policy_version 同建新 run 并令旧 review superseded
+        t = self.make_task(policy=POLICY_CMD)
+        rep = lambda h, b: {"rc": 0, "report": _report(h, b, []),
+                            "error": None}
+        r1 = self.svc(env_builder=FakeEnvBuilder(),
+                      runner=FakeRunner(rep(sha(1), sha(2)))).run(
+            t["id"], sha(1), sha(2), t["version"], "command", "op-b1",
+            command=CMD)
+        r2 = self.svc(env_builder=FakeEnvBuilder(),
+                      runner=FakeRunner(rep(sha(1), sha(4)))).run(
+            t["id"], sha(1), sha(4), t["version"], "command", "op-b2",
+            command=CMD)  # 换 base
+        self.assertNotEqual(r1["id"], r2["id"])
+        self.assertEqual(self.store.get_review_v4(r1["id"])["state"],
+                         "superseded")
+        with self.store.uow():  # 换 policy_version：同 head/base 亦新 run
+            row = self.store.get_task_v4(t["id"])
+            row["review_policy"] = {"mode": "command", "policy_version": 3}
+            row["version"] = 0
+            self.store.put_task_v4(row)
+        t3 = self.store.get_task_v4(t["id"])
+        r3 = self.svc(env_builder=FakeEnvBuilder(),
+                      runner=FakeRunner(rep(sha(1), sha(4)))).run(
+            t3["id"], sha(1), sha(4), t3["version"], "command", "op-b3",
+            command=CMD)
+        self.assertNotEqual(r2["id"], r3["id"])
+        self.assertEqual(r3["policy_version"], 3)
+        self.assertEqual(self.store.get_review_v4(r2["id"])["state"],
+                         "superseded")
+
+    def test_stale_queued_driven_by_same_combo_call(self):  # Req: F345 —
+        # 崩溃遗留 queued 由任意同组合调用收殓（评审环 B3）
+        t = self.make_task(policy=POLICY_CMD)
+        rid = "rv-" + "b" * 12
+        with self.store.uow():
+            self.store.put_review_v4({"id": rid, "task_id": t["id"],
+                                      "head_sha": sha(1), "base_sha": sha(2),
+                                      "mode": "command", "state": "queued",
+                                      "version": 0, "findings": [],
+                                      "reviewer": {"principal_id":
+                                                   f'pr-reviewer-{t["id"]}',
+                                                   "role": "worker"},
+                                      "evidence": {"command": CMD},
+                                      "policy_version": 2,
+                                      "created_at_ms": NOW,
+                                      "updated_at_ms": NOW})
+        out = self.svc(env_builder=FakeEnvBuilder(), runner=FakeRunner(
+            {"rc": 0, "report": _report(sha(1), sha(2), []),
+             "error": None})).run(t["id"], sha(1), sha(2), t["version"],
+                                  "command", "op-rescue", command=CMD)
+        self.assertEqual((out["id"], out["state"]), (rid, "passed"))
 
     def test_failed_not_confused_with_error(self):  # Req: F345
         t = self.make_task(policy=POLICY_CMD)
@@ -479,6 +536,15 @@ class TestAttestation(_Base):
         att3 = {**self.att, "head_sha": sha(11)}
         self._code(lambda: self.attest(DISP, "dispatcher", att3, version=99,
                                        op="op-a7"), "version_conflict")
+        self._code(lambda: self.svc().run(self.t["id"], sha(1), sha(2),
+                                          self.t["version"], "attestation",
+                                          "op-ra"),
+                   "invalid_argument")  # run 不受理 attestation（人审专面）
+        att_bad = {**self.att, "head_sha": sha(13),
+                   "evidence": {"k": "\ud800"}}
+        self._code(lambda: self.attest(DISP, "dispatcher", att_bad,
+                                       op="op-a10"),
+                   "invalid_argument")  # 孤立代理对拒（评审环 B4）
 
     def test_cas_and_supersede(self):  # Req: F345
         r1 = self.attest(DISP, "dispatcher")

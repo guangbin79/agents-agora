@@ -20,7 +20,9 @@ get/list scope 同 task 可见性（缺席/foreign 同形不漏存在性）。
 import json
 import re
 import secrets
+import threading
 import time
+import weakref
 from dataclasses import replace
 from typing import Protocol, runtime_checkable
 
@@ -35,9 +37,41 @@ __all__ = ["ReviewService", "ReviewStore", "DEFAULT_REVIEW_TIMEOUT_MS"]
 DEFAULT_REVIEW_TIMEOUT_MS = 600000  # opencode 完成超时缺省（Req: F345）
 _SYSTEM = "system-agorad"  # 与 workflows.registry.SYSTEM_PRINCIPAL 同值
 _MODES = ("verify_only", "opencode", "command", "attestation")
-_RUN_MODES = ("opencode", "command", "attestation")
+_RUN_MODES = ("opencode", "command")  # run 受理的执行模式（attestation
+# 走 attest 专面——人审闸＋组合键隔离，评审环 C1/F2）
 _RE_SHA = re.compile(r"[0-9A-Fa-f]{40}\Z")
+_SURROGATE = re.compile(r"[\ud800-\udfff]")
 _BLOCKING = frozenset({"blocker", "high"})
+
+# per-review-id 执行互斥（进程内；同 task.py _TASK_LOCKS 口径）——并发
+# 同组合双驱动零重复副作用（评审环 B5）
+_EXEC_LOCKS_GUARD = threading.Lock()
+_EXEC_LOCKS = weakref.WeakValueDictionary()
+
+
+def _exec_lock(rid):
+    with _EXEC_LOCKS_GUARD:
+        lk = _EXEC_LOCKS.get(rid)
+        if lk is None:
+            lk = threading.Lock()
+            _EXEC_LOCKS[rid] = lk
+        return lk
+
+
+def _reject_surrogates(value, name):
+    """孤立代理对拒（trust boundary：'\ud800' 等 UTF-8 不可编码 str 穿
+    两级 JSON 闸后在 store encode 崩 StorageError＝5xx，评审环 B4）。"""
+    if isinstance(value, str):
+        if _SURROGATE.search(value):
+            raise ApiError(code="invalid_argument",
+                           message=f"{name} 含孤立代理对（UTF-8 不可编码）")
+    elif isinstance(value, dict):
+        for k, v in value.items():
+            _reject_surrogates(k, f"{name} 键")
+            _reject_surrogates(v, name)
+    elif isinstance(value, list):
+        for v in value:
+            _reject_surrogates(v, name)
 
 
 class _Fail(Exception):
@@ -199,12 +233,19 @@ class ReviewService:
         pv = self._policy(task, mode)
         if mode == "verify_only":
             return self._run_verify_only(tid)
+        if mode not in _RUN_MODES:  # attestation 走 attest 专面（人审闸＋
+            # 组合键隔离——机器 run 不得产 attestation review，评审环 C1/F2）
+            raise ApiError(code="invalid_argument",
+                           message="run 仅受理 verify_only/opencode/command"
+                                   "——attestation 走 attest")
         command_norm = None
         if mode == "command":
             if not isinstance(command, str) or not command.strip():
                 raise ApiError(code="invalid_argument",
                                message="command 须非空 str")
             command_norm = command.strip()  # 规范化＝strip，不折空白
+            _reject_surrogates(command_norm, "command")  # 孤立代理对拒
+                                                     # （UTF-8 不可编码，评审环 B4）
         # opencode/command 恒需真实评审 checkout（env_builder/project_dir）
         if mode in ("opencode", "command") and (
                 self._env_builder is None or not task.get("project_dir")):
@@ -219,7 +260,9 @@ class ReviewService:
                            message="opencode 模式需 sessions 网关")
         combo = self._combo(tid, head, base, mode, pv, command_norm)
         hit = self._find_by_combo(combo)
-        if hit is not None:  # 同组合重放（异 operation_id 亦然）
+        if hit is not None:  # 同组合重放（异 operation_id 亦然；含崩溃
+            # 遗留 queued 的收殓驱动——评审环 B3）
+            self._drive_if_queued(hit["id"], task, command_norm)
             return self._current(hit["id"])
         payload = {"task_id": tid, "head_sha": head, "base_sha": base,
                    "mode": mode, "policy_version": pv,
@@ -229,12 +272,20 @@ class ReviewService:
             payload=payload, expected_version=expected_version,
             current_version=lambda: self._store.get_task_v4(tid)["version"],
             mutate=lambda: self._start_mutate(combo, mode, command_norm))
-        rid = out.result["review"]["id"]
-        cur = self._current(rid)
-        if cur["state"] == "queued":  # 新建/崩溃重试：执行在 UoW 外
+        self._drive_if_queued(out.result["review"]["id"], task, command_norm)
+        return self._current(out.result["review"]["id"])
+
+    def _drive_if_queued(self, rid, task, command_norm):
+        """queued 驱动唯一入口（per-review 锁＋锁下状态复核）：并发双驱动
+        零重复副作用（评审环 B5），崩溃遗留 queued 由任意同组合调用收殓
+        （评审环 B3）；执行恒在 UoW 外。"""
+        if self._store.get_review_v4(rid)["state"] != "queued":
+            return
+        with _exec_lock(rid):
+            cur = self._store.get_review_v4(rid)
+            if cur["state"] != "queued":  # 他驱动已完成/被 superseded
+                return
             self._execute_and_finish(cur, task, command_norm)
-            cur = self._current(rid)
-        return cur
 
     def _run_verify_only(self, tid) -> dict:
         """稳定 operation_id＋expected_version=None：换 operation_id/
@@ -296,8 +347,10 @@ class ReviewService:
         self._finish(cur["id"], outcome)
 
     def _checkout(self, task, base_sha):
+        # base_sha 走关键字——真实 gitx.build_env_at(project_dir, tid,
+        # branch=None, base_sha=None)，位置传参落 branch 形参（评审环 B1）
         return self._env_builder.build_env_at(task["project_dir"],
-                                              task["id"], base_sha)
+                                              task["id"], base_sha=base_sha)
 
     def _exec_command(self, cur, task, command_norm) -> dict:
         cwd = self._checkout(task, cur["base_sha"])
@@ -334,8 +387,11 @@ class ReviewService:
                 f"head {cur['head_sha']}（checkout {cwd}）。完成后输出 JSON "
                 f"report：{{\"head\":…,\"base\":…,\"findings\":[…]}}，"
                 "findings 每项含 severity/code/message/path/line/rule_id。")
-        sid = self._sessions.create(cwd, boot, task.get("model"),
-                                    task.get("harness"))
+        sid = self._sessions.create(cwd, boot, model=task.get("model"),
+                                    harness=task.get("harness"))
+        # model/harness 走关键字——真实网关 HarnessRouter.create(env, boot,
+        # title=None, model=None, harness=None)，位置传参错位落 title
+        # （评审环 B2）
         deadline = self._clock() + DEFAULT_REVIEW_TIMEOUT_MS
         while self._sessions.alive(sid):
             if self._clock() >= deadline:
@@ -365,9 +421,12 @@ class ReviewService:
                 or data.get("base") != cur["base_sha"]:
             return None, "report head/base 与本 run 不符"
         try:
-            return validate_findings(data.get("findings")), None
+            findings = validate_findings(data.get("findings"))
+            for f in findings:  # 机器产出照过 trust boundary 闸（B4）
+                _reject_surrogates(f, "report finding")
         except ApiError as err:
             return None, f"report findings 非法: {err.message}"
+        return findings, None
 
     def _finish(self, rid, outcome):
         """queued→running→terminal 落账（UoW 内；superseded 中途截胡零写）。"""
@@ -415,6 +474,7 @@ class ReviewService:
             raise ApiError(code="invalid_argument",
                            message="attestation 须完整 head/base/findings/"
                                    "reviewer/evidence 五键")
+        _reject_surrogates(attestation, "attestation")  # 评审环 B4
         head = self._sha(attestation["head_sha"], "head_sha")
         base = self._sha(attestation["base_sha"], "base_sha")
         try:
