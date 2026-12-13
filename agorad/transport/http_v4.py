@@ -1,8 +1,10 @@
-"""agorad.transport.http_v4 — API v4 身份面 HTTP 薄传输（Req: F323）。
+"""agorad.transport.http_v4 — API v4 HTTP 薄传输（Req: F323/F332）。
 
 表驱动 ActionSpec 注册（agorad.api.catalog）＋统一信封（agorad.api.envelope）
 ＋ERROR_HTTP 状态映射；鉴权＝Authorization: Bearer token＋X-Agora-Session-Id。
-仅测试装配面（make_test_server）：不接生产入口、零第三方依赖。
+IdentityHttpV4＝身份面；TaskHttpV4（Req: F332）＝身份面＋task 8 动作
+（dispatch 不入 HTTP/MCP 面）。仅测试装配面（make_test_server）：不接生产
+入口、零第三方依赖。
 """
 import dataclasses
 import http.server
@@ -11,11 +13,15 @@ import json
 from agorad.api import (API_VERSION, ActionSpec, ApiCatalog, ApiError,
                         failure, parse_request, success)
 from agorad.access.credential_files_v4 import SecretFileError
+from agorad.model import TaskCreateSpec
 
 _S = {"type": "string"}
 _SN = {"type": ["string", "null"]}
 _I = {"type": "integer"}
 _ANY = ("root", "dispatcher", "worker")
+_O = {"type": "object"}  # 松检：对象/数组/bool 业务层严守（task 面）
+_B = {"type": "boolean"}
+_ARR = {"type": "array"}
 
 
 def _schema(*required, **props):
@@ -33,6 +39,23 @@ _SCHEMA_BIND = _schema("principal_id", "session_id",
 _SCHEMA_GET_BIND = _schema("principal_id", principal_id=_S)
 _SCHEMA_REVOKE = _schema("principal_id", principal_id=_S, session_id=_SN)
 _SCHEMA_EMPTY = _schema()
+
+# ---- task 面 schema（Req: F332）----
+_TASK_ANY = _ANY
+_SCHEMA_TASK_CREATE = _schema("goal", goal=_S, title=_S, group=_S,
+                              execution=_O, verify=_O, delivery=_O)
+_SCHEMA_TASK_GET = _schema("task_id", task_id=_S)
+_SCHEMA_TASK_LIST = _schema(view=_S, fields=_ARR, repo=_S)
+_SCHEMA_TASK_UPDATE = _schema("task_id", "patch", "expected_version",
+                              task_id=_S, patch=_O, expected_version=_I)
+_SCHEMA_TASK_START = _schema("task_id", "expected_version",
+                             task_id=_S, expected_version=_I)
+_SCHEMA_TASK_CANCEL = _schema("task_id", "expected_version",
+                              task_id=_S, expected_version=_I, force=_B,
+                              cancel_reason=_S)
+_SCHEMA_TASK_HISTORY = _schema("task_id", task_id=_S, cursor=_I, limit=_I)
+_SCHEMA_TASK_DIFF = _schema("task_id", "from_version", "to_version",
+                            task_id=_S, from_version=_I, to_version=_I)
 
 # (resource, action, mutation, telemetry, roles, scope, schema, handler)——
 # catalog 与 handler 同源注册，「路由均在 catalog」由构造即成立。
@@ -62,6 +85,39 @@ _ACTION_TABLE = tuple(
     (ActionSpec(resource=r, action=a, entry=r, mutation=m, telemetry=t,
                 roles=roles, scope=s, request_schema=sch), h)
     for r, a, m, t, roles, s, sch, h in _SPECS)
+
+# task 8 动作（Req: F332）：dispatch 不入 HTTP/MCP 面（start 前置走服务层
+# assign_for_dispatch）；roles＝owner/可见性语义面（start 恰 worker）。
+_TASK_SPECS = (
+    ("task", "cancel", True, False, _TASK_ANY, "own",
+     _SCHEMA_TASK_CANCEL, "_h_task_cancel"),
+    ("task", "create", True, False, _TASK_ANY, "own",
+     _SCHEMA_TASK_CREATE, "_h_task_create"),
+    ("task", "diff", False, False, _TASK_ANY, "own",
+     _SCHEMA_TASK_DIFF, "_h_task_diff"),
+    ("task", "get", False, False, _TASK_ANY, "own",
+     _SCHEMA_TASK_GET, "_h_task_get"),
+    ("task", "history", False, False, _TASK_ANY, "own",
+     _SCHEMA_TASK_HISTORY, "_h_task_history"),
+    ("task", "list", False, False, _TASK_ANY, "own",
+     _SCHEMA_TASK_LIST, "_h_task_list"),
+    ("task", "start", True, False, ("worker",), "own",
+     _SCHEMA_TASK_START, "_h_task_start"),
+    ("task", "update", True, False, _TASK_ANY, "own",
+     _SCHEMA_TASK_UPDATE, "_h_task_update"),
+)
+_TASK_ACTION_TABLE = tuple(
+    (ActionSpec(resource=r, action=a, entry=r, mutation=m, telemetry=t,
+                roles=roles, scope=s, request_schema=sch), h)
+    for r, a, m, t, roles, s, sch, h in _TASK_SPECS)
+
+
+def _task_wire(t):
+    """TaskResource → wire dict（state 枚举转值、after 元组转列）。"""
+    d = dataclasses.asdict(t)
+    d["state"] = t.state.value
+    d["after"] = list(t.after)
+    return d
 
 
 def _default_status():
@@ -270,6 +326,89 @@ class IdentityHttpV4:
                     self.catalog.catalog_document()["catalog_version"],
                     "home": self._home})
         return out
+
+
+class TaskHttpV4(IdentityHttpV4):
+    """API v4 task 面（Req: F332）：身份面基类＋task 8 动作同 catalog 注册
+    （路由均在 catalog）；鉴权沿用身份面 authenticate；dispatch 不入面
+    （start 前置走服务层 assign_for_dispatch）。"""
+
+    def __init__(self, service, task_service, *, store, home,
+                 status_provider=None):
+        super().__init__(service, store=store, home=home,
+                         status_provider=status_provider)
+        self._task = task_service
+        for spec, handler in _TASK_ACTION_TABLE:
+            self.catalog.register(spec)
+            self._specs[(spec.resource, spec.action)] = spec
+            self._handlers[(spec.resource, spec.action)] = getattr(self,
+                                                                   handler)
+
+    @staticmethod
+    def _actor(spec, req, auth):
+        actor = _require_auth(auth)
+        _validate_params(spec, req.params)
+        return actor
+
+    def _h_task_create(self, spec, auth, req, token, session_id):
+        actor = self._actor(spec, req, auth)
+        p = req.params
+        cs = TaskCreateSpec(goal=p["goal"], title=p.get("title") or "",
+                            execution=p.get("execution") or {},
+                            verify=p.get("verify") or {},
+                            delivery=p.get("delivery") or {},
+                            group=p.get("group"))
+        return _task_wire(self._task.create(actor["principal_id"],
+                                            actor["role"], cs,
+                                            req.operation_id))
+
+    def _h_task_get(self, spec, auth, req, token, session_id):
+        actor = self._actor(spec, req, auth)
+        return _task_wire(self._task.get(actor["principal_id"],
+                                         actor["role"],
+                                         req.params["task_id"]))
+
+    def _h_task_list(self, spec, auth, req, token, session_id):
+        actor = self._actor(spec, req, auth)
+        return self._task.list(actor["principal_id"], actor["role"],
+                               view=req.params.get("view", "summary"),
+                               fields=req.params.get("fields"),
+                               repo=req.params.get("repo"))
+
+    def _h_task_history(self, spec, auth, req, token, session_id):
+        actor = self._actor(spec, req, auth)
+        return self._task.history(actor["principal_id"], actor["role"],
+                                  req.params["task_id"],
+                                  req.params.get("cursor"),
+                                  req.params.get("limit", 20))
+
+    def _h_task_diff(self, spec, auth, req, token, session_id):
+        actor = self._actor(spec, req, auth)
+        return self._task.diff(actor["principal_id"], actor["role"],
+                               req.params["task_id"],
+                               req.params["from_version"],
+                               req.params["to_version"])
+
+    def _h_task_update(self, spec, auth, req, token, session_id):
+        actor = self._actor(spec, req, auth)
+        return _task_wire(self._task.update(
+            actor["principal_id"], actor["role"], req.params["task_id"],
+            req.params["patch"], req.params["expected_version"],
+            req.operation_id))
+
+    def _h_task_start(self, spec, auth, req, token, session_id):
+        actor = self._actor(spec, req, auth)
+        return _task_wire(self._task.start(
+            actor["principal_id"], actor["role"], req.params["task_id"],
+            req.params["expected_version"], req.operation_id))
+
+    def _h_task_cancel(self, spec, auth, req, token, session_id):
+        actor = self._actor(spec, req, auth)
+        return _task_wire(self._task.cancel(
+            actor["principal_id"], actor["role"], req.params["task_id"],
+            req.params["expected_version"], req.operation_id,
+            force=req.params.get("force", False),
+            cancel_reason=req.params.get("cancel_reason")))
 
 
 _MAX_BODY_BYTES = 4 * 1024 * 1024  # B 册 F1：畸形/超长 Content-Length 先闸

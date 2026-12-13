@@ -1,0 +1,505 @@
+"""Req: F332 — task API v4 HTTP 传输测试：8 动作 roles 矩阵/嵌套继承/
+生命周期/可见性/history-diff/legacy 404。合流 app（TaskHttpV4）逐
+action×spec.roles HTTP200+ok=true 正例；start 恰 worker（前置仅服务层
+assign_for_dispatch 夹具）；worker 嵌套最小键继承；verify 整键恒 403。"""
+import json
+import unittest
+
+from agorad.application.task import TaskService
+from agorad.transport.http_v4 import TaskHttpV4, make_test_server
+from tests.v4.test_identity_transport import BOOT, EXPECTED, _Base as _HttpBase
+
+_TASK_ROLES = ("root", "dispatcher", "worker")
+# (resource, action) → (mutation, telemetry, roles, scope)——task 面目录形状
+TASK_EXPECTED = {
+    ("task", "cancel"): (True, False, _TASK_ROLES, "own"),
+    ("task", "create"): (True, False, _TASK_ROLES, "own"),
+    ("task", "diff"): (False, False, _TASK_ROLES, "own"),
+    ("task", "get"): (False, False, _TASK_ROLES, "own"),
+    ("task", "history"): (False, False, _TASK_ROLES, "own"),
+    ("task", "list"): (False, False, _TASK_ROLES, "own"),
+    ("task", "start"): (True, False, ("worker",), "own"),
+    ("task", "update"): (True, False, _TASK_ROLES, "own"),
+}
+MATRIX_N = sum(len(spec[2]) for spec in TASK_EXPECTED.values())  # 25 正例
+
+
+class _Base(_HttpBase):
+    """合流 app（身份 10＋task 8 动作）测试服务器＋三方持牌夹具。"""
+
+    def setUp(self):
+        super().setUp()
+        self.tsvc = TaskService(self.store, self.ops)
+        self.app = TaskHttpV4(self.svc, self.tsvc, store=self.store,
+                              home=self.home.path)
+        self.server = make_test_server(self.app)
+        self.addCleanup(self.server.shutdown)
+        self.addCleanup(self.server.server_close)
+        self.base = f"http://127.0.0.1:{self.server.server_address[1]}"
+        self._n = 0
+        with self.store.uow():
+            self.store.put_principal("pr-td", "dispatcher")
+        v = self._issue_dispatcher(pid="pr-td", sid="ses-td", op="op-td")
+        self.svc.bind("pr-td", "ses-td", 0, v["pointer_file"], BOOT, "root",
+                      "op-tdb")
+        self.d_token = self._token_of(v)
+        for name, sid in (("ag-tw", "ses-tw"), ("ag-tf", "ses-tf")):
+            w = self.svc.create_worker_identity(name, sid)
+            self.svc.bind(w.principal_id, sid, 0, w.pointer_file,
+                          w.principal_id, "worker", f"op-wb{name}")
+            if name == "ag-tw":
+                self.w_pid, self.w_token = w.principal_id, self._token_of(w)
+            else:
+                self.f_pid, self.f_token = w.principal_id, self._token_of(w)
+
+    def _cred(self, role):
+        return {"root": (self.root_token, None),
+                "dispatcher": (self.d_token, "ses-td"),
+                "worker": (self.w_token, "ses-tw")}[role]
+
+    def _staff_params(self, n):
+        return {"goal": f"g-{n}", "title": f"t-{n}",
+                "execution": {"model": "prov/m",
+                              "project_dir": str(self.home.path),
+                              "harness": "opencode"},
+                "verify": {"cmd": "true"},
+                "delivery": {"deliverable": "managed"}}
+
+    def _nested_params(self, parent_id, n):
+        return {"goal": f"wg-{n}",
+                "execution": {"parent_task_id": parent_id},
+                "verify": {"cmd": "true"}}
+
+    def _mk(self, role, params=None):
+        self._n += 1
+        tok, sid = self._cred(role)
+        st, env = self._action("task", "create",
+                               params if params is not None
+                               else self._staff_params(self._n),
+                               token=tok, session=sid,
+                               operation_id=f"op-mk{self._n}")
+        self.assertEqual(st, 200, env)
+        return env["result"]
+
+    def _owned(self, role):
+        """role principal 新建 todo 任务（version=1，各正例互不串扰）。"""
+        if role == "worker":
+            t = self._mk("worker",
+                         self._nested_params(self._mk("root")["id"], self._n))
+        else:
+            t = self._mk(role)
+        return t["id"], t["version"]
+
+
+class TestTaskCatalog(_Base):
+    def test_catalog_shape_merged(self):  # Req: F332
+        st, doc = self._call("GET", "/api/v4/catalog")
+        self.assertEqual((st, doc["api_version"]), (200, 4))
+        got = {(a["resource"], a["action"]): a for a in doc["actions"]}
+        self.assertEqual(set(got), set(EXPECTED) | set(TASK_EXPECTED))
+        self.assertEqual(doc["catalog_version"],
+                         len(EXPECTED) + len(TASK_EXPECTED))
+        for key, (m, t, roles, scope) in TASK_EXPECTED.items():
+            a = got[key]
+            self.assertEqual((a["entry"], a["mutation"], a["telemetry"],
+                              a["roles"], a["scope"]),
+                             (key[0], m, t, list(roles), scope), key)
+            self.assertIn("properties", a["request_schema"])
+        self.assertEqual(got[("task", "start")]["roles"], ["worker"])
+
+    def test_dispatch_not_in_face(self):  # Req: F332——仅服务层夹具
+        self.assertNotIn("dispatch",
+                         {a["action"] for a in
+                          self.app.catalog_document()["actions"]})
+        st, env = self._action("task", "dispatch", {}, token=self.root_token,
+                               operation_id="op-x")
+        self.assertEqual((st, env["error"]["code"]), (404, "not_found"))
+
+
+class TestActionMatrix(_Base):
+    def _positive(self, key, role):
+        """→(params, token, session, operation_id)；每正例一次性夹具。"""
+        self._n += 1
+        n, op = self._n, f"op-pm{self._n}"
+        tok, sid = self._cred(role)
+        if key == ("task", "create"):
+            if role == "worker":
+                parent = self._mk("root")["id"]
+                return self._nested_params(parent, n), tok, sid, op
+            return self._staff_params(n), tok, sid, op
+        tid, ver = self._owned(role)
+        simple = {("task", "get"): {"task_id": tid},
+                  ("task", "history"): {"task_id": tid},
+                  ("task", "diff"): {"task_id": tid, "from_version": 1,
+                                     "to_version": 1},
+                  ("task", "update"): {"task_id": tid,
+                                       "patch": {"title": f"u-{n}"},
+                                       "expected_version": ver},
+                  ("task", "cancel"): {"task_id": tid,
+                                       "expected_version": ver}}
+        if key == ("task", "start"):  # 仅 worker 正例；前置服务层派任
+            self.tsvc.assign_for_dispatch(tid, self.w_pid, ver)
+            return ({"task_id": tid, "expected_version": ver + 1},
+                    tok, sid, op)
+        return simple.get(key, {}), tok, sid, op  # list 缺省 {}
+
+    def test_matrix_200_ok_true_zero_token(self):  # Req: F332
+        responses = []
+        for a in self.app.catalog_document()["actions"]:
+            key = (a["resource"], a["action"])
+            if key not in TASK_EXPECTED:
+                continue  # 身份面矩阵归 test_foundation_contract
+            for role in a["roles"]:
+                params, tok, sid, op = self._positive(key, role)
+                st, env = self._action(*key, params, token=tok, session=sid,
+                                       request_id=f"rq-{role}",
+                                       operation_id=op)
+                self.assertEqual(st, 200, (key, role, env))
+                self.assertEqual(env["ok"], True, (key, role))
+                self.assertEqual(env["meta"]["request_id"], f"rq-{role}")
+                responses.append((f"{key[1]}:{role}",
+                                  json.dumps(env, ensure_ascii=False)))
+        self.assertEqual(len(responses), MATRIX_N)
+        for raw in (self.root_token, self.d_token, self.w_token,
+                    self.f_token):  # 响应零 token 明文
+            for label, text in responses:
+                self.assertNotIn(raw, text, label)
+
+
+class TestCreate(_Base):
+    def test_staff_full_keys_roundtrip(self):  # Req: F332——staff 全键
+        params = self._staff_params(1)
+        params["verify"].update({"review_cmd": "echo done",
+                                 "verify_base_exempt": True,
+                                 "timeout_ms": 60000})
+        params["delivery"]["target_branch"] = "feat/x"
+        params["group"] = "grp"
+        for role in ("root", "dispatcher"):
+            params["execution"]["req_id"] = f"F900{1 if role == 'root' else 2}"
+            tok, sid = self._cred(role)
+            st, env = self._action("task", "create", params, token=tok,
+                                   session=sid, operation_id=f"op-fk{role}")
+            self.assertEqual(st, 200, env)
+            t = env["result"]
+            self.assertEqual((t["state"], t["version"], t["goal"],
+                              t["owner_principal_id"]),
+                             ("todo", 1, params["goal"],
+                              BOOT if role == "root" else "pr-td"))
+            self.assertEqual(t["verify"]["cmd"], "true")
+            self.assertEqual(t["delivery"],
+                             {"deliverable": "managed",
+                              "target_branch": "feat/x"})
+            st2, env2 = self._action("task", "get", {"task_id": t["id"]},
+                                     token=tok, session=sid)
+            self.assertEqual(env2["result"], t)  # get 回读一致
+
+    def test_worker_nested_min_keys_inheritance(self):  # Req: F332
+        parent = self._mk("root")
+        st, env = self._action(
+            "task", "create", self._nested_params(parent["id"], 1),
+            token=self.w_token, session="ses-tw", operation_id="op-wn")
+        self.assertEqual(st, 200, env)
+        t = env["result"]
+        self.assertEqual((t["state"], t["owner_principal_id"],
+                          t["parent_task_id"]),
+                         ("todo", self.w_pid, parent["id"]))
+        for k in ("model", "project_dir", "harness", "group"):  # 执行面继承
+            self.assertEqual(t[k], parent[k])
+        self.assertEqual(t["delivery"], parent["delivery"])
+        self.assertEqual(t["verify"], {"cmd": "true"})  # 父无 review_cmd
+
+    def test_worker_overrides_denied(self):  # Req: F332
+        parent = self._mk("root")["id"]
+        nest = {"parent_task_id": parent}
+        bads = [
+            {"goal": "g"},  # 缺 parent_task_id
+            {"goal": "g", "execution": {**nest, "model": "a/b"}},
+            {"goal": "g", "execution": {**nest, "project_dir": "/tmp"}},
+            {"goal": "g", "execution": nest,
+             "delivery": {"deliverable": "managed"}},
+            {"goal": "g", "execution": nest, "group": "grp"},
+            {"goal": "g", "execution": nest,
+             "verify": {"cmd": "true", "timeout_ms": 5}},
+        ]
+        for i, params in enumerate(bads):
+            st, env = self._action("task", "create", params,
+                                   token=self.w_token, session="ses-tw",
+                                   operation_id=f"op-wd{i}")
+            self.assertEqual((st, env["error"]["code"]),
+                             (403, "unauthorized"), params)
+
+
+class TestStartLifecycle(_Base):
+    def test_start_worker_only_and_conflicts(self):  # Req: F330/F332
+        tid, ver = self._owned("root")
+        kw = {"token": self.w_token, "session": "ses-tw"}
+        st, env = self._action("task", "start",
+                               {"task_id": tid, "expected_version": ver},
+                               operation_id="op-s0", **kw)
+        self.assertEqual((st, env["error"]["code"]),
+                         (403, "unauthorized"))  # 未派任 worker
+        self.tsvc.assign_for_dispatch(tid, self.w_pid, ver)
+        for role in ("root", "dispatcher"):  # roles 恰 worker：无正例
+            tok, sid = self._cred(role)
+            st, env = self._action("task", "start",
+                                   {"task_id": tid,
+                                    "expected_version": ver + 1},
+                                   token=tok, session=sid,
+                                   operation_id=f"op-sr{role}")
+            self.assertEqual((st, env["error"]["code"]),
+                             (403, "unauthorized"), role)
+        st, env = self._action("task", "start",
+                               {"task_id": tid, "expected_version": ver},
+                               operation_id="op-s0b", **kw)
+        self.assertEqual((st, env["error"]["code"]),
+                         (409, "version_conflict"))  # CAS 漂移
+        st, env = self._action("task", "start",
+                               {"task_id": tid, "expected_version": ver + 1},
+                               operation_id="op-s1", **kw)
+        self.assertEqual((st, env["result"]["state"],
+                          env["result"]["version"]),
+                         (200, "running", ver + 2))
+        st, env = self._action("task", "start",
+                               {"task_id": tid, "expected_version": ver + 2},
+                               operation_id="op-s2", **kw)
+        self.assertEqual((st, env["result"]["version"]),
+                         (200, ver + 2))  # running 同目标幂等零增版
+
+
+class TestUpdate(_Base):
+    def test_worker_todo_title_goal_verify_denied(self):  # Req: F332
+        tid, ver = self._owned("worker")
+        kw = {"token": self.w_token, "session": "ses-tw"}
+        for i, patch in enumerate(({"title": "nw"}, {"goal": "ng"})):
+            st, env = self._action("task", "update",
+                                   {"task_id": tid, "patch": patch,
+                                    "expected_version": ver + i},
+                                   operation_id=f"op-u{i}", **kw)
+            self.assertEqual((st, env["result"]["version"]),
+                             (200, ver + i + 1))
+        st, env = self._action("task", "update",
+                               {"task_id": tid,
+                                "patch": {"verify": {"cmd": "x"}},
+                                "expected_version": ver + 2},
+                               operation_id="op-uv", **kw)
+        self.assertEqual((st, env["error"]["code"]),
+                         (403, "unauthorized"))  # verify 整键恒拒
+        st, env = self._action("task", "update",
+                               {"task_id": tid, "patch": {"title": "late"},
+                                "expected_version": ver + 2},
+                               token=self.f_token, session="ses-tf",
+                               operation_id="op-uf")
+        self.assertEqual((st, env["error"]["code"]),
+                         (403, "unauthorized"))  # foreign worker
+
+    def test_staff_verify_cmd_running_and_cas(self):  # Req: F332
+        tid, ver = self._owned("root")
+        self.tsvc.assign_for_dispatch(tid, self.w_pid, ver)
+        st, env = self._action("task", "start",
+                               {"task_id": tid, "expected_version": ver + 1},
+                               token=self.w_token, session="ses-tw",
+                               operation_id="op-ur")
+        self.assertEqual(st, 200, env)
+        tok, sid = self._cred("root")
+        st, env = self._action("task", "update",
+                               {"task_id": tid,
+                                "patch": {"verify.cmd": "false"},
+                                "expected_version": ver + 2},
+                               token=tok, session=sid,
+                               operation_id="op-uc")
+        self.assertEqual((st, env["result"]["verify"]),
+                         (200, {"cmd": "false"}))
+        st, env = self._action("task", "update",
+                               {"task_id": tid,
+                                "patch": {"verify.cmd": "zzz"},
+                                "expected_version": ver + 2},
+                               token=tok, session=sid,
+                               operation_id="op-uc2")
+        self.assertEqual((st, env["error"]["code"]),
+                         (409, "version_conflict"))  # CAS 漂移
+
+
+class TestListViews(_Base):
+    def setUp(self):
+        super().setUp()
+        self.parent = self._mk("root")  # staff 任务（带 project_dir）
+        self.nested = self._mk("worker",
+                               self._nested_params(self.parent["id"], 0))
+
+    def test_five_views_fields_repo(self):  # Req: F331/F332
+        tok, sid = self._cred("root")
+        lst = self._action("task", "list", {}, token=tok, session=sid)
+        self.assertEqual(lst[0], 200)
+        self.assertTrue(lst[1]["result"]["tasks"])
+        self.assertIn("state", lst[1]["result"]["tasks"][0])
+        st, env = self._action("task", "list", {"view": "detail"},
+                               token=tok, session=sid)
+        item = env["result"]["tasks"][0]
+        for k in ("goal", "verify", "delivery", "classification",
+                  "completion_result"):
+            self.assertIn(k, item)
+        st, env = self._action("task", "list", {"view": "diagnostic"},
+                               token=tok, session=sid)
+        self.assertIn("age_seconds", env["result"]["tasks"][0])
+        st, env = self._action("task", "list", {"view": "marks"},
+                               token=tok, session=sid)
+        for item in env["result"]["tasks"]:  # 仅非终态恰三键
+            self.assertEqual(set(item),
+                             {"id", "state", "owner_principal_id"})
+        st, env = self._action("task", "list",
+                               {"view": "board", "fields": ["id", "state"]},
+                               token=tok, session=sid)
+        out = env["result"]
+        self.assertIn("buckets", out["result"]["summary"])  # board 不被裁剪
+        for item in out["tasks"]:
+            self.assertEqual(set(item), {"id", "state"})
+        st, env = self._action("task", "list", {"repo": str(self.home.path)},
+                               token=tok, session=sid)
+        ids = {t["id"] for t in env["result"]["tasks"]}
+        self.assertTrue({self.parent["id"], self.nested["id"]} <= ids)
+        st, env = self._action("task", "list", {"view": "nope"},
+                               token=tok, session=sid)
+        self.assertEqual((st, env["error"]["code"]),
+                         (400, "invalid_argument"))
+
+
+class TestVisibility(_Base):
+    def setUp(self):
+        super().setUp()
+        self.d_task = self._mk("dispatcher")  # dispatcher own＋闭包夹具
+        self.nested = self._mk("worker",
+                               self._nested_params(self.d_task["id"], 0))
+
+    def test_worker_foreign_and_dispatcher_closure(self):  # Req: F328/F332
+        st, env = self._action("task", "get",
+                               {"task_id": self.d_task["id"]},
+                               token=self.w_token, session="ses-tw")
+        self.assertEqual((st, env["error"]["code"]),
+                         (403, "unauthorized"))  # foreign get
+        st, env = self._action("task", "get", {"task_id": "ag-nope"},
+                               token=self.w_token, session="ses-tw")
+        self.assertEqual((st, env["error"]["code"]), (404, "not_found"))
+        st, env = self._action("task", "list", {}, token=self.w_token,
+                               session="ses-tw")
+        self.assertEqual({t["id"] for t in env["result"]["tasks"]},
+                         {self.nested["id"]})  # worker 仅自见
+        st, env = self._action("task", "list", {}, token=self.d_token,
+                               session="ses-td")
+        self.assertEqual({t["id"] for t in env["result"]["tasks"]},
+                         {self.d_task["id"], self.nested["id"]})  # 闭包
+        st, env = self._action("task", "list", {}, token=self.root_token)
+        ids = {t["id"] for t in env["result"]["tasks"]}
+        self.assertTrue({self.d_task["id"], self.nested["id"]} <= ids)
+
+
+class TestHistoryDiff(_Base):
+    def test_real_snapshots_read_only(self):  # Req: F331/F332
+        tid = self._mk("root")["id"]
+        tok, sid = self.root_token, None
+        st, env = self._action("task", "update",
+                               {"task_id": tid,
+                                "patch": {"title": "second"},
+                                "expected_version": 1},
+                               token=tok, session=sid, operation_id="op-h1")
+        self.assertEqual(st, 200, env)
+        st, env = self._action("task", "history", {"task_id": tid},
+                               token=tok, session=sid)  # 只读零 operation_id
+        self.assertEqual(st, 200)
+        versions = env["result"]["versions"]
+        self.assertEqual([v["version"] for v in versions], [1, 2])
+        self.assertIsNone(env["result"]["next_page_token"])
+        blob = json.dumps(env)  # 零 token 明文（脱敏面）
+        for raw in (self.root_token, self.w_token, self.f_token):
+            self.assertNotIn(raw, blob)
+        st, env = self._action("task", "history",
+                               {"task_id": tid, "limit": 1},
+                               token=tok, session=sid)
+        self.assertEqual(([v["version"] for v in env["result"]["versions"]],
+                          env["result"]["next_page_token"]), ([1], 1))
+        st, env = self._action("task", "history",
+                               {"task_id": tid, "cursor": 1},
+                               token=tok, session=sid)
+        self.assertEqual([v["version"] for v in env["result"]["versions"]],
+                         [2])
+        st, env = self._action("task", "history",
+                               {"task_id": tid, "limit": 0},
+                               token=tok, session=sid)
+        self.assertEqual(st, 400)
+        st, env = self._action("task", "diff",
+                               {"task_id": tid, "from_version": 1,
+                                "to_version": 2},
+                               token=tok, session=sid)
+        d = env["result"]["diff"]
+        self.assertIn("--- v1", d)
+        self.assertTrue(any(ln.startswith("+") and "second" in ln
+                            for ln in d.splitlines()))
+        st, env = self._action("task", "diff",
+                               {"task_id": tid, "from_version": 2,
+                                "to_version": 1},
+                               token=tok, session=sid)
+        self.assertEqual(st, 400)
+        st, env = self._action("task", "diff",
+                               {"task_id": tid, "from_version": 1,
+                                "to_version": 99},
+                               token=tok, session=sid)
+        self.assertEqual((st, env["error"]["code"]), (404, "not_found"))
+
+
+class TestCancel(_Base):
+    def test_owner_cancel_idempotent_foreign_403(self):  # Req: F330/F332
+        tid, ver = self._owned("root")
+        st, env = self._action("task", "cancel",
+                               {"task_id": tid, "expected_version": ver},
+                               token=self.root_token, operation_id="op-c1")
+        self.assertEqual((st, env["result"]["state"],
+                          env["result"]["version"]),
+                         (200, "cancelled", ver + 1))
+        st, env = self._action("task", "cancel",
+                               {"task_id": tid, "expected_version": ver + 1},
+                               token=self.root_token, operation_id="op-c2")
+        self.assertEqual((st, env["result"]["version"]), (200, ver + 1))
+        st, env = self._action("task", "cancel",
+                               {"task_id": tid, "expected_version": ver + 1},
+                               token=self.f_token, session="ses-tf",
+                               operation_id="op-c3")
+        self.assertEqual((st, env["error"]["code"]),
+                         (403, "unauthorized"))  # 非 root/owner
+        tid2, ver2 = self._owned("worker")
+        st, env = self._action("task", "cancel",
+                               {"task_id": tid2, "expected_version": ver2},
+                               token=self.w_token, session="ses-tw",
+                               operation_id="op-c4")
+        self.assertEqual((st, env["result"]["state"]), (200, "cancelled"))
+
+
+class TestErrorsAndLegacy(_Base):
+    def test_auth_and_request_id_echo(self):  # Req: F332
+        st, env = self._action("task", "list", {})
+        self.assertEqual((st, env["error"]["code"],
+                          env["meta"]["request_id"]),
+                         (401, "unauthenticated", "rq-1"))
+        st, env = self._action("task", "list", {}, token="garbage")
+        self.assertEqual(st, 401)
+        st, env = self._action("task", "get", {}, token=self.root_token)
+        self.assertEqual((st, env["error"]["code"],
+                          env["meta"]["request_id"]),
+                         (400, "invalid_argument", "rq-1"))  # 非法参数不 null
+        st, env = self._action("task", "get", {"task_id": "x"},
+                               token=self.root_token,
+                               raw={"params": {"task_id": "x"}})
+        self.assertEqual((st, env["meta"]["request_id"]), (400, None))
+
+    def test_legacy_paths_404(self):  # Req: F332——v3 legacy 全 404
+        for method, path in (("POST", "/task_create"),
+                             ("POST", "/task_dispatch"),
+                             ("POST", "/task_update"),
+                             ("POST", "/task_cancel"),
+                             ("POST", "/board"), ("POST", "/marks"),
+                             ("POST", "/doctor"), ("GET", "/board")):
+            st, env = self._call(method, path, {})
+            self.assertEqual((st, env["error"]["code"]),
+                             (404, "not_found"), path)
+
+
+if __name__ == "__main__":
+    unittest.main()

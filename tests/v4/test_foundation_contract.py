@@ -293,19 +293,21 @@ class TestFoundationContract(_Base):
                      f"catalog_version: {doc['catalog_version']}"):
             self.assertIn(head, text)  # 六大节齐备
 
-    def test_doc_generator_negative_probe(self):  # Req: F324——防静态模板
+    def test_doc_generator_negative_probe(self):  # Req: F324/F332——资源分流
         from agorad.api import ActionSpec, ApiCatalog
         base = render_identity_markdown(self.app.catalog_document())
         cat = ApiCatalog()
-        cat.register(ActionSpec(resource="probe", action="ping", entry="p",
-                                mutation=False, roles=("root",)))
+        cat.register(ActionSpec(resource="credential", action="probe",
+                                entry="credential", mutation=False,
+                                roles=("root",)))
         text = render_identity_markdown(cat.catalog_document())
-        self.assertIn("| probe.ping |", text)
+        self.assertIn("| credential.probe |", text)
         self.assertNotIn("credential.get", text)  # 目录驱动非全量模板
         self.assertNotEqual(text, base)  # 换目录文本必变
         self.assertNotEqual(text, DOC.read_text(encoding="utf-8"))  # ≠仓文档
-        cat.register(ActionSpec(resource="probe", action="pong", entry="p",
-                                mutation=False, roles=("root",)))
+        cat.register(ActionSpec(resource="credential", action="pong",
+                                entry="credential", mutation=False,
+                                roles=("root",)))
         self.assertNotEqual(render_identity_markdown(cat.catalog_document()),
                             text)  # 注册即变文
 

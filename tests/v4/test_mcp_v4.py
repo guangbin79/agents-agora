@@ -16,14 +16,12 @@ import sys
 import threading
 import unittest
 
-from tests.v4.test_identity_transport import BOOT, _Base as _HttpBase
+from tests.v4.test_identity_transport import BOOT, EXPECTED
+from tests.v4.test_task_transport import TASK_EXPECTED, _Base as _TaskBase
 
 MCP_PATH = (os.path.dirname(os.path.dirname(os.path.dirname(
     os.path.abspath(__file__)))) + "/agora_mcp_v4.py")
-TOOLS = {"credential_issue", "credential_get", "credential_list",
-         "credential_rotate_root", "session_bind", "session_get",
-         "session_list", "session_revoke", "session_heartbeat",
-         "system_status"}
+TOOLS = {r + "_" + a for r, a in list(EXPECTED) + list(TASK_EXPECTED)}
 
 
 class _McpProc:
@@ -52,7 +50,7 @@ class _McpProc:
         self.p.wait(timeout=10)
 
 
-class TestMcp(_HttpBase):
+class TestMcp(_TaskBase):  # 合流 app（Req: F332）：tools/list 含 task 面
     def setUp(self):
         super().setUp()
         self.catalog_calls = {"n": 0}

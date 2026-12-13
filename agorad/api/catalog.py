@@ -2,8 +2,10 @@
 
 frozen ActionSpec＋去重注册；document 携 api_version=4、单调 catalog_version、
 内容 SHA-256 与 resource.action 排序动作表。render_identity_markdown
-（Req: F324）＝身份面文档渲染器：动作表/参数/schema/roles/scope/versioned
-＋ERROR_HTTP/ERROR_MCP 节由 catalog_document 单源生成。
+（Req: F324）＝身份面文档渲染器（仅 credential/session/system），
+render_task_markdown（Req: F332）＝task 面渲染器（仅 task）：动作表/参数
+/schema/roles/scope/versioned＋ERROR_HTTP/ERROR_MCP 节由 catalog_document
+单源生成；版本/hash 按资源子集重导（分流文档在全目录下逐字节稳定）。
 """
 import hashlib
 import json
@@ -12,6 +14,8 @@ from dataclasses import dataclass, field
 from agorad.api.errors import ERROR_HTTP, ERROR_MCP, ApiError
 
 API_VERSION = 4
+_IDENTITY_RESOURCES = ("credential", "session", "system")  # F332 文档分流
+_TASK_RESOURCES = ("task",)
 
 
 @dataclass(frozen=True)
@@ -50,10 +54,7 @@ class ApiCatalog:
         actions = [self._project(spec)
                    for _, spec in sorted(self._actions.items())]
         return {"api_version": API_VERSION, "catalog_version": self._version,
-                "content_hash": hashlib.sha256(json.dumps(
-                    actions, sort_keys=True, ensure_ascii=False,
-                    separators=(",", ":")).encode("utf-8")).hexdigest(),
-                "actions": actions}
+                "content_hash": _hash_actions(actions), "actions": actions}
 
     @staticmethod
     def _project(spec: ActionSpec) -> dict:
@@ -65,33 +66,48 @@ class ApiCatalog:
                 "versioned": spec.versioned, "errors": list(spec.errors)}
 
 
+def _hash_actions(actions):
+    return hashlib.sha256(json.dumps(
+        actions, sort_keys=True, ensure_ascii=False,
+        separators=(",", ":")).encode("utf-8")).hexdigest()
+
+
+def _subset_document(doc, resources):
+    """资源子集投影（Req: F332 文档分流）：动作表按资源过滤，version/hash
+    按子集重导（注册即 +1，子集内单调）——同一子集在全目录下逐字节稳定。"""
+    actions = [a for a in doc.get("actions", [])
+               if a.get("resource") in resources]
+    return {"api_version": doc.get("api_version", API_VERSION),
+            "catalog_version": len(actions),
+            "content_hash": _hash_actions(actions), "actions": actions}
+
+
 def _type_str(v):
     t = v.get("type", "string")
     return t if isinstance(t, str) else "|".join(t)
 
 
-def render_identity_markdown(catalog_document: dict) -> str:
-    """身份面文档渲染器（Req: F324）：版本头、动作表与 ERROR_HTTP/MCP 节
-    由 catalog_document 单源生成；「信封」与「pointer/token 生命周期」为
-    静态规范段（不谎称目录生成）。输入形同 catalog_document()，输出可
-    diff。"""
-    lines = [
-        "# Agora API v4 身份面（生成文档）",
-        "",
-        "> 由 `agorad.api.catalog.render_identity_markdown(catalog_document)` 生成：版本、动作表（roles/scope/versioned/必填参数/schema）与错误映射节为目录单源投影，勿手改；「信封」与「pointer/token 生命周期」为静态规范段（非目录生成）。",
-        "",
+def _version_section(doc):
+    return [
         "## 版本",
         "",
-        f"- api_version: {catalog_document.get('api_version', API_VERSION)}"
-        f"；catalog_version: {catalog_document.get('catalog_version', 0)}"
+        f"- api_version: {doc['api_version']}"
+        f"；catalog_version: {doc['catalog_version']}"
         "（每次注册 +1，单调）",
-        f"- content_hash: {catalog_document.get('content_hash', '')}",
-        "",
-        "## 信封（静态规范）",
-        "",
-        '- 请求 `{"request_id": str, "operation_id": str?, "params": object}`：request_id 必填且任何后续成功/失败信封 meta 原样回显（解析成功后永不丢失）；mutation=True 动作必带 operation_id。',
-        '- 成功 `{"ok": true, "result", "meta": {"request_id", "replayed"}}`；失败 `{"ok": false, "error": {"code", "message", "details"}, "meta": {...}}`——code 取自下方错误映射表。',
-        "",
+        f"- content_hash: {doc['content_hash']}",
+    ]
+
+
+_ENVELOPE = [
+    "## 信封（静态规范）",
+    "",
+    '- 请求 `{"request_id": str, "operation_id": str?, "params": object}`：request_id 必填且任何后续成功/失败信封 meta 原样回显（解析成功后永不丢失）；mutation=True 动作必带 operation_id。',
+    '- 成功 `{"ok": true, "result", "meta": {"request_id", "replayed"}}`；失败 `{"ok": false, "error": {"code", "message", "details"}, "meta": {...}}`——code 取自下方错误映射表。',
+]
+
+
+def _action_table(catalog_document):
+    lines = [
         "## 动作表",
         "",
         "| 动作 | roles | scope | entry | mutation | telemetry | versioned | 必填参数 | 参数 schema |",
@@ -111,8 +127,11 @@ def render_identity_markdown(catalog_document: dict) -> str:
             f"（{'operation_id 必填' if a['mutation'] else '可省'}） "
             f"| {a['telemetry']} | {a['versioned']} | "
             f"{', '.join(required) or '（无）'} | {schema} |")
-    lines += [
-        "",
+    return lines
+
+
+def _error_section():
+    lines = [
         "## 错误映射（ERROR_HTTP / ERROR_MCP 单源；timeout/unavailable 不入"
         " ERROR_MCP——MCP 壳按传输层故障统一映射 -32000，HTTP 侧 408/503）",
         "",
@@ -121,6 +140,23 @@ def render_identity_markdown(catalog_document: dict) -> str:
     ]
     lines += [f"| {code} | {status} | {ERROR_MCP.get(code, '-32000（MCP 壳）')} |"
               for code, status in ERROR_HTTP.items()]
+    return lines
+
+
+def render_identity_markdown(catalog_document: dict) -> str:
+    """身份面文档渲染器（Req: F324/F332）：仅 credential/session/system
+    资源（子集投影）；版本头、动作表与 ERROR_HTTP/MCP 节由 catalog_document
+    单源生成；「信封」与「pointer/token 生命周期」为静态规范段（不谎称
+    目录生成）。输入形同 catalog_document()，输出可 diff。"""
+    doc = _subset_document(catalog_document, _IDENTITY_RESOURCES)
+    lines = [
+        "# Agora API v4 身份面（生成文档）",
+        "",
+        "> 由 `agorad.api.catalog.render_identity_markdown(catalog_document)` 生成：版本、动作表（roles/scope/versioned/必填参数/schema）与错误映射节为目录单源投影，勿手改；「信封」与「pointer/token 生命周期」为静态规范段（非目录生成）。",
+        "",
+    ]
+    lines += _version_section(doc) + [""] + _ENVELOPE + [""]
+    lines += _action_table(doc) + [""] + _error_section()
     lines += [
         "",
         "## pointer/token 生命周期（静态规范）",
@@ -129,4 +165,32 @@ def render_identity_markdown(catalog_document: dict) -> str:
         "- session.bind 持 pointer 先做摘要对账（无 live credential 或摘要不符一律 state_conflict 且指针保留，可重试），提交后 consume（删指针、token 文件保留）；重放零文件读；换绑经探活闸（目标 session 须 alive、旧号须不 alive），同事务删旧 credential（旧 token 即刻失效）；消费失败不回滚（pointer_consumed=False，重放安全）。",
         "- revoke/rotate_root 撤销 credential 并清理 secret 目录；rotate 只换签发者本人，其他 root 不受影响。token 明文只存在于 token 文件：任何 HTTP/MCP 响应与 journal blob 零 token 明文、零摘要键。",
     ]
+    return "\n".join(lines) + "\n"
+
+
+_TASK_STATES = """- 状态机：todo→dispatched→running→done→verify_failed/reopened/blocked→merged→closed，cancelled 终态无出边；task.start 仅派任 worker，自 dispatched/verify_failed/reopened 起步（running 同目标幂等零副作用），其余起始态 409 state_conflict。
+- task.cancel：root/owner；worker 忙须 force=true 破闸；done 且验证门内置 cancel_state=queued（排队直构不迁移状态）；merged/closed 恒拒（409）；已 cancelled 重复取消幂等 200 不增版。
+- 可见性（owner 语义）：root 全量；dispatcher own＋parent/after 后代闭包；worker assignee=self 或直接 owner；越权 403，任务/版本缺席 404。
+- 嵌套创建（worker）：正例恰 goal＋execution.parent_task_id＋verify.cmd——model/project_dir/harness/group/delivery 与 verify.review_cmd/verify_base_exempt 自父任务继承，显式覆盖一律 403；staff（root/dispatcher）可用 goal/title/execution/verify/delivery/group 全键。
+- task.update 乐观锁：expected_version 漂移 409 version_conflict；worker 仅 todo 态 title/goal（verify 整键等权限面恒 403）；终态与恒不可变字段（id/owner/created_at_ms 等）拒改。
+- after：至多 1 前驱；前驱缺失 404 not_found；自身直指或沿链成环 409 state_conflict；仅作依赖/可见闭包语义，非森林边。
+- history/diff 只读快照面：无需 operation_id、零版本写入；history＝真实版本族（cursor/limit 1..50 分页＋next_page_token），diff＝两快照 canonical JSON unified diff；响应一律递归脱敏（零 token 明文）。
+- dispatch 不入 HTTP/MCP 面：task 派发仅服务层 assign_for_dispatch（本目录无 task.dispatch 路由，start 前置由门内流程完成）。"""
+
+
+def render_task_markdown(catalog_document: dict) -> str:
+    """task 面文档渲染器（Req: F332）：仅 task 资源（子集投影）；版本头、
+    动作表与错误映射节由 catalog_document 单源生成；「信封」「task 状态
+    与 after」为静态规范段。输入形同 catalog_document()，输出可 diff。"""
+    doc = _subset_document(catalog_document, _TASK_RESOURCES)
+    lines = [
+        "# Agora API v4 task 面（生成文档）",
+        "",
+        "> 由 `agorad.api.catalog.render_task_markdown(catalog_document)` 生成：版本、动作表（roles/scope/versioned/必填参数/schema）与错误映射节为目录单源投影，勿手改；「信封」与「task 状态与 after」为静态规范段（非目录生成）。",
+        "",
+    ]
+    lines += _version_section(doc) + [""] + _ENVELOPE + [""]
+    lines += _action_table(doc) + [""] + _error_section()
+    lines += ["", "## task 状态与 after（静态规范）", ""] + \
+        _TASK_STATES.splitlines()
     return "\n".join(lines) + "\n"
