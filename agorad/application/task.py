@@ -40,6 +40,9 @@ _WORKER_COVER_VERIFY = frozenset({"verify_base_exempt", "review_cmd",
 _WORKER_UPDATE_DENIED = frozenset(
     {"verify", "verify.cmd", "verify.timeout_ms", "review_cmd",
      "review_policy"})
+# worker update execution 子字段恒拒（F329；harness/parent_task_id/
+# req_id 对所有角色恒不可变，单列于 _norm_update_value）
+_WORKER_EXEC_DENY = frozenset({"model", "project_dir"})
 _DEFAULT_REVIEW = {"mode": "verify_only", "policy_version": 1}
 _STALE_MS = 20 * 60 * 1000  # running/reopened fresh/stalled 阈（v3 同款 20min）
 _BUCKETS = {"active": frozenset({"todo", "dispatched", "running", "reopened"}),
@@ -120,6 +123,21 @@ def _opt_str(value, name):
     raise _invalid(f"{name} 须 str 或缺省")
 
 
+def _norm_execution_values(value):
+    """execution.model/project_dir/harness 值校验——创建/更新共用单源
+    （Req: F329：update 执行面不再绕过创建面校验）。"""
+    model = _opt_str(value.get("model"), "execution.model")
+    if model is not None and not _MODEL_RE.fullmatch(model):
+        raise _invalid("model 须 provider/model 形")
+    project_dir = _opt_str(value.get("project_dir"), "execution.project_dir")
+    if project_dir is not None and not os.path.isabs(project_dir):
+        raise _invalid("project_dir 须绝对路径")
+    harness = _opt_str(value.get("harness"), "execution.harness")
+    if harness is not None and harness not in _HARNESSES:
+        raise _invalid(f"harness 须 opencode/dsh/pi，得到 {harness!r}")
+    return model, project_dir, harness
+
+
 class TaskProjection:
     """v4 list 投影（Req: F328）：统一 classification 单源；summary/
     detail/board/diagnostic 四视图共用。终态分类恒 None。"""
@@ -154,7 +172,7 @@ class TaskProjection:
                 "delivery": row.get("delivery"), "waiting_on": None}
 
     @staticmethod
-    def detail(row):
+    def detail(row, now_ms=None):
         fill = {"after": (), "review_policy": _DEFAULT_REVIEW, "verify": {},
                 "delivery": {}}
         out = {}
@@ -165,7 +183,7 @@ class TaskProjection:
             out[f.name] = list(v) if f.name == "after" else (
                 dict(v) if isinstance(v, dict) else v)
         out["completion_result"] = None  # v4 无门面，不虚构
-        out["classification"] = TaskProjection.classification(row)
+        out["classification"] = TaskProjection.classification(row, now_ms)
         return out
 
     @staticmethod
@@ -296,16 +314,7 @@ class TaskService:
         _reject_unknown(spec.execution, _EXECUTION_KEYS, "execution")
         _reject_unknown(spec.verify, _VERIFY_KEYS, "verify")
         _reject_unknown(spec.delivery, _DELIVERY_KEYS, "delivery")
-        model = _opt_str(spec.execution.get("model"), "execution.model")
-        if model is not None and not _MODEL_RE.fullmatch(model):
-            raise _invalid("model 须 provider/model 形")
-        project_dir = _opt_str(spec.execution.get("project_dir"),
-                               "execution.project_dir")
-        if project_dir is not None and not os.path.isabs(project_dir):
-            raise _invalid("project_dir 须绝对路径")
-        harness = _opt_str(spec.execution.get("harness"), "execution.harness")
-        if harness is not None and harness not in _HARNESSES:
-            raise _invalid(f"harness 须 opencode/dsh/pi，得到 {harness!r}")
+        model, project_dir, harness = _norm_execution_values(spec.execution)
         parent_id = _opt_str(spec.execution.get("parent_task_id"),
                              "execution.parent_task_id")
         verify = self._norm_verify(spec.verify)
@@ -497,8 +506,8 @@ class TaskService:
             rows = [r for r in rows if r.get("project_dir") == repo]
         rows = sorted(rows, key=lambda r: r["id"])
         now = self._clock()
-        build = {"summary": TaskProjection.summary, "detail":
-                 TaskProjection.detail,
+        build = {"summary": TaskProjection.summary,
+                 "detail": lambda r: TaskProjection.detail(r, now),
                  "diagnostic": lambda r: TaskProjection.diagnostic(r, now)}
         items = [build[view](r) for r in rows] if view != "board" else \
             [TaskProjection.summary(r) for r in rows]
@@ -537,6 +546,14 @@ class TaskService:
             if role is Role.WORKER and name in _WORKER_UPDATE_DENIED:
                 raise ApiError(code="unauthorized",
                                message=f"worker 不可更新 {name}")
+            if role is Role.WORKER and name == "execution" \
+                    and isinstance(value, dict) \
+                    and (_WORKER_EXEC_DENY & set(value)):
+                # 权限闸先于值校验（F329）：worker 覆盖 model/project_dir
+                # 恒 unauthorized，即便值本身非法
+                raise ApiError(code="unauthorized",
+                               message="worker 不可显式覆盖 execution."
+                                       "model/project_dir")
             if not can_update_field(name, state, in_gate=False):
                 raise _invalid(f"字段不可更新@{state.value}: {name}")
             applied[name] = self._norm_update_value(name, value)
@@ -567,9 +584,13 @@ class TaskService:
                 return self._norm_delivery(value)
             if "req_id" in value:  # req_id 创建面锚定，不可整体换 execution 改
                 raise _invalid("req_id 不可经 execution 更新")
-            return {k: _opt_str(v, f"execution.{k}")
-                    for k, v in value.items() if k != "after"}
-                    # after 走专用 patch 键，随 execution 整体换不入
+            for k in ("harness", "parent_task_id"):  # 恒不可变（F329）：
+                if k in value:  # 出现即拒，不查值、不查存在性
+                    raise _invalid(f"execution.{k} 恒不可变")
+            model, project_dir, _ = _norm_execution_values(value)
+            return {k: v for k, v in (("model", model),
+                                      ("project_dir", project_dir))
+                    if v is not None}
         if name in ("title", "goal"):
             if not isinstance(value, str):
                 raise _invalid(f"{name} 须 str")
@@ -577,6 +598,8 @@ class TaskService:
                 raise _invalid("goal 须非空 str")
             return value
         if name == "group":
+            if value is None:  # 仅 update 面拒显式 null（创建面缺省合法）
+                raise _invalid("group 不可显式置 null")
             return self._norm_group(value)
         if name == "verify.cmd":
             if not isinstance(value, str) or not value.strip():
@@ -609,7 +632,7 @@ class TaskService:
             elif name == "after":
                 row["after"] = list(value)
             elif name == "execution":  # store 无 execution 键：映射扁平字段
-                for k in ("model", "project_dir", "harness", "parent_task_id"):
+                for k in ("model", "project_dir"):
                     if value.get(k) is not None:
                         row[k] = value[k]
             else:

@@ -471,6 +471,94 @@ class TestUpdate(_Base):
         self.assertEqual(len(self.store.tasks_v4_all()), 5)
 
 
+class TestUpdateExecutionContractF329(_Base):
+    """Req: F329 — update 执行面缺口收口：值校验与创建共用、execution
+    恒不可变键出现即拒、worker 权限先于值校验、group=None 显式 null
+    立即 invalid_argument（不穿 StorageError）、非法 patch 零副作用。"""
+
+    def setUp(self):
+        super().setUp()
+        self.t = self.create(goal="g0", op="op-c",
+                             execution={"model": "p/m",
+                                        "project_dir": "/repo"})
+        self.own = self.svc.create("pr-w1", "worker", spec("w",
+                                   execution={"parent_task_id": self.t.id}),
+                                   "op-w")
+
+    def _zero_side_effect(self, op="op-bad"):
+        self.assertIsNone(self.store.get_operation(
+            "pr-root", "task_update", op))
+        cur = self.svc.get("pr-root", "root", self.t.id)
+        self.assertEqual((cur.version, cur.model, cur.project_dir, cur.group),
+                         (1, "p/m", "/repo", None))
+
+    def test_execution_values_share_create_validation(self):  # Req: F329
+        bads = [("model_noslash", {"model": "glm"}),
+                ("model_two_slash", {"model": "a/b/c"}),
+                ("model_type", {"model": 5}),
+                ("project_rel", {"project_dir": "rel/path"}),
+                ("project_type", {"project_dir": 3}),
+                ("harness_bad", {"harness": "codex"}),
+                ("harness_type", {"harness": 1})]
+        for name, ex in bads:
+            with self.subTest(name):
+                self._code(lambda e=ex: self.svc.update(
+                    "pr-root", "root", self.t.id, {"execution": e}, 1,
+                    "op-bad"), "invalid_argument")
+            self._zero_side_effect()
+        out = self.svc.update("pr-root", "root", self.t.id,
+                              {"execution": {"model": "q/n",
+                                             "project_dir": "/abs"}},
+                              1, "op-ok")
+        self.assertEqual((out.model, out.project_dir), ("q/n", "/abs"))
+
+    def test_execution_immutable_keys_always_rejected(self):  # Req: F329
+        for k in ("harness", "parent_task_id", "create_operation_id",
+                  "req_id"):
+            with self.subTest(k):
+                self._code(lambda n=k: self.svc.update(
+                    "pr-root", "root", self.t.id,
+                    {"execution": {n: "x"}}, 1, "op-bad"),
+                    "invalid_argument")
+            self._zero_side_effect()
+        self._code(lambda: self.svc.update(  # 整体替换混入不可变键同拒
+            "pr-root", "root", self.t.id,
+            {"execution": {"model": "q/n", "harness": "pi"}}, 1,
+            "op-bad"), "invalid_argument")
+        self._zero_side_effect()
+        self._code(lambda: self.svc.update(  # 不做存在性检查——直接拒
+            "pr-root", "root", self.t.id,
+            {"execution": {"parent_task_id": "ag-ghost"}}, 1, "op-bad"),
+            "invalid_argument")
+
+    def test_group_explicit_null_invalid_not_storage_error(self):  # Req: F329
+        self._code(lambda: self.svc.update(
+            "pr-root", "root", self.t.id, {"group": None}, 1, "op-bad"),
+            "invalid_argument")
+        self._zero_side_effect()
+
+    def test_worker_denied_before_value_validation(self):  # Req: F329
+        for name, ex in (("model", {"model": "bad"}),
+                         ("project_dir", {"project_dir": "rel"})):
+            with self.subTest(name):
+                self._code(lambda e=ex: self.svc.update(
+                    "pr-w1", "worker", self.own.id, {"execution": e}, 1,
+                    "op-bad"), "unauthorized")
+        self.assertIsNone(self.store.get_operation(
+            "pr-w1", "task_update", "op-bad"))
+        cur = self.svc.get("pr-w1", "worker", self.own.id)
+        self.assertEqual((cur.version, cur.model), (1, "p/m"))
+
+    def test_detail_view_passes_now_to_classification(self):  # Req: F329
+        self._put_raw("ag-run", state="running", owner="pr-root")
+        items = lambda: {x["id"]: x for x in
+                         self.svc.list("pr-root", "root",
+                                       view="detail")["tasks"]}
+        self.assertEqual(items()["ag-run"]["classification"], "fresh")
+        self.now += 1_800_000  # +30min：running 超 20min→detail 亦 stalled
+        self.assertEqual(items()["ag-run"]["classification"], "stalled")
+
+
 class TestAssignForDispatch(_Base):
     def test_todo_to_dispatched(self):  # Req: F328
         t = self.create(op="op-c")
