@@ -15,13 +15,15 @@ wake 禁重复 prompt）／sessions.alive(sid)->bool（可 None＝禁换绑）�
 identity.create_worker_identity(task_id, session_id)->view(.pointer_file)
 ／current_session(principal_id)->str|None／bind_pointer(pid, sid,
 pointer)->dict；operations: OperationService 同形；store: get/put_
-workflow_run（finish 用）。
+workflow_run（finish 用）。F344 response 唤醒核 wake_session 另需
+sessions.inject(sid, text)（现网关面同形）。
 """
 import os
 import time
 
 __all__ = ["RecoverableEffectError", "UnrecoverableEffectError",
-           "DispatchEffectRunner", "EFFECT_ACTION", "EFFECT_PRINCIPAL"]
+           "DispatchEffectRunner", "EFFECT_ACTION", "EFFECT_PRINCIPAL",
+           "wake_session"]
 
 EFFECT_ACTION = "dispatch_effect"
 # 与 workflows.registry.SYSTEM_PRINCIPAL 同值——access 孤岛禁 import，
@@ -176,3 +178,21 @@ class DispatchEffectRunner:
         if self._notify is not None:
             self._notify(p["task_id"], sid)
         return {"woken": True, "session_id": sid}
+
+
+def wake_session(sessions, identity, to_principal, *, text) -> dict:
+    """F344 response 唤醒核（F340 鸭子网关复用）：to_principal 当前
+    active binding sid→alive 复核→SessionGateway.inject(sid, text)。
+    无绑定 sid=None→no_session（不 inject，pull 即投递面）；sid 存在但
+    不 alive→Recoverable（原消息与 ack cursor 不动，outbox pending 供
+    重试）；identity/sessions 未注入为永久配置错。"""
+    if identity is None or sessions is None:
+        raise UnrecoverableEffectError(
+            "identity/sessions 未注入，禁唤醒", code="state_conflict")
+    sid = identity.current_session(to_principal)
+    if sid is None:
+        return {"session_id": None, "outcome": "no_session"}
+    if not sessions.alive(sid):
+        raise RecoverableEffectError(f"绑定 session 不 alive: {sid!r}")
+    sessions.inject(sid, text)
+    return {"session_id": sid, "outcome": "woken"}
