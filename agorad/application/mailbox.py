@@ -430,7 +430,7 @@ class MailboxService:
         sequence>last_ack_sequence，升序取前 limit 条；零写零 operation
         （消息与 cursor 两路投影，不承诺并发写下同帧一致）。has_more＝
         还有未确认后续消息；duplicate_possible＝items 非空（at-least-once）。"""
-        role = self._role(actor_role)
+        self._role(actor_role)  # 仅校验：pull 有意角色无关（任意角色仅 self）
         actor = self._seg(actor_principal_id)
         if type(limit) is not int or not 1 <= limit <= 50:
             raise _invalid("limit 须 int 1..50（bool 拒）")
