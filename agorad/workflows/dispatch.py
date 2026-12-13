@@ -15,17 +15,26 @@ UnrecoverableEffectError：dispatch_fail operation（system-agorad）一次
 收口 run failed＋task 经新合法迁移 dispatched→blocked＋error 入该
 operation payload，不执行后续效果。blocked 重派保留 principal
 （worker_principal_for_task 稳定），新 session/pointer 由
-create_session/issue_identity 再生。per-task 锁串行并发同 task start：
+create_session/issue_identity 再生。per-task 锁（application.task.
+task_lock 模块级共享，Req: F342）串行并发同 task start/cancel/recover：
 一次环境/session 效果＋一次 dispatch_start 重放。
+
+F342 增量：expected_version 须 int（bool 拒）；resume（dispatched 在飞
+run 续跑）CAS＝expected_version 等值当前 task.version（post-assign 版
+本），陈旧 version_conflict 零效果；task 已 cancelled 时 _ensure_run 先
+以 dispatch_cancel operation（principal=system-agorad、operation_id=
+<run_id>-cancel、expected_version=run.version CAS）结算 waiting run 再
+state_conflict；CancelGuard 每 effect 前复核 task 未 cancelled——cancelled
+即结算 run 并停止后续效果（跨进程 cancel 兜底），零取消后 env/session/
+token。
 """
-import threading
 import time
-import weakref
 
 from agorad.api import ApiError
 from agorad.access.effect_runner import (DispatchEffectRunner,
                                          UnrecoverableEffectError)
-from agorad.application.task import data_to_resource, resource_to_data
+from agorad.application.task import (data_to_resource, resource_to_data,
+                                     task_lock)
 from agorad.model import (Role, TaskState, transition_task,
                           worker_principal_for_task, WorkflowName,
                           WorkflowRunState)
@@ -33,7 +42,8 @@ from agorad.workflows.executor import WorkflowExecutor
 from agorad.workflows.registry import (Effect, EffectPlan, SYSTEM_PRINCIPAL,
                                        run_from_data)
 
-__all__ = ["DispatchWorkflow", "DISPATCH_BOOT"]
+__all__ = ["DispatchWorkflow", "DISPATCH_BOOT", "CancelGuard",
+           "RunCancelled", "settle_cancelled_run"]
 
 DISPATCH_BOOT = "agora-dispatch-boot"  # create_session 首条注入（wake 不重复）
 _WORKFLOW_VERSION = 1
@@ -64,6 +74,87 @@ class _Shell(Exception):
         self.err = err
 
 
+class RunCancelled(Exception):
+    """task 已取消壳（plain——不穿 UoW；workflow 层转 ApiError
+    state_conflict，F342 cancel 互锁）。"""
+
+
+def settle_cancelled_run(registry, store, operations, run_id, task_id, *,
+                         action, clock=None):
+    """in-flight run 结算 cancelled（Req: F342）：cancel 类 operation
+    （principal=system-agorad、operation_id=<run_id>-cancel、
+    expected_version=run.version CAS）；终态直写（F340 finish 同口径），
+    已 cancelled 幂等，succeeded/failed 终态 state_conflict fail-closed
+    （跨进程竞态不覆盖既有终态）。"""
+    now = (clock or (lambda: int(time.time() * 1000)))()
+    run = registry.resume(run_id)
+    payload = {"run_id": run_id, "task_id": task_id, "step": run.step,
+               "attempt": run.attempt}
+
+    def mutate():
+        cur = store.get_workflow_run(run_id)
+        if cur is None:
+            raise _Shell(ApiError(code="not_found",
+                                  message=f"workflow run 不存在: {run_id}"))
+        if cur["state"] == "cancelled":  # 重复结算幂等
+            return {"run": cur}
+        if cur["state"] in ("succeeded", "failed"):
+            raise _Shell(ApiError(
+                code="state_conflict",
+                message=f"run 已终态 {cur['state']}，禁 cancel 结算"))
+        d = dict(cur)
+        d.update(version=0, state="cancelled", updated_at_ms=now)
+        return {"run": store.put_workflow_run(d)}
+
+    try:
+        operations.execute(
+            action=action, principal_id=SYSTEM_PRINCIPAL,
+            operation_id=f"{run_id}-cancel", payload=payload,
+            expected_version=run.version,
+            current_version=lambda: (store.get_workflow_run(run_id)
+                                     or {}).get("version"),
+            mutate=mutate)
+    except _Shell as s:
+        raise s.err from None
+
+
+class CancelGuard:
+    """per-effect cancel 复核壳（Req: F342）：EffectRunner 装饰面——每个
+    effect 前复核 task 未 cancelled；cancelled 即结算 run（action 指定
+    dispatch_cancel/recovery_cancel）并停 RunCancelled，不产生取消后的
+    环境/session/token。单进程内 start/recover 与 cancel 同 per-task 锁
+    互斥、本复核恒通过；跨进程 cancel（无共享锁）漏网面由此兜底。finish
+    同复核（尾窗：cancel 落在末 effect 与 finish 之间禁覆写 cancelled）。"""
+
+    def __init__(self, inner, registry, store, operations, *, run_id,
+                 task_id, action, clock=None):
+        self._inner = inner
+        self._registry = registry
+        self._store = store
+        self._operations = operations
+        self._run_id = run_id
+        self._task_id = task_id
+        self._action = action
+        self._clock = clock or (lambda: int(time.time() * 1000))
+
+    def execute(self, effect) -> dict:
+        self._check()
+        return self._inner.execute(effect)
+
+    def finish(self, run_id, outcome) -> dict:
+        self._check()  # 尾窗复核：cancel 落在末 effect 后禁 finish 覆写终态
+        return self._inner.finish(run_id, outcome)
+
+    def _check(self):
+        row = self._store.get_task_v4(self._task_id)
+        if row is not None and row.get("state") == "cancelled":
+            settle_cancelled_run(self._registry, self._store,
+                                 self._operations, self._run_id,
+                                 self._task_id, action=self._action,
+                                 clock=self._clock)
+            raise RunCancelled()
+
+
 def _run_to_data(run) -> dict:
     return {"id": run.id, "name": run.name.value,
             "workflow_version": run.workflow_version, "version": run.version,
@@ -88,8 +179,6 @@ class DispatchWorkflow:
         self._clock = clock or (lambda: int(time.time() * 1000))
         self._executor = WorkflowExecutor(registry, operations,
                                           clock=self._clock)
-        self._locks = weakref.WeakValueDictionary()
-        self._locks_guard = threading.Lock()
         try:  # 重复装配（同 registry 双实例）幂等
             registry.register(WorkflowName.DISPATCH, _WORKFLOW_VERSION,
                               self._plan_factory)
@@ -114,7 +203,10 @@ class DispatchWorkflow:
             raise _invalid("operation_id 须非空 str 且不含 ':'")
         if not isinstance(task_id, str) or not task_id:
             raise _invalid("task_id 须非空 str")
-        with self._lock_for(task_id):  # 并发同 task 串行
+        if isinstance(expected_version, bool) \
+                or not isinstance(expected_version, int):  # Req: F342
+            raise _invalid("expected_version 须 int（bool 拒）")
+        with task_lock(task_id):  # 模块级共享锁：与 cancel/recover 互斥
             return self._start_locked(task_id, actor_principal_id, role,
                                       expected_version, operation_id)
 
@@ -135,12 +227,22 @@ class DispatchWorkflow:
                     "run": run_from_data(probe.result["run"])}
         task = data_to_resource(row)
         run = self._ensure_run(task, expected_version)
-        runner = DispatchEffectRunner(
-            self._gitx, self._sessions, self._identity, self._operations,
-            self._store, run_id=run.id, step=run.step, attempt=run.attempt,
-            task_id=run.task_id, notify=self._notify, clock=self._clock)
+        runner = CancelGuard(
+            DispatchEffectRunner(
+                self._gitx, self._sessions, self._identity, self._operations,
+                self._store, run_id=run.id, step=run.step,
+                attempt=run.attempt, task_id=run.task_id,
+                notify=self._notify, clock=self._clock),
+            self._registry, self._store, self._operations,
+            run_id=run.id, task_id=run.task_id, action="dispatch_cancel",
+            clock=self._clock)
         try:
             self._executor.step(run.id, runner)
+        except RunCancelled:  # per-effect 复核命中：run 已结算 cancelled
+            raise ApiError(
+                code="state_conflict",
+                message="task 已取消：run 以 dispatch_cancel 结算",
+                details={"run_id": run.id}) from None
         except UnrecoverableEffectError as err:
             self._settle_failed(run, task_id, err)  # run failed＋task blocked
             raise
@@ -159,11 +261,30 @@ class DispatchWorkflow:
 
     def _ensure_run(self, task, expected_version):
         """状态预读：todo/blocked 全新派发；dispatched 仅在飞 run 续跑
-        （recoverable 重试/crash 恢复）；其余 state_conflict 零记录。
-        assign 先行且独立——失败零孤儿 pending run。"""
+        （recoverable 重试/crash 恢复，CAS＝post-assign task.version 等值
+        ——Req: F342，陈旧 version_conflict 零效果）；其余 state_conflict
+        零记录。cancel 已提交而 run 仍 in-flight：先 dispatch_cancel 结算
+        再拒（同键重试同拒）。assign 先行且独立——失败零孤儿 pending run。"""
+        if task.state is TaskState.CANCELLED:
+            run = self._inflight_run(task.id)
+            if run is not None:
+                settle_cancelled_run(self._registry, self._store,
+                                     self._operations, run.id, task.id,
+                                     action="dispatch_cancel",
+                                     clock=self._clock)
+            raise ApiError(code="state_conflict",
+                           message=f"start 非法起始态: {task.state.value}",
+                           details={"version": task.version,
+                                    "from": task.state.value})
         if task.state is TaskState.DISPATCHED:
             run = self._inflight_run(task.id)
             if run is not None:
+                if expected_version != task.version:  # 锁内等值 CAS
+                    raise ApiError(
+                        code="version_conflict",
+                        message="expected_version 与当前 task 版本不符",
+                        details={"version": task.version,
+                                 "expected": expected_version})
                 return run  # resume：只执行未完成效果
             raise ApiError(code="state_conflict",
                            message=f"start 非法起始态: {task.state.value}",
@@ -237,10 +358,3 @@ class DispatchWorkflow:
         blocked = transition_task(task, TaskState.BLOCKED, now)  # F341 新边
         return {"run": run_data,
                 "task": self._store.put_task_v4(resource_to_data(blocked))}
-
-    def _lock_for(self, task_id):
-        with self._locks_guard:  # per-task 锁：单进程内同 task start 串行
-            lock = self._locks.get(task_id)
-            if lock is None:
-                lock = self._locks[task_id] = threading.Lock()
-            return lock

@@ -7,6 +7,9 @@ operation）；assign 与 run 创建不嵌套（assign 失败零 pending run）�
 task blocked 且 error 在 dispatch_fail payload；blocked 重派 principal
 稳定、session/pointer 更新；todo/blocked 外状态 state_conflict 零副作用；
 并发同 task start 一次环境/session 效果＋一次 dispatch_start 重放。
+F342 增量：resume CAS＝post-assign task.version 等值（bool/非 int 拒）；
+cancel×start 互锁——cancel 先提交 start 锁入口拒、run waiting 时后续
+start 以 dispatch_cancel 结算后拒、per-effect cancel 复核壳停效果。
 """
 import json
 import threading
@@ -19,11 +22,12 @@ from agorad.access.effect_runner import (EFFECT_ACTION, EFFECT_PRINCIPAL,
                                          RecoverableEffectError,
                                          UnrecoverableEffectError)
 from agorad.application import OperationService
-from agorad.application.task import TaskService
+from agorad.application.task import TaskService, task_lock
 from agorad.gitstore import GitStore
-from agorad.model import worker_principal_for_task
+from agorad.model import worker_principal_for_task, WorkflowName
 from agorad.workflows import Effect, EffectRunner, WorkflowRegistry
-from agorad.workflows.dispatch import DISPATCH_BOOT, DispatchWorkflow
+from agorad.workflows.dispatch import (DISPATCH_BOOT, CancelGuard,
+                                       DispatchWorkflow, RunCancelled)
 from agorad.workflows.registry import run_from_data
 from tests import v3_harness as harness
 
@@ -265,7 +269,8 @@ class TestGates(_Base):
 
 class TestRecoverable(_Base):
     def _resume_case(self, label, arm, broken_idx):
-        """注入可恢复失败→waiting/dispatched→同键重试只执行未完成效果。"""
+        """注入可恢复失败→waiting/dispatched→同键重试只执行未完成效果
+        （resume CAS＝post-assign task.version，Req: F342）。"""
         wf = self.make_workflow()
         self.new_task()
         arm()
@@ -279,7 +284,8 @@ class TestRecoverable(_Base):
         if broken_idx > 0:  # 前序效果已记账
             self.assertIsNotNone(self.effect_op(run["id"], broken_idx - 1))
         self.assertIsNone(self.effect_op(run["id"], broken_idx))  # 失败零记录
-        out = self.start(op="op-r", wf=wf)  # 同键重试：只执行未完成效果
+        ver = self.tasks.get("pr-root", "root", "ag-t1").version
+        out = self.start(ver=ver, op="op-r", wf=wf)  # 同键重试：只执行未完成效果
         self.assertEqual(out["run"].state.value, "succeeded")
         return run["id"]
 
@@ -331,6 +337,7 @@ class TestRecoverable(_Base):
         self.assertEqual(
             self.tasks.get("pr-root", "root", "ag-t1").state.value,
             "dispatched")
+        ver = self.tasks.get("pr-root", "root", "ag-t1").version  # post-assign（Req: F342 resume CAS）
         self.sessions.alive_map["sess-2"] = True  # session 就绪
         out = self.start(ver=ver, op="op-2", wf=wf)  # 同键续跑
         self.assertEqual(out["run"].state.value, "succeeded")
@@ -483,6 +490,142 @@ class TestConcurrency(_Base):
                          (outs[0]["run"].id, "succeeded", "dispatched"))
         self.assertEqual((len(self.gitx.calls), len(self.sessions.calls)),
                          (1, 1))
+
+
+class TestResumeCas(_Base):
+    """resume CAS（Req: F342）：陈旧版本拒零效果；版本参数 type int。"""
+
+    def test_resume_stale_version_rejected_zero_effects(self):  # Req: F342
+        self.new_task()
+        wf = self.make_workflow()
+        self.sessions.fail = "recoverable"
+        with self.assertRaises(RecoverableEffectError):
+            self.start(op="op-1", wf=wf)
+        before = (len(self.gitx.calls), len(self.sessions.calls))
+        with self.assertRaises(ApiError) as cm:  # 陈旧版本 resume 拒
+            self.start(ver=1, op="op-1", wf=wf)
+        self.assertEqual(cm.exception.code, "version_conflict")
+        self.assertEqual((len(self.gitx.calls), len(self.sessions.calls)),
+                         before)  # 零后续效果
+        run = self.store.workflow_runs_all()[0]
+        self.assertEqual(run["state"], "waiting")  # run 不受拒影响
+        ver = self.tasks.get("pr-root", "root", "ag-t1").version
+        out = self.start(ver=ver, op="op-1", wf=wf)  # post-assign 版本续跑
+        self.assertEqual(out["run"].state.value, "succeeded")
+
+    def test_expected_version_type_checked(self):  # Req: F342
+        self.new_task()
+        self.make_workflow()
+        for bad in (True, "1", None, 1.0):  # fresh 面：bool/非 int 拒
+            with self.subTest(bad=bad):
+                with self.assertRaises(ApiError) as cm:
+                    self.start(ver=bad, op="op-bad")
+                self.assertEqual(cm.exception.code, "invalid_argument")
+        self.assertEqual(self.store.workflow_runs_all(), [])
+        self.zero_effects()
+        self.start(op="op-1")  # 成功派发→dispatched
+        before = (len(self.gitx.calls), len(self.sessions.calls))
+        with self.assertRaises(ApiError) as cm:  # dispatched：拒在类型闸（bool 拒）
+            self.start(ver=True, op="op-2", wf=self.wf)
+        self.assertEqual(cm.exception.code, "invalid_argument")
+        self.assertEqual((len(self.gitx.calls), len(self.sessions.calls)),
+                         before)  # 零效果
+
+
+class TestCancelInterlock(_Base):
+    """cancel×start 互锁（Req: F342）：同把 per-task 锁——cancel 先提交
+    start 锁入口拒零效果；run waiting 时后续 start dispatch_cancel 结算后
+    拒；per-effect 复核壳停效果；start 先完成则 cancel 等锁后取消。"""
+
+    def test_cancel_before_start_state_conflict_zero_effects(self):  # Req: F342
+        self.new_task()
+        self.make_workflow()
+        self.tasks.cancel("pr-root", "root", "ag-t1", expected_version=1,
+                          operation_id="op-cancel")
+        with self.assertRaises(ApiError) as cm:
+            self.start(op="op-d1")
+        self.assertEqual(cm.exception.code, "state_conflict")
+        self.assertEqual(self.store.workflow_runs_all(), [])
+        self.zero_effects()
+
+    def test_cancel_settles_waiting_run_via_next_start(self):  # Req: F342
+        self.new_task()
+        wf = self.make_workflow()
+        self.sessions.fail = "recoverable"
+        with self.assertRaises(RecoverableEffectError):
+            self.start(op="op-1", wf=wf)
+        run_id = self.store.workflow_runs_all()[0]["id"]
+        task = self.tasks.get("pr-root", "root", "ag-t1")
+        self.tasks.cancel("pr-root", "root", "ag-t1",
+                          expected_version=task.version,
+                          operation_id="op-cancel")  # cancel 不动 run
+        before = (len(self.gitx.calls), len(self.sessions.calls))
+        with self.assertRaises(ApiError) as cm:  # 后续 start：先结算后拒
+            self.start(ver=task.version, op="op-1", wf=wf)
+        self.assertEqual(cm.exception.code, "state_conflict")
+        run = self.store.get_workflow_run(run_id)
+        self.assertEqual(run["state"], "cancelled")  # 独立 dispatch_cancel 结算
+        op = self.store.get_operation("system-agorad", "dispatch_cancel",
+                                      f"{run_id}-cancel")
+        self.assertIsNotNone(op)
+        self.assertEqual(
+            json.loads(op.payload)["payload"]["task_id"], "ag-t1")
+        with self.assertRaises(ApiError) as cm:  # 同键重试仍 state_conflict
+            self.start(ver=task.version, op="op-1", wf=wf)
+        self.assertEqual(cm.exception.code, "state_conflict")
+        self.assertEqual((len(self.gitx.calls), len(self.sessions.calls)),
+                         before)  # 取消后零环境/session 效果
+
+    def test_cancel_guard_unit_stops_effects_and_settles(self):  # Req: F342
+        self.new_task(state="cancelled")
+        wf = self.make_workflow()
+        run = self.registry.new_run(WorkflowName.DISPATCH, "ag-t1")
+        guard = CancelGuard(self.runner_for(run.id), self.registry,
+                            self.store, self.ops, run_id=run.id,
+                            task_id="ag-t1", action="dispatch_cancel",
+                            clock=lambda: NOW)
+        plan = wf._plan_factory(run)
+        with self.assertRaises(RunCancelled):
+            guard.execute(plan.effects[0])  # effect 前复核即停
+        self.zero_effects()  # 取消后零效果
+        self.assertEqual(self.store.get_workflow_run(run.id)["state"],
+                         "cancelled")
+        self.assertIsNotNone(self.store.get_operation(
+            "system-agorad", "dispatch_cancel", f"{run.id}-cancel"))
+
+    def test_start_completes_then_cancel_waits_lock(self):  # Req: F342
+        # start 先完成则 cancel 等待后取消：全程一次 session 效果，
+        # cancel 提交落在 start 释放 per-task 锁之后
+        self.new_task()
+        wf = self.make_workflow()
+        gate, started = threading.Event(), threading.Event()
+        orig = self.sessions.create
+        box = {}
+
+        def slow_create(env, boot, model, harness):
+            started.set()
+            gate.wait(timeout=10)
+            return orig(env, boot, model, harness)
+
+        self.sessions.create = slow_create
+
+        def work():
+            box["start"] = self.start(op="op-s", wf=wf)
+
+        t = threading.Thread(target=work)
+        t.start()
+        self.assertTrue(started.wait(timeout=10))
+        task = self.tasks.get("pr-root", "root", "ag-t1")
+        box["cancel"] = self.tasks.cancel(  # 阻塞等 per-task 锁
+            "pr-root", "root", "ag-t1", expected_version=task.version,
+            operation_id="op-cancel")
+        gate.set()
+        t.join(timeout=10)
+        self.assertFalse(t.is_alive(), "死锁")
+        self.assertEqual(box["start"]["task"].state.value, "dispatched")
+        self.assertEqual(box["cancel"].state.value, "cancelled")
+        self.assertEqual(len(self.sessions.calls), 1)  # 取消后零新效果
+        self.assertEqual(len(self.identity.binds), 1)
 
 
 class TestBindGateUnit(_Base):

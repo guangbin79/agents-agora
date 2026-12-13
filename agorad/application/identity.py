@@ -587,6 +587,14 @@ class IdentityService:
 
     # ---- P2 内部挂钩（公开 HTTP 不得调用） ----
 
+    def current_session(self, principal_id) -> Optional[str]:
+        """当前 active binding 的 session id（无绑定/未 active→None）——
+        只读零 operation（Req: F342 恢复面探旧号；F341 bind 闸鸭子面）。"""
+        binding = self._store.get_session_binding(principal_id)
+        if binding is None or binding.get("active") is not True:
+            return None
+        return binding.get("session_id")
+
     def create_worker_identity(self, task_id, session_id) -> CredentialView:
         """worker_principal_for_task 稳定 id；新 session 新 secret 路径。"""
         pid = _v4_seg(worker_principal_for_task(task_id))

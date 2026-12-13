@@ -20,7 +20,9 @@ import json
 import os
 import re
 import secrets
+import threading
 import time
+import weakref
 from typing import Protocol, runtime_checkable
 
 from agorad.api import ApiError
@@ -31,7 +33,7 @@ from agorad.model import (Role, TaskCreateSpec, TaskResource, TaskState,
                           can_update_field, transition_task, validate_after)
 
 __all__ = ["GateState", "TaskProjection", "TaskService", "TaskStore",
-           "WorkerBusy"]
+           "WorkerBusy", "task_lock"]
 
 _REQ_ID_RE = re.compile(r"F\d+")
 _MODEL_RE = re.compile(r"[^/]+/[^/]+")
@@ -59,6 +61,25 @@ _OPT_STR = ("assignee_principal_id", "project_dir", "target_branch", "model",
             "group", "harness", "req_id", "parent_task_id",
             "create_operation_id",
             "cancel_state", "cancel_reason")  # 后两个 Req: F330
+
+# 模块级 per-task 锁（Req: F342）：DispatchWorkflow.start／
+# RecoveryWorkflow.recover／TaskService.cancel 共用一把——cancel×start×
+# recover 交叉写单进程内全互斥（覆盖全部效果与 cancel 提交）；锁序
+# per-task→per-run（executor 内层），禁反向。
+_TASK_LOCKS = weakref.WeakValueDictionary()
+_TASK_LOCKS_GUARD = threading.Lock()
+
+
+def task_lock(task_id):
+    """per-task 互斥锁：同 task 的 start/cancel/recover 串行。锁随持有
+    者存活（with 块持强引用），无在飞使用者即回收——不随 task 数无界增长。"""
+    if not isinstance(task_id, str) or not task_id:
+        raise _invalid("task_id 须非空 str")
+    with _TASK_LOCKS_GUARD:
+        lock = _TASK_LOCKS.get(task_id)
+        if lock is None:
+            lock = _TASK_LOCKS[task_id] = threading.Lock()
+        return lock
 
 
 def _invalid(message: str) -> ApiError:
@@ -751,7 +772,8 @@ class TaskService:
                cancel_reason: str | None = None) -> TaskResource:
         """root/owner 取消：非终态→cancelled（busy 闸 force 可破，forced
         经 operation payload 入账）；done 门内 queued（replace 直构不走
-        transition）；merged/closed 拒；cancelled/queued 幂等不增版。"""
+        transition）；merged/closed 拒；cancelled/queued 幂等不增版。
+        per-task 锁内提交（Req: F342——与 start/recover 互斥）。"""
         actor = self._seg(actor_principal_id)
         role = self._role(actor_role)
         self._op_id(operation_id)
@@ -762,6 +784,12 @@ class TaskService:
             raise _invalid("cancel_reason 须 str 或缺省")
         if not isinstance(task_id, str) or not task_id:
             raise _invalid("task_id 须非空 str")
+        with task_lock(task_id):  # F342：与 start/recover 同锁互斥
+            return self._cancel_locked(actor, role, task_id, expected_version,
+                                       operation_id, force, cancel_reason)
+
+    def _cancel_locked(self, actor, role, task_id, expected_version,
+                       operation_id, force, cancel_reason):
         row = self._store.get_task_v4(task_id)
         if row is None:
             raise ApiError(code="not_found", message=f"task 不存在: {task_id}")
