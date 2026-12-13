@@ -3,9 +3,11 @@
 frozen ActionSpec＋去重注册；document 携 api_version=4、单调 catalog_version、
 内容 SHA-256 与 resource.action 排序动作表。render_identity_markdown
 （Req: F324）＝身份面文档渲染器（仅 credential/session/system），
-render_task_markdown（Req: F332）＝task 面渲染器（仅 task）：动作表/参数
-/schema/roles/scope/versioned＋ERROR_HTTP/ERROR_MCP 节由 catalog_document
-单源生成；版本/hash 按资源子集重导（分流文档在全目录下逐字节稳定）。
+render_task_markdown（Req: F332）＝task 面渲染器（仅 task），
+render_message_markdown（Req: F337）＝mailbox 面渲染器（仅 message）：
+动作表/参数/schema/roles/scope/versioned＋ERROR_HTTP/ERROR_MCP 节由
+catalog_document 单源生成；版本/hash 按资源子集重导（分流文档在全目录
+下逐字节稳定）。
 """
 import hashlib
 import json
@@ -16,6 +18,7 @@ from agorad.api.errors import ERROR_HTTP, ERROR_MCP, ApiError
 API_VERSION = 4
 _IDENTITY_RESOURCES = ("credential", "session", "system")  # F332 文档分流
 _TASK_RESOURCES = ("task",)
+_MESSAGE_RESOURCES = ("message",)  # F337 文档分流
 
 
 @dataclass(frozen=True)
@@ -193,4 +196,31 @@ def render_task_markdown(catalog_document: dict) -> str:
     lines += _action_table(doc) + [""] + _error_section()
     lines += ["", "## task 状态与 after（静态规范）", ""] + \
         _TASK_STATES.splitlines()
+    return "\n".join(lines) + "\n"
+
+
+_MESSAGE_SEMANTICS = """- 通道 ACL（create 写面）：task＝链边 owner/assignee 互发＋root 任意任务＋同 group 跨链仅 note/question；direct＝root/dispatcher 互发（携 task_id 须绑 task.owner）；peer＝worker 同仓广播（repo 由在任 assignee 任务推导，同仓共享读）；staff＝root/dispatcher 显式 repo 广播；system channel 与系统 kind 用户一律 403 unauthorized（伪造拒绝）。
+- 通道×kind：task＝note/question/answer；direct＝note/question/answer/coord；peer/staff＝note。body 上限 task/direct 2000、peer/staff 500；tag 限 claim/fail/fact。
+- 读面 scope（get/list）：root 全量；dispatcher 任务 own＋parent/after 后代闭包＋direct to/from self＋staff；worker 任务 assignee/直接 own＋direct to/from self＋同仓 peer；scope 外不返回——message.get 缺席或 foreign 一律 HTTP 200＋ok=true、result=null（不是 404，不漏存在性）。
+- pull/ack 游标：pull＝个人 inbox 只读投影（task/direct/system to=self 且 sequence>last_ack_sequence 升序，limit 1..50，peer/staff 不入，零写零 operation）；cursor 按 principal 键而非 session——换 session/rebind/进程重启游标保持；ack＝单调游标 CAS（expected_cursor_version 漂移 409 version_conflict、未来号/跳号空洞 400 invalid_argument、同 operation 重放幂等）；响应丢失重拉一致（duplicate_possible）。
+- 保留策略：仅 peer/staff 过期——created_at_ms<now-30 天或每 (repo, channel) 超最新 200 条淘汰，以 expired_at_ms 墓碑写独立对象族（原文零改写，task/direct/system 永不过期）；维护仅服务层不入 HTTP/MCP 面，get/list 过期过滤在 application 层，二次维护零新增墓碑。"""
+
+
+def render_message_markdown(catalog_document: dict) -> str:
+    """mailbox 面文档渲染器（Req: F337）：仅 message 资源（子集投影）；
+    版本头、动作表与错误映射节由 catalog_document 单源生成；「信封」
+    「message 通道与游标语义」为静态规范段（通道 ACL/pull-ack 游标/
+    保留策略/get 缺席 foreign→ok=true result=null）。输入形同
+    catalog_document()，输出可 diff。"""
+    doc = _subset_document(catalog_document, _MESSAGE_RESOURCES)
+    lines = [
+        "# Agora API v4 mailbox 面（生成文档）",
+        "",
+        "> 由 `agorad.api.catalog.render_message_markdown(catalog_document)` 生成：版本、动作表（roles/scope/versioned/必填参数/schema）与错误映射节为目录单源投影，勿手改；「信封」与「message 通道与游标语义」为静态规范段（非目录生成）。",
+        "",
+    ]
+    lines += _version_section(doc) + [""] + _ENVELOPE + [""]
+    lines += _action_table(doc) + [""] + _error_section()
+    lines += ["", "## message 通道与游标语义（静态规范）", ""] + \
+        _MESSAGE_SEMANTICS.splitlines()
     return "\n".join(lines) + "\n"
