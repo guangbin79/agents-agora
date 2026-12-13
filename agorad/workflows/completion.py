@@ -29,8 +29,12 @@ operation/UoW 外；expected_version＝accept 后重读 task.version，
 version_conflict＋queued 走 cancel 结算）；attestation 只认已有当前
 passed attestation（禁 run），缺席→done/FAILED review_required；
 failed→reopened/SUCCEEDED；error→done/FAILED（证据保留、零自动重试，
-同 head/base passed attestation 后再次 complete 继续）。状态映射与
-Gate 幂等全录 docs/reqs/entries/F355.md。
+同 head/base passed attestation 后再次 complete 继续）。run 的确定性
+invalid_argument/state_conflict（缺 command/env_builder/sessions 等）
+同收口 review_error→done/FAILED 不留 waiting；非 queued version_
+conflict 与 not_found 仍穿出（Req: F356）。delivery 前证明被外部
+new head/base run supersede→state_conflict fail-closed 零外发，attest
+pinned 后重入恢复。状态映射与 Gate 幂等全录 docs/reqs/entries/F355.md。
 """
 import dataclasses
 import re
@@ -205,8 +209,10 @@ class CompletionEffectRunner:
                 .get("mode", "verify_only")
             if policy != "verify_only" \
                     and self._proof(p["task_id"], head, base, None) is None:
-                raise _Shell(_err("state_conflict",
-                                  "交付前无当前 head/base 的 passed review"))
+                # 无 UoW 现场：直接 ApiError（门内证明被外部 supersede 的
+                # fail-closed 信号——attest pinned 后重入恢复，Req: F356）
+                raise _err("state_conflict",
+                           "交付前无当前 head/base 的 passed review")
         out = self._gate.deliver(p["task_id"], head, base,
                                  self._effect_id(effect))
         return {"outcome": out.get("outcome"), "error": out.get("error")}
@@ -247,7 +253,11 @@ class CompletionEffectRunner:
                 if cur.get("cancel_state") == "queued" \
                         or cur.get("state") == "cancelled":
                     raise _CancelQueued() from None
-            raise
+                raise
+            if e.code not in ("invalid_argument", "state_conflict"):
+                raise  # not_found 等仍穿出——禁扩成裸 ApiError 捕获（F356）
+            return {"outcome": "review_error",  # 确定性配置错：FAILED 终态
+                    "error": e.message}  # 不留 waiting（Req: F356）
         if row["state"] == "passed":
             return {"outcome": "review_ok", "proof": mode,
                     "review_id": row["id"]}

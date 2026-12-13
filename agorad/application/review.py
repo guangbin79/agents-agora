@@ -14,7 +14,9 @@ true/空输出/坏 JSON/错 head/base/超时均 error 不变绿。执行（env_b
 checkout/command_runner/sessions 网关）恒在 UoW 外——gitstore UoW 守卫
 禁子进程；中途被新 run superseded 的 in-flight review 终态零写。
 attestation 仅 root 或任务 owner dispatcher（worker 拒、非 owner 拒），
-须供完整 head/base/findings/reviewer/evidence，非密码学证明。
+须供完整 head/base/findings/reviewer/evidence，非密码学证明。attest
+受理 review_policy.mode∈{opencode,command,attestation}（机器任务真实
+人工恢复，policy_version 继承；Req: F356），verify_only 含缺省仍拒。
 get/list scope 同 task 可见性（缺席/foreign 同形不漏存在性）。
 """
 import json
@@ -42,6 +44,8 @@ _SYSTEM = "system-agorad"  # 与 workflows.registry.SYSTEM_PRINCIPAL 同值
 _MODES = ("verify_only", "opencode", "command", "attestation")
 _RUN_MODES = ("opencode", "command")  # run 受理的执行模式（attestation
 # 走 attest 专面——人审闸＋组合键隔离，评审环 C1/F2）
+_ATTEST_MODES = ("opencode", "command", "attestation")  # attest 受理的
+# review_policy.mode（机器任务真实人工恢复，Req: F356；verify_only 拒）
 _RE_SHA = re.compile(r"[0-9A-Fa-f]{40}\Z")
 _SURROGATE = re.compile(r"[\ud800-\udfff]")
 _BLOCKING = frozenset({"blocker", "high"})
@@ -185,6 +189,23 @@ class ReviewService:
             raise ApiError(code="state_conflict",
                            message=f"mode {mode} 与 review_policy "
                                    f"{policy.get('mode', 'verify_only')!r} 不一致")
+        pv = policy.get("policy_version", 1)
+        if isinstance(pv, bool) or not isinstance(pv, int) or pv < 1:
+            raise ApiError(code="invalid_argument",
+                           message="review_policy.policy_version 须正 int")
+        return pv
+
+    def _attest_policy(self, task):
+        """attest 的 policy 闸（Req: F356）：mode∈{opencode,command,
+        attestation} 放行——机器任务真实人工恢复不再被强制 mode==
+        attestation；verify_only（含缺省）仍 state_conflict。policy_
+        version 继承当前 review_policy 并严格校验正 int（bool 拒）。"""
+        policy = task.get("review_policy") or {}
+        if policy.get("mode", "verify_only") not in _ATTEST_MODES:
+            raise ApiError(code="state_conflict",
+                           message=f"attestation 不受理 review_policy "
+                                   f"{policy.get('mode', 'verify_only')!r}"
+                                   "（仅 opencode/command/attestation）")
         pv = policy.get("policy_version", 1)
         if isinstance(pv, bool) or not isinstance(pv, int) or pv < 1:
             raise ApiError(code="invalid_argument",
@@ -528,7 +549,7 @@ class ReviewService:
                 and task["owner_principal_id"] != actor:
             raise ApiError(code="unauthorized",
                            message=f"task {tid} 非 {actor} 所有")
-        pv = self._policy(task, "attestation")
+        pv = self._attest_policy(task)  # 机器 policy 放行（Req: F356）
         combo = self._combo(tid, head, base, "attestation", pv, None)
         hit = self._find_by_combo(combo)
         if hit is not None:
