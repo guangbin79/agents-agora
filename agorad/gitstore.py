@@ -561,6 +561,44 @@ def _v4_tombstone_from_data(d) -> dict:
     return dict(d)
 
 
+# ---- Req: F339——v4 workflow run 全版本快照族（内联契约校验，禁 import
+# agorad.model；run_id→{store_version:data} 全版本驻留、历史不可变追加；
+# workflow_version 跨 step 固定由 application 保证，首版本 state 无额外限定）----
+
+_V4_WF_NAMES = frozenset(("dispatch", "response", "completion", "recovery",
+                          "approval", "timer"))
+_V4_WF_STATES = frozenset(("pending", "running", "waiting", "succeeded",
+                           "failed", "cancelled"))
+_V4_WFRUN_KEYS = ("id", "name", "workflow_version", "version", "state",
+                  "step", "attempt", "task_id", "created_at_ms",
+                  "updated_at_ms")
+
+
+def _v4_workflow_run_from_data(d) -> dict:
+    """canonical v4 workflow run data → 记录 dict（写入/重放同闸
+    fail-closed；十键恰一、未知键拒；name/state 枚举字符串；
+    workflow_version/attempt 正 int、version int、时间 int，bool 全拒）。"""
+    if not isinstance(d, dict) or set(d) != set(_V4_WFRUN_KEYS):
+        raise ValueError("v4 workflow run 字段不符（必填缺席或未知键）")
+    for k in ("id", "step", "task_id"):
+        if not isinstance(d[k], str):
+            raise ValueError(f"v4 workflow run {k} 须 str")
+    if (not isinstance(d["name"], str) or d["name"] not in _V4_WF_NAMES):
+        raise ValueError(f"v4 workflow run name 非法: {d['name']!r}")
+    if (not isinstance(d["state"], str)
+            or d["state"] not in _V4_WF_STATES):
+        raise ValueError(f"v4 workflow run state 非法: {d['state']!r}")
+    for k in ("workflow_version", "attempt"):
+        if type(d[k]) is not int or d[k] < 1:
+            raise ValueError(f"v4 workflow run {k} 须正 int（bool 拒）")
+    if type(d["version"]) is not int:
+        raise ValueError("v4 workflow run version 须 int")
+    for k in ("created_at_ms", "updated_at_ms"):
+        if type(d[k]) is not int:
+            raise ValueError(f"v4 workflow run {k} 须 int（bool 拒）")
+    return d
+
+
 def _cred_reg_from_data(d) -> dict | None:
     """canonical 凭据 data → 注册面 dict（tombstone→None）；错型/坏摘要
     形态抛错（重放面 fail-closed，Req: F151）。"""
@@ -621,6 +659,8 @@ _RE_V4_MAILCUR = re.compile(
 _RE_V4_MSGTOMB = re.compile(
     rf"^objects/v4-message-tombstones/{_H}/(?P<id>.+)/(?P<v>[0-9]{{20}})"
     rf"\.json$")
+_RE_V4_WFRUN = re.compile(
+    rf"^objects/v4-workflow-runs/{_H}/(?P<id>.+)/(?P<v>[0-9]{{20}})\.json$")
 
 # Req: F315——v4 四版本族（重放统一折叠；kind 即对象头 kind）
 _V4_FAMILIES = ((_RE_V4_PRINCIPAL, "v4_principal", _v4_principal_from_data),
@@ -658,7 +698,7 @@ def _empty_state():
             "artifacts": {}, "approvals": {}, "v4_principals": {},
             "v4_bindings": {}, "v4_credentials": {}, "v4_operations": {},
             "v4_tasks": {}, "v4_messages": {}, "v4_cursors": {},
-            "v4_msg_tombs": {}}
+            "v4_msg_tombs": {}, "v4_workflow_runs": {}}
 
 
 class GitStore:
@@ -905,6 +945,7 @@ class GitStore:
         v4_tasks = {}
         v4_msgs, v4_msg_ids, v4_cursors = {}, set(), {}
         v4_msg_tombs = {}
+        v4_wfruns = {}
         metas, bodies, events, txs = {}, {}, {}, {}
         obj_seqs = []
         for path, sha in entries.items():
@@ -1071,6 +1112,20 @@ class GitStore:
                 if cur is None or int(m["v"]) > cur[0]:
                     v4_msg_tombs[m["id"]] = (int(m["v"]), ent)
                 continue
+            m = _RE_V4_WFRUN.match(path)
+            if m:  # Req: F339 workflow run 全版本族（同 v4_task 款，data
+                # id/version 与路径一致性 fail-closed）
+                obj = checked(obj_of(sha, path), path, "v4_workflow_run",
+                              m["id"], int(m["v"]), m.group(1))
+                obj_seqs.append(obj["seq"])
+                try:
+                    ent = _v4_workflow_run_from_data(obj["data"])
+                except (TypeError, KeyError, ValueError) as exc:
+                    bad(path, f"v4_workflow_run 实体还原失败: {exc}")
+                if ent["id"] != m["id"] or ent["version"] != int(m["v"]):
+                    bad(path, "v4_workflow_run data id/version 与路径不符")
+                v4_wfruns.setdefault(m["id"], {})[int(m["v"])] = ent
+                continue
             v4m = next(((kind, m, parse)
                         for rex, kind, parse in _V4_FAMILIES
                         if (m := rex.match(path))), None)
@@ -1182,7 +1237,8 @@ class GitStore:
                       "v4_operations": v4_ops,
                       "v4_tasks": v4_tasks,
                       "v4_messages": v4_msgs, "v4_cursors": v4_cursors,
-                      "v4_msg_tombs": v4_msg_tombs}
+                      "v4_msg_tombs": v4_msg_tombs,
+                      "v4_workflow_runs": v4_wfruns}
         for key, top in (("message", max(messages, default=0)),
                          ("event", max(events, default=0)),
                          ("artifact", max(artifacts, default=0)),
@@ -1204,6 +1260,9 @@ class GitStore:
         for tid, vers in v4_tasks.items():  # Req: F327 全版本驻留高水位
             k = ("v4_task", str(tid))
             self._vhwm[k] = max(self._vhwm.get(k, 0), max(vers))
+        for rid, vers in v4_wfruns.items():  # Req: F339 全版本驻留高水位
+            k = ("v4_workflow_run", str(rid))
+            self._vhwm[k] = max(self._vhwm.get(k, 0), max(vers))
 
     # ---- UoW（单一写者＋守卫＋overlay）----
 
@@ -1223,7 +1282,7 @@ class GitStore:
                         "v4_bindings": {}, "v4_credentials": {},
                         "v4_operations": {}, "v4_tasks": {},
                         "v4_messages": {}, "v4_cursors": {},
-                        "v4_msg_tombs": {}}
+                        "v4_msg_tombs": {}, "v4_workflow_runs": {}}
             self._owner = threading.get_ident()
             try:
                 self._install_guard()
@@ -1321,6 +1380,9 @@ class GitStore:
                     f"{_safe(ident)}/{_v(version)}.json")
         if kind == "v4_message_tombstone":
             return (f"objects/v4-message-tombstones/{_bucket(_safe(ident))}/"
+                    f"{_safe(ident)}/{_v(version)}.json")
+        if kind == "v4_workflow_run":
+            return (f"objects/v4-workflow-runs/{_bucket(_safe(ident))}/"
                     f"{_safe(ident)}/{_v(version)}.json")
         if kind == "artifact":
             return f"objects/artifacts/{_bucket(ident)}/{_v(ident)}.json"
@@ -1421,6 +1483,13 @@ class GitStore:
                                        **vers}
         else:
             ns["v4_tasks"] = s["v4_tasks"]
+        if ov["v4_workflow_runs"]:  # Req: F339 同 v4_task 款按 run 合并
+            ns["v4_workflow_runs"] = dict(s["v4_workflow_runs"])
+            for rid, vers in ov["v4_workflow_runs"].items():
+                ns["v4_workflow_runs"][rid] = {
+                    **s["v4_workflow_runs"].get(rid, {}), **vers}
+        else:
+            ns["v4_workflow_runs"] = s["v4_workflow_runs"]
         self._snap = ns
 
     # ---- 标识符/版本分配（高水位只升不降）----
@@ -2135,6 +2204,76 @@ class GitStore:
         if type(version) is not int:
             return None
         ent = self._v4_task_versions_view(task_id).get(version)
+        return copy.deepcopy(ent) if ent is not None else None
+
+    # ---- Req: F339——v4 workflow run 全版本快照面（同 v4_task 款）----
+
+    def _v4_wfrun_versions_view(self, rid):
+        """committed∪overlay 按 store_version 合并（overlay 同版本优先）。"""
+        merged = dict(self._snap["v4_workflow_runs"].get(rid, {}))
+        if self._in_uow():
+            merged.update(self._ov["v4_workflow_runs"].get(rid, {}))
+        return merged
+
+    def put_workflow_run(self, data) -> dict:
+        """v4 workflow run 快照入账：id 由 application 生成（前缀校验归
+        application）、version=0＝待分配（非 0/错型拒），store 派正 int
+        版本覆盖输出；契约内联校验（写入/重放同闸 fail-closed），历史
+        不可变追加，弃单/CAS 跳号可接受、同 run 不重号。"""
+        self._require_uow()
+        if (not isinstance(data, dict) or type(data.get("version")) is not int
+                or data["version"] != 0):
+            raise StorageError("data 须完整 dict 且 version=0"
+                               "（版本由 store 分配，非 0 拒）")
+        try:  # 深拷贝与契约同闸＋JSON 往返不变（同 put_task_v4 口径）
+            stored = copy.deepcopy(data)
+            _v4_workflow_run_from_data(stored)
+            raw = json.dumps(stored, ensure_ascii=False,
+                             sort_keys=True).encode("utf-8")  # 同 _obj_bytes
+            if json.loads(raw) != stored:
+                raise ValueError("v4 workflow run data 须 JSON 往返不变")
+        except (TypeError, ValueError) as exc:
+            raise StorageError(str(exc))
+        rid = _v4_seg(stored["id"])
+        cur = self._v4_wfrun_versions_view(rid)
+        fv = max(cur, default=0)
+        v = self._alloc_version("v4_workflow_run", rid, fv)
+        stored["version"] = v
+        self._ov["v4_workflow_runs"].setdefault(rid, {})[v] = stored
+        self._ov["writes"].append(_Write("put_workflow_run",
+                                         "v4_workflow_run", rid, v,
+                                         stored, from_version=fv))
+        return copy.deepcopy(stored)
+
+    def get_workflow_run(self, run_id):
+        """最新版本快照（max(version)，深拷贝）；缺席 None。"""
+        vers = self._v4_wfrun_versions_view(run_id)
+        if not vers:
+            return None
+        return copy.deepcopy(vers[max(vers)])
+
+    def workflow_runs_all(self):
+        """每 run 最新版本投影（id 排序，深拷贝）。"""
+        merged = dict(self._snap["v4_workflow_runs"])
+        if self._in_uow():
+            for rid, vers in self._ov["v4_workflow_runs"].items():
+                merged[rid] = {**merged.get(rid, {}), **vers}
+        return [copy.deepcopy(vers[max(vers)])
+                for _, vers in sorted(merged.items())]
+
+    def workflow_run_versions(self, run_id):
+        """历史索引投影（version/state/step/attempt/updated_at_ms 升序）。"""
+        vers = self._v4_wfrun_versions_view(run_id)
+        return [{"version": v, "state": vers[v]["state"],
+                 "step": vers[v]["step"], "attempt": vers[v]["attempt"],
+                 "updated_at_ms": vers[v].get("updated_at_ms")}
+                for v in sorted(vers)]
+
+    def workflow_run_at_version(self, run_id, version):
+        """精确历史快照（深拷贝）；缺席/非 int 版本（bool 拒）None。"""
+        if type(version) is not int:
+            return None
+        ent = self._v4_wfrun_versions_view(run_id).get(version)
         return copy.deepcopy(ent) if ent is not None else None
 
     # ---- Req: F333——v4 message/inbox cursor 仓库面（sequence 高水位
