@@ -483,7 +483,9 @@ class TestGet(_Base):
         self.assertIsNone(self.mbox.get("pr-w2", "worker",
                                         self.m_peer["id"]))  # 异仓 peer
         self._seed_msg("msg-sys2", channel="system", to="pr-w1")
-        self.assertIsNone(self.mbox.get("pr-w1", "worker", "msg-sys2"))
+        # Req: F357——system scope 显式 recipient 可见（旧 pin root-only 已废）
+        self.assertIsNotNone(self.mbox.get("pr-w1", "worker", "msg-sys2"))
+        self.assertIsNone(self.mbox.get("pr-w2", "worker", "msg-sys2"))
 
     def test_worker_own_task_and_direct_none(self):  # Req: F334
         parent = self.task(op="op-p")

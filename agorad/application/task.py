@@ -4,9 +4,11 @@
 docs/reqs/entries/F328.md。存储经 TaskStore Protocol 注入（真实存储同形
 子集），公开写全走 OperationService（幂等 canonical＋版本 CAS）；req_id
 auto 以 create_operation_id==operation_id 的既有任务为 canonical 锚点保证
-重放稳定。v4 阶段 in_gate 恒 False（不虚构 gate 状态），waiting_on/
+重放稳定。v4 in_gate 由构造注入 gate_state 判定（装配侧传 gate.in_gate），
 env_active_seconds_ago 恒 None；completion_result 由 CompletionWorkflow
-accept 面写入（Req: F355），本服务只读投影。
+accept 面写入（Req: F355），本服务只读投影。F357 起 waiting_on 由本服务
+wait 面权威写入，external 交付确认 deliver/reverify/wait/nudge/escalate
+入口亦在本服务（详见 docs/reqs/entries/F357.md）。
 显式 start/cancel（Req: F330）：start 仅 assignee worker；cancel
 root/owner——busy 由 WorkerBusy、门内 in_gate 由 GateState Protocol 构造
 注入（均缺省 False），门内 done 置 cancel_state=queued（replace 直构）。
@@ -34,7 +36,7 @@ from agorad.model import (Role, TaskCreateSpec, TaskResource, TaskState,
                           can_update_field, transition_task, validate_after)
 
 __all__ = ["GateState", "TaskProjection", "TaskService", "TaskStore",
-           "WorkerBusy", "task_lock"]
+           "WorkerBusy", "resolve_waiters", "task_lock"]
 
 _REQ_ID_RE = re.compile(r"F\d+")
 _MODEL_RE = re.compile(r"[^/]+/[^/]+")
@@ -61,7 +63,8 @@ _WORKER_EXEC_DENY = frozenset({"model", "project_dir"})
 _OPT_STR = ("assignee_principal_id", "project_dir", "target_branch", "model",
             "group", "harness", "req_id", "parent_task_id",
             "create_operation_id",
-            "cancel_state", "cancel_reason")  # 后两个 Req: F330
+            "cancel_state", "cancel_reason",  # 后两个 Req: F330
+            "waiting_on")  # Req: F357 受控等待
 
 # 模块级 per-task 锁（Req: F342）：DispatchWorkflow.start／
 # RecoveryWorkflow.recover／TaskService.cancel 共用一把——cancel×start×
@@ -81,6 +84,75 @@ def task_lock(task_id):
         if lock is None:
             lock = _TASK_LOCKS[task_id] = threading.Lock()
         return lock
+
+
+_SHA40 = re.compile(r"[0-9a-f]{40}\Z")  # 小写归一后的 40hex 闸
+_RESOLVED_DEP = frozenset({"merged", "closed", "cancelled", "blocked"})
+_SYSTEM = "system-agorad"  # 服务侧消息 from（system kind 用户不可伪造）
+
+
+def _norm_sha40(value, name):
+    """40hex 小写归一（deliver 的 commit/base 信任边界闸）。"""
+    if not isinstance(value, str) \
+            or not re.fullmatch(r"[0-9A-Fa-f]{40}", value):
+        raise _invalid(f"{name} 须完整 40 位 hex")
+    return value.lower()
+
+
+def _notify_wait_resolved(store, task, dep_id, dep_state, now):
+    """waiter 双通知（assignee＋owner，同一 recipient 至多一条）——调用方
+    mutate 内直 put_message_v4（同 UoW 同事务，重放零重复；禁经
+    MailboxService.create 造成嵌套 UoW，Req: F357）。"""
+    body = f"受控等待解除：依赖 {dep_id} 已 {dep_state}"
+    for to in dict.fromkeys((task.assignee_principal_id,
+                             task.owner_principal_id)):
+        if not to:
+            continue
+        store.put_message_v4({
+            "id": "msg-" + secrets.token_hex(6), "sequence": 0,
+            "channel": "task", "kind": "note", "task_id": task.id,
+            "repo": None, "from_principal_id": _SYSTEM,
+            "to_principal_id": to, "body": body, "tag": None,
+            "created_at_ms": now, "wake": True})
+
+
+def resolve_waiters(store, dep_id, dep_state, now) -> int:
+    """依赖终态→清 waiting_on==dep 的 waiter（version+1＋双通知，同一
+    recipient 至多一条；Req: F357 单源接线面）。仅可在既有 operation 的
+    mutate 内调用（store 同 UoW 落账），禁独立 operation/UoW。"""
+    n = 0
+    for row in store.tasks_v4_all():
+        if row.get("waiting_on") != dep_id:
+            continue
+        task = data_to_resource(row)
+        updated = dataclasses.replace(task, waiting_on=None,
+                                      version=task.version + 1,
+                                      updated_at_ms=now)
+        store.put_task_v4(resource_to_data(updated))
+        _notify_wait_resolved(store, task, dep_id, dep_state, now)
+        n += 1
+    return n
+
+
+def _wait_cycle(tasks, task_id, wait_on):
+    """waiting_on＋after 双边环检测（显式栈纯函数，报路径；F124 v4 面）。"""
+    seen, stack = {task_id}, [(wait_on, [task_id])]
+    while stack:
+        cur, path = stack.pop()
+        if cur == task_id:
+            raise _Fail(ApiError(
+                code="state_conflict",
+                message=f"wait: 依赖成环（{' → '.join(path + [cur])}）"
+                        "——修正等待/前驱后重试"))
+        if cur in seen:
+            continue
+        seen.add(cur)
+        row = tasks.get(cur)
+        if row is None:
+            continue
+        for nxt in (row.get("waiting_on"), (row.get("after") or [None])[0]):
+            if nxt:
+                stack.append((nxt, path + [cur]))
 
 
 def _invalid(message: str) -> ApiError:
@@ -189,12 +261,20 @@ class TaskService:
 
     def __init__(self, store: TaskStore, operations: OperationService, *,
                  clock=None, worker_busy: WorkerBusy | None = None,
-                 gate_state: GateState | None = None):
+                 gate_state: GateState | None = None,
+                 completion=None, ancestry=None,
+                 root_principal_id: str = "pr-root-bootstrap"):
+        """completion/reverify 委托与 non_ff ancestry 判定为可选注入
+        （Req: F357）——缺省调用对应入口 state_conflict（非裸
+        AttributeError）；root_principal_id 为 escalate 兜底收件人。"""
         self._store = store
         self._operations = operations
         self._clock = clock or (lambda: int(time.time() * 1000))
         self._worker_busy = worker_busy or (lambda task: False)
         self._gate_state = gate_state or (lambda task_id: False)
+        self._completion = completion
+        self._ancestry = ancestry
+        self._root_principal_id = root_principal_id
 
     # ---- 共用小闸 ----
 
@@ -856,4 +936,318 @@ class TaskService:
                     cancel_state=None)
             except ApiError as err:
                 raise _Fail(err) from None
-        return self._store.put_task_v4(resource_to_data(updated))
+            saved = self._store.put_task_v4(resource_to_data(updated))
+            resolve_waiters(self._store, task_id, "cancelled", now)  # F357
+            return saved
+        return self._store.put_task_v4(resource_to_data(updated))  # queued 面
+
+    # ---- external 交付确认/重验/受控等待/nudge/escalate（Req: F357）----
+
+    @staticmethod
+    def _owner_gate(actor, role, row, action):
+        """root 或任务 owner dispatcher（worker/非 owner 拒）——deliver/
+        reverify/wait/nudge/escalate 共用权限闸。"""
+        if role is Role.ROOT:
+            return
+        if role is Role.DISPATCHER and row["owner_principal_id"] == actor:
+            return
+        raise ApiError(code="unauthorized",
+                       message=f"task {row['id']} 仅 root/owner dispatcher "
+                               f"可 {action}")
+
+    def deliver(self, actor_principal_id, actor_role, task_id,
+                expected_version, outcome, *, commit, base=None, reason=None,
+                operation_id) -> TaskResource:
+        """external done+awaiting_external 交付确认：delivered＝done→merged
+        →closed 两跳单写（version+2）；failed/non_ff＝done→blocked。全程
+        持 task_lock（与 complete/cancel/reverify 互斥），漂移在 mutate 内
+        复核回滚零账；non_ff 走注入 ancestry 三分支。"""
+        actor = self._seg(actor_principal_id)
+        role = self._role(actor_role)
+        self._op_id(operation_id)
+        self._int_version(expected_version)
+        if not isinstance(task_id, str) or not task_id:
+            raise _invalid("task_id 须非空 str")
+        if outcome not in ("delivered", "failed", "non_ff"):
+            raise _invalid(f"outcome 须 delivered/non_ff/failed: {outcome!r}")
+        commit = _norm_sha40(commit, "commit")
+        if base is not None:
+            base = _norm_sha40(base, "base")
+        if reason is not None and not isinstance(reason, str):
+            raise _invalid("reason 须 str 或缺省")
+        if outcome == "non_ff" and base is None:
+            raise _invalid("non_ff 须携带 base（40hex）")
+        payload = {"task_id": task_id, "outcome": outcome, "commit": commit,
+                   "base": base, "reason": reason}
+        return self._deliver_locked(actor, role, task_id, expected_version,
+                                    payload, outcome, commit, base, reason,
+                                    operation_id)
+
+    def _deliver_locked(self, actor, role, task_id, expected_version, payload,
+                        outcome, commit, base, reason, operation_id):
+        with task_lock(task_id):  # 预读＋execute 全程持锁
+            row = self._store.get_task_v4(task_id)
+            if row is None:
+                raise ApiError(code="not_found",
+                               message=f"task 不存在: {task_id}")
+            self._owner_gate(actor, role, row, "交付确认")
+            probe = self._operations.replay("task_deliver", actor,
+                                            operation_id, payload,
+                                            expected_version)
+            if probe is not None:  # 同 op 重放返首响应，零副作用
+                return data_to_resource(probe.result)
+            self._deliver_precheck(row, commit)  # execute 前零 operation
+            try:
+                out = self._operations.execute(
+                    action="task_deliver", principal_id=actor,
+                    operation_id=operation_id, payload=payload,
+                    expected_version=expected_version,
+                    current_version=lambda: self._store.get_task_v4(task_id)
+                    ["version"],
+                    mutate=lambda: self._deliver_mutate(task_id, outcome,
+                                                        commit, base, reason))
+            except _Fail as f:
+                raise f.err from None
+            return data_to_resource(out.result)
+
+    @staticmethod
+    def _deliver_precheck(row, commit):
+        """execute 前零 operation 闸：external＋done＋awaiting＋在案 commit
+        （不得只比 live completion_result——恰等于在案 handoff）。"""
+        d = row.get("delivery") or {}
+        if d.get("deliverable") != "external_branch":
+            raise ApiError(code="state_conflict",
+                           message=f"task {row['id']} 非 external_branch"
+                                   "交付——task_deliver 仅受理外部交付确认")
+        if row["state"] != "done" or d.get("status") != "awaiting_external":
+            raise ApiError(code="state_conflict",
+                           message=f"task {row['id']} 当前 {row['state']}/"
+                                   f"{d.get('status')!r}——仅 done＋"
+                                   "awaiting_external 可确认交付")
+        if d.get("commit") != commit:
+            raise ApiError(code="state_conflict",
+                           message=f"过期 commit：在案 handoff "
+                                   f"{str(d.get('commit'))[:12]}，收到 "
+                                   f"{commit[:12]}——stale 确认拒绝，"
+                                   "状态零改写")
+
+    def _deliver_mutate(self, task_id, outcome, commit, base, reason):
+        row = self._store.get_task_v4(task_id)
+        self._deliver_precheck(row, commit)  # 漂移复核（_Fail 回滚零账）
+        task = data_to_resource(row)
+        now = self._clock()
+        d = dict(task.delivery)
+        if outcome == "delivered":
+            d["status"], d["error"] = "delivered", None
+            merged = self._store.put_task_v4(resource_to_data(
+                transition_task(task, TaskState.MERGED, now)))
+            closed = transition_task(data_to_resource(merged),
+                                     TaskState.CLOSED, now)
+            saved = self._store.put_task_v4(
+                resource_to_data(dataclasses.replace(closed, delivery=d)))
+            resolve_waiters(self._store, task_id, "closed", now)
+            return saved  # 同 UoW 两跳两版（version+2，F357 单写＝单事务）
+        d["status"] = "failed"
+        if outcome == "failed":
+            d["reason"] = (reason or "").strip() or "external_delivery_failed"
+        else:  # non_ff 三分支（ancestry 判定在 mutate 内）
+            d.update(self._non_ff_verdict(task, commit, base))
+        try:  # UoW 复核目标态（窗内漂移 fail-closed）
+            blocked = transition_task(task, TaskState.BLOCKED, now)
+        except ApiError as err:
+            raise _Fail(err) from None
+        saved = self._store.put_task_v4(
+            resource_to_data(dataclasses.replace(blocked, delivery=d)))
+        resolve_waiters(self._store, task_id, "blocked", now)
+        return saved
+
+    def _non_ff_verdict(self, task, commit, base):
+        """ancestry 三分支：True＝协议矛盾零改写；False＝diverged＋base；
+        port 异常＝external_base；注入缺失＝state_conflict。"""
+        if self._ancestry is None:
+            raise _Fail(ApiError(code="state_conflict",
+                                 message="ancestry 判定未注入"))
+        try:
+            ff = self._ancestry(task.project_dir, base, commit)
+        except Exception:  # 外呼 port 宽拒：可行动 error 入账
+            return {"error": "external_base"}
+        if ff:
+            raise _Fail(ApiError(
+                code="state_conflict",
+                message="non_ff 的 base 已是 handoff 祖先——推送应可 "
+                        "fast-forward，请核对 non_ff 来源与实际远端 tip"
+                        "（零状态改写）"))
+        return {"error": "diverged", "base": base}
+
+    def reverify(self, actor_principal_id, actor_role, task_id,
+                 expected_version, operation_id):
+        """done 驻留重排回验证门：仅权限/参数闸后委托构造注入
+        completion.reverify（本模块禁 import completion——防环）。"""
+        actor = self._seg(actor_principal_id)
+        role = self._role(actor_role)
+        self._op_id(operation_id)
+        self._int_version(expected_version)
+        if not isinstance(task_id, str) or not task_id:
+            raise _invalid("task_id 须非空 str")
+        row = self._store.get_task_v4(task_id)
+        if row is None:
+            raise ApiError(code="not_found", message=f"task 不存在: {task_id}")
+        self._owner_gate(actor, role, row, "reverify")
+        if self._completion is None:  # 缺省注入缺失＝state_conflict
+            raise ApiError(code="state_conflict",
+                           message="completion 工作流未注入——reverify "
+                                   "不可用")
+        return self._completion.reverify(actor, task_id, expected_version,
+                                         operation_id)
+
+    def wait(self, actor_principal_id, actor_role, task_id, expected_version,
+             wait_on, operation_id) -> dict:
+        """受控等待（F124 v4 面）：仅 running 登记 waiting_on（version+1）；
+        wait_on=None 清除；同值重入/清除已 None 零 operation 零 bump；
+        依赖已 merged/closed/cancelled/blocked 立即 resolved（零登记零
+        bump，双通知与 wait operation 同 UoW）。"""
+        actor = self._seg(actor_principal_id)
+        role = self._role(actor_role)
+        self._op_id(operation_id)
+        self._int_version(expected_version)
+        if not isinstance(task_id, str) or not task_id:
+            raise _invalid("task_id 须非空 str")
+        if wait_on is not None and (not isinstance(wait_on, str)
+                                    or not wait_on):
+            raise _invalid("wait_on 须非空 str 或 None（清除）")
+        row = self._store.get_task_v4(task_id)
+        if row is None:
+            raise ApiError(code="not_found", message=f"task 不存在: {task_id}")
+        self._owner_gate(actor, role, row, "wait")
+        return self._wait_decide(actor, operation_id, task_id,
+                                 expected_version, wait_on, row)
+
+    def _wait_decide(self, actor, operation_id, task_id, expected_version,
+                     wait_on, row):
+        task = data_to_resource(row)
+        if task.state is not TaskState.RUNNING:
+            raise ApiError(code="state_conflict",
+                           message=f"task {task_id} 当前 {task.state.value}"
+                                   "——受控等待仅 running 任务可登记")
+        if wait_on == row.get("waiting_on"):
+            return {"task": task, "resolved": False}  # 零 operation 零 bump
+        try:
+            out = self._operations.execute(
+                action="task_wait", principal_id=actor,
+                operation_id=operation_id,
+                payload={"task_id": task_id, "wait_on": wait_on},
+                expected_version=expected_version,
+                current_version=lambda: self._store.get_task_v4(task_id)
+                ["version"],
+                mutate=lambda: self._wait_mutate(task_id, wait_on))
+        except _Fail as f:
+            raise f.err from None
+        result = out.result
+        return {"task": data_to_resource(result["task"]),
+                "resolved": result["resolved"]}
+
+    def _wait_mutate(self, task_id, wait_on):
+        row = self._store.get_task_v4(task_id)
+        task = data_to_resource(row)
+        now = self._clock()
+        if task.state is not TaskState.RUNNING:  # mutate 内权威复核
+            raise _Fail(ApiError(code="state_conflict",
+                                 message=f"task {task_id} 非 running——"
+                                         "受控等待仅 running 可登记"))
+        if wait_on is None:  # 清除（version+1）
+            cleared = dataclasses.replace(task, waiting_on=None,
+                                          version=task.version + 1,
+                                          updated_at_ms=now)
+            return {"task": self._store.put_task_v4(
+                resource_to_data(cleared)), "resolved": False}
+        if wait_on == task_id:
+            raise _Fail(ApiError(code="state_conflict",
+                                 message="wait_on 不得为任务自身"))
+        dep = self._store.get_task_v4(wait_on)
+        if dep is None:  # 权威复核依赖存在
+            raise _Fail(ApiError(code="not_found",
+                                 message=f"依赖任务不存在: {wait_on}"))
+        if dep["state"] in _RESOLVED_DEP:  # 立即 resolved：零 bump 零登记
+            _notify_wait_resolved(self._store, task, wait_on, dep["state"],
+                                  now)
+            return {"task": dict(row), "resolved": True}  # JSON 安全落账
+        _wait_cycle({r["id"]: r for r in self._store.tasks_v4_all()},
+                    task_id, wait_on)  # waiting_on＋after 双边环
+        registered = dataclasses.replace(task, waiting_on=wait_on,
+                                         version=task.version + 1,
+                                         updated_at_ms=now)
+        return {"task": self._store.put_task_v4(
+            resource_to_data(registered)), "resolved": False}
+
+    def _notify_gate(self, actor_principal_id, actor_role, task_id,
+                     operation_id, action):
+        """nudge/escalate 共闸：参数＋存在＋root/owner dispatcher（task
+        零 bump 面共用）。"""
+        actor = self._seg(actor_principal_id)
+        role = self._role(actor_role)
+        self._op_id(operation_id)
+        if not isinstance(task_id, str) or not task_id:
+            raise _invalid("task_id 须非空 str")
+        row = self._store.get_task_v4(task_id)
+        if row is None:
+            raise ApiError(code="not_found", message=f"task 不存在: {task_id}")
+        self._owner_gate(actor, role, row, action)
+        return actor, row, data_to_resource(row)
+
+    def nudge(self, actor_principal_id, actor_role, task_id,
+              operation_id) -> dict:
+        """催办：TASK 通道 note＋wake 推给当前 assignee（task 零 bump，
+        重放零重复）；无 assignee 或 merged/closed/cancelled 零 operation
+        返回 {nudged: false, reason}。"""
+        actor, _, task = self._notify_gate(actor_principal_id, actor_role,
+                                           task_id, operation_id, "nudge")
+        if not task.assignee_principal_id:
+            return {"nudged": False, "reason": "no_assignee"}
+        if task.state in (TaskState.MERGED, TaskState.CLOSED,
+                          TaskState.CANCELLED):
+            return {"nudged": False, "reason": f"terminal_{task.state.value}"}
+        out = self._operations.execute(
+            action="task_nudge", principal_id=actor,
+            operation_id=operation_id, payload={"task_id": task_id},
+            expected_version=None, current_version=lambda: None,
+            mutate=lambda: self._nudge_mutate(actor, task_id,
+                                              task.assignee_principal_id))
+        return out.result
+
+    def _nudge_mutate(self, actor, task_id, to):
+        self._store.put_message_v4({
+            "id": "msg-" + secrets.token_hex(6), "sequence": 0,
+            "channel": "task", "kind": "note", "task_id": task_id,
+            "repo": None, "from_principal_id": actor, "to_principal_id": to,
+            "body": f"nudge：任务 {task_id} 请推进", "tag": None,
+            "created_at_ms": self._clock(), "wake": True})
+        return {"nudged": True, "to": to}
+
+    def escalate(self, actor_principal_id, actor_role, task_id,
+                 operation_id) -> dict:
+        """升级：SYSTEM 通道 escalate＋wake，from=system-agorad（调用方
+        不可选 system kind）；收件人＝owner（principal 非 worker），owner
+        缺失或 worker → 注入 root_principal_id。"""
+        actor, _, task = self._notify_gate(actor_principal_id, actor_role,
+                                           task_id, operation_id, "escalate")
+        to = self._root_principal_id
+        owner = self._store.get_principal(task.owner_principal_id) \
+            if task.owner_principal_id else None
+        if owner is not None and owner.get("role") != "worker":
+            to = task.owner_principal_id
+        out = self._operations.execute(
+            action="task_escalate", principal_id=actor,
+            operation_id=operation_id, payload={"task_id": task_id},
+            expected_version=None, current_version=lambda: None,
+            mutate=lambda: self._escalate_mutate(task_id, to))
+        return out.result
+
+    def _escalate_mutate(self, task_id, to):
+        self._store.put_message_v4({
+            "id": "msg-" + secrets.token_hex(6), "sequence": 0,
+            "channel": "system", "kind": "escalate", "task_id": task_id,
+            "repo": None, "from_principal_id": _SYSTEM,
+            "to_principal_id": to,
+            "body": f"escalate：任务 {task_id} 需 owner 处置", "tag": None,
+            "created_at_ms": self._clock(), "wake": True})
+        return {"escalated": True, "to": to}

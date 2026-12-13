@@ -1,6 +1,8 @@
 """Req: F355 — CompletionWorkflow 完成工作流测试。
 
-三全绿路径（managed/external commit、OOB verify_only）；result 形状/
+三全绿路径（managed commit、OOB verify_only）＋external 全绿驻留
+awaiting_external（Req: F357：零 deliver 外发、notify crash/重放恰一次、
+awaiting 重入/取消面）；result 形状/
 权限/类型匹配/zero-commit/非法状态零副作用；completion_result 持久
 不可变；accept↔run、verify↔outcome、delivery↔outcome、closed↔notify
 各 crash 窗重放零重复 verify/delivery/notify；review 分流
@@ -269,13 +271,92 @@ class TestGreenPaths(_Base):
         self.assertEqual(self.tasks.get("pr-root", "root",
                                         "ag-c1").completion_result, COMMIT)
 
-    def test_external_commit_full_loop(self):  # Req: F355
+    def test_external_commit_awaits_handoff(self):  # Req: F357
         self.dispatch_task(tid="ag-ext",
                            delivery={"deliverable": "external_branch"})
         self.make_wf()
         out = self.complete(tid="ag-ext")
-        self.assertEqual(out["task"].state.value, "closed")
-        self.assertEqual(out["outcome"]["outcome"], DELIVERED)
+        # external 全绿驻留 done+awaiting_external（零 gate.deliver 外发）
+        self.assertEqual(out["task"].state.value, "done")
+        self.assertEqual(out["task"].version, 5)  # accept(4) 后 settle +1
+        self.assertEqual(out["run"].state.value, "succeeded")
+        self.assertEqual(out["outcome"]["outcome"], "awaiting_external")
+        self.assertEqual(out["outcome"]["notify"], "sent")
+        d = out["task"].delivery
+        self.assertEqual(d["status"], "awaiting_external")
+        self.assertEqual(d["commit"], HEAD)
+        self.assertGreaterEqual(d["handoff_at"], NOW)
+        self.assertEqual(d["deliverable"], "external_branch")
+        run_id = out["run"].id
+        self.assertEqual(self.host.calls, [  # 零 deliver；notify effect 固定
+            ("verify_env", HEAD, BASE, self.effect_id(run_id, "start", 1)),
+            ("verify_integration", HEAD, BASE,
+             self.effect_id(run_id, "integration", 3)),
+            ("notify", f"{run_id}-notify-await-0"),
+        ])
+
+    def test_external_notify_crash_replay_exactly_once(self):  # Req: F357
+        self.dispatch_task(tid="ag-ext2",
+                           delivery={"deliverable": "external_branch"})
+        self.make_wf()
+        self.host.fail = "notify"  # notify 瞬时失败→pending（零抛出）
+        out = self.complete(tid="ag-ext2", op="op-1")
+        self.assertEqual(out["outcome"], {"outcome": "awaiting_external",
+                                          "notify": "pending"})
+        task = self.tasks.get("pr-root", "root", "ag-ext2")
+        self.assertEqual(task.state.value, "done")  # settle 已提交
+        self.assertEqual(task.delivery["status"], "awaiting_external")
+        before = list(self.host.calls)
+        out = self.complete(tid="ag-ext2", ver=task.version, op="op-2")
+        self.assertEqual(out["outcome"], {"outcome": "awaiting_external",
+                                          "notify": "sent"})
+        after = self.host.calls[len(before):]
+        self.assertEqual([c[0] for c in after], ["notify"])  # 只补通知
+        # 重放零重复：第三次重入 state_conflict 且零新宿主调用
+        n = len(self.host.calls)
+        with self.assertRaises(ApiError) as cm:
+            self.complete(tid="ag-ext2", ver=task.version, op="op-3")
+        self.assertEqual(cm.exception.code, "state_conflict")
+        self.assertEqual(len(self.host.calls), n)
+
+    def test_external_awaiting_forbids_new_run_and_rereview(self):  # Req: F357
+        self.dispatch_task(tid="ag-ext3",
+                           delivery={"deliverable": "external_branch"})
+        self.make_wf()
+        out = self.complete(tid="ag-ext3", op="op-1")
+        runs = self.run_rows("ag-ext3")
+        n = len(self.host.calls)
+        out2 = self.complete(tid="ag-ext3", op="op-1")  # 同 op 重放
+        self.assertEqual(out2["outcome"], out["outcome"])
+        with self.assertRaises(ApiError) as cm:  # 异 op 异 result
+            self.complete(tid="ag-ext3", op="op-4",
+                          result={"kind": "commit", "sha": HEAD2})
+        self.assertEqual(cm.exception.code, "state_conflict")
+        self.assertEqual(self.run_rows("ag-ext3"), runs)  # 禁新 run
+        self.assertEqual(len(self.host.calls), n)  # 禁重跑 review verify
+
+    def test_external_awaiting_cancel_direct(self):  # Req: F357
+        self.dispatch_task(tid="ag-ext4",
+                           delivery={"deliverable": "external_branch"})
+        self.make_wf()
+        self.complete(tid="ag-ext4")
+        task = self.tasks.get("pr-root", "root", "ag-ext4")
+        cancelled = self.tasks.cancel("pr-root", "root", "ag-ext4",
+                                      expected_version=task.version,
+                                      operation_id="op-cancel")
+        self.assertEqual(cancelled.state.value, "cancelled")  # 直接收口
+        self.assertIsNone(cancelled.cancel_state)
+
+    def test_external_settle_drive_replay_zero_notify(self):  # Req: F357
+        self.dispatch_task(tid="ag-ext5",
+                           delivery={"deliverable": "external_branch"})
+        self.make_wf()
+        out = self.complete(tid="ag-ext5", op="op-1")
+        n = len(self.host.calls)
+        out2 = self.wf.drive("ag-ext5", out["run"].id)  # 终态 drive 重放
+        self.assertEqual(out2["outcome"], {"outcome": "awaiting_external",
+                                           "notify": "sent"})
+        self.assertEqual(len(self.host.calls), n)  # probe 命中零重复
 
     def test_oob_verify_only_full_loop(self):  # Req: F355
         self.dispatch_task(tid="ag-oob",

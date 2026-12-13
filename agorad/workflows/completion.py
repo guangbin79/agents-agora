@@ -18,10 +18,15 @@ delivery；每 step finish 同 UoW 结算 task+run（mutate 内重读校验，�
 （suppressed_by_cancel）。delivery 外发＋结算持同一 task_lock 与
 cancel 互斥（queued 零外发；closed 后 cancel 被终态闸拒）；外发前重读
 live current_head 安全复核（不进 canonical），漂移即 completion_settle
-reopened（outcome=head_changed，零 delivery）。全绿同 UoW done→merged→
-closed 两跳＋run SUCCEEDED；notify 仅在 closed 提交后经 gate 纯通知
-（effect_id probe-first，重放零重复外发）；closed＋同 result＋notify
-在飞可纯通知 resume，其他 closed 重入 state_conflict。
+reopened（outcome=head_changed，零 delivery）。managed/OOB 全绿同 UoW
+done→merged→closed 两跳＋run SUCCEEDED；external（Req: F357）delivery
+零 effect plan，绿后驻留 done+awaiting_external（version+1，handoff 入
+delivery，run SUCCEEDED），notify effect_id=<run_id>-notify-await-0
+probe-first 零重复，notify 已记录后 complete 重入 state_conflict；
+notify 仅在终态提交后经 gate 纯通知（effect_id probe-first，重放零重复
+外发）；closed/awaiting＋相同 result 重入纯通知 resume，其他重入
+state_conflict。reverify（Req: F357）：done 驻留重排（①task_reverify
+CAS bump＋②ensure run 跨 task_lock，②前重读防 cancel 孤儿 run）。
 
 review：verify_only 经 ReviewService 稳定记 review_not_required 恰一次；
 opencode/command 无当前证明时 run 同组合（调用恒在 Completion
@@ -44,8 +49,8 @@ from agorad.api import ApiError
 from agorad.access.completion_gate import (COMPLETION_EFFECT,
                                            GateUnavailable,
                                            RecoverableGateError)
-from agorad.application.task import (data_to_resource, resource_to_data,
-                                     task_lock)
+from agorad.application.task import (data_to_resource, resolve_waiters,
+                                     resource_to_data, task_lock)
 from agorad.model import (Role, TaskState, transition_task, WorkflowName,
                           WorkflowRunState)
 from agorad.workflows.executor import WorkflowExecutor
@@ -53,10 +58,11 @@ from agorad.workflows.registry import (Effect, EffectPlan, SYSTEM_PRINCIPAL,
                                        run_from_data)
 
 __all__ = ["CompletionWorkflow", "CompletionEffectRunner", "DELIVERED",
-           "CANCELLED_OUTCOME"]
+           "AWAITING_EXTERNAL", "CANCELLED_OUTCOME"]
 
 _WORKFLOW_VERSION = 1
 DELIVERED = "delivered"
+AWAITING_EXTERNAL = "awaiting_external"  # Req: F357 external 驻留 outcome
 CANCELLED_OUTCOME = "suppressed_by_cancel"
 _ZEROS = "0" * 40  # ReviewService 形参闸需 40hex（verify_only 不落账）
 _INFLIGHT = frozenset(s.value for s in (WorkflowRunState.PENDING,
@@ -297,17 +303,26 @@ class CompletionEffectRunner:
             return self._store.put_task_v4(resource_to_data(updated))
 
         if step == "delivery":
+            if (task.delivery or {}).get("deliverable", "managed") \
+                    == "external_branch":
+                # Req: F357 external 驻留：零 effect 后 task 保持 done
+                # version+1，handoff 四键入 delivery，run SUCCEEDED
+                return self._settle_awaiting(task, task_row, cur, now)
             if o == "delivered":  # 两跳同 UoW 单写：消灭 merged 中间窗
                 closed = transition_task(
                     transition_task(task, TaskState.MERGED, now),
                     TaskState.CLOSED, now)
-                return {"task": self._store.put_task_v4(
-                            resource_to_data(closed)),
+                saved = self._store.put_task_v4(
+                    resource_to_data(closed))
+                resolve_waiters(self._store, task.id, "closed", now)
+                return {"task": saved,
                         "run": self._run_write(cur, "succeeded", now),
                         "outcome": {"outcome": DELIVERED,
                                     "notify_effect_id":
                                         f"{cur['id']}-notify-1-0"}}
-            return {"task": task_to(TaskState.BLOCKED),  # 终局失败
+            saved = task_to(TaskState.BLOCKED)  # 终局失败
+            resolve_waiters(self._store, task.id, "blocked", now)
+            return {"task": saved,
                     "run": self._run_write(cur, "failed", now),
                     "outcome": {"outcome": "delivery_failed",
                                 "error": eff.get("error")}}
@@ -330,6 +345,23 @@ class CompletionEffectRunner:
                 "outcome": {"outcome": _INFRA_NAME.get(step, "infra_error"),
                             "error": eff.get("error"),
                             "review_id": eff.get("review_id")}}
+
+    def _settle_awaiting(self, task, task_row, cur, now) -> dict:
+        """external 全绿驻留（Req: F357）：task 保持 done version+1，
+        delivery 写 awaiting_external/commit/handoff_at（保留 deliverable/
+        target_branch），run SUCCEEDED，notify effect_id 固定。"""
+        d = dict(task.delivery)
+        d.update(status=AWAITING_EXTERNAL,
+                 commit=(task.completion_result or {}).get("sha"),
+                 handoff_at=now)
+        updated = dataclasses.replace(task, delivery=d,
+                                      version=task.version + 1,
+                                      updated_at_ms=now)
+        return {"task": self._store.put_task_v4(resource_to_data(updated)),
+                "run": self._run_write(cur, "succeeded", now),
+                "outcome": {"outcome": AWAITING_EXTERNAL,
+                            "notify_effect_id":
+                                f"{cur['id']}-notify-await-0"}}
 
 
 class CompletionWorkflow:
@@ -461,6 +493,12 @@ class CompletionWorkflow:
                 raise _err("state_conflict",
                            "result 与持久 completion_result 不符（accept 后"
                            "不可变）")
+            if (row.get("delivery") or {}).get("status") == "awaiting_external":
+                # Req: F357 DONE+awaiting：禁 ensure_run/新 run/重跑 review
+                # verify——纯通知恢复（同 effect_id）或 notify 已记录拒
+                outcome, run_id = self._resume_awaiting(task_id)
+                return {"kind": "closed", "run_id": run_id,
+                        "outcome": outcome}
             run_id = self._ensure_run(task_id).id
         elif state is TaskState.RUNNING:
             self._precheck_commit(task_id, result)
@@ -481,6 +519,85 @@ class CompletionWorkflow:
         return {"task": data_to_resource(recorded["task"]),
                 "run": run_from_data(recorded["run"]),
                 "outcome": recorded["outcome"]}
+
+    def reverify(self, actor_principal_id, task_id, expected_version,
+                 operation_id) -> dict:
+        """done 驻留重排回验证门（Req: F357；权限闸归 TaskService）：入口
+        task_lock 横跨①task_reverify operation（CAS、done/version+1 直构）
+        ②ensure/new run（registry.new_run 自带 UoW，严禁放进①mutate）；
+        ②前重读 state==DONE 防 cancel 插孤儿 run；drive 锁外。同 op 重放
+        零第二个 run、响应稳定。"""
+        actor = self._seg(actor_principal_id)
+        if not isinstance(operation_id, str) or not operation_id \
+                or ":" in operation_id:
+            raise _invalid("operation_id 须非空 str 且不含 ':'")
+        if isinstance(expected_version, bool) \
+                or not isinstance(expected_version, int):
+            raise _invalid("expected_version 须 int（bool 拒）")
+        if not isinstance(task_id, str) or not task_id:
+            raise _invalid("task_id 须非空 str")
+        return self._reverify_locked(actor, task_id, expected_version,
+                                     operation_id, {"task_id": task_id})
+
+    def _reverify_locked(self, actor, task_id, expected_version, operation_id,
+                         payload):
+        final_probe = self._operations.replay("task_reverify_final", actor,
+                                              operation_id, payload, None)
+        if final_probe is not None:  # 同 op 重放：首响应零新 run
+            return self._response(final_probe.result)
+        with task_lock(task_id):
+            bump_probe = self._operations.replay("task_reverify", actor,
+                                                 operation_id, payload,
+                                                 expected_version)
+            if bump_probe is None:  # ①未在案：全闸后 bump
+                self._reverify_gates(task_id)
+            self._op("task_reverify", operation_id, payload,
+                     lambda: self._reverify_bump(task_id, expected_version),
+                     principal=actor, ev=expected_version,
+                     ver_of=lambda: self._store.get_task_v4(task_id)
+                     ["version"])
+            if TaskState(self._store.get_task_v4(task_id)
+                         ["state"]) is not TaskState.DONE:
+                raise _err("state_conflict",
+                           "reverify 窗内漂移（cancel 已收口）——禁孤儿 run")
+            run = self._ensure_run(task_id)  # in-flight 复用／新建（新 UoW）
+        out = self.drive(task_id, run.id)
+        final = self._op("task_reverify_final", operation_id, payload,
+                         lambda: {"task": self._store.get_task_v4(task_id),
+                                  "run": self._store.get_workflow_run(run.id),
+                                  "outcome": out["outcome"]},
+                         principal=actor)
+        return self._response(final.result)
+
+    def _reverify_gates(self, task_id):
+        row = self._store.get_task_v4(task_id)
+        if row is None:
+            raise _err("not_found", f"task 不存在: {task_id}")
+        state = TaskState(row["state"])
+        if state is not TaskState.DONE:
+            raise _err("state_conflict",
+                       f"reverify 仅 done 驻留可重排: {state.value}")
+        if row.get("cancel_state") == "queued" \
+                or state is TaskState.CANCELLED:
+            raise _err("state_conflict", "cancel queued/终态任务不可 reverify")
+        if (row.get("delivery") or {}).get("status") == "awaiting_external":
+            raise _err("state_conflict", "awaiting_external 外部交付驻留——"
+                                        "确认/失败走 deliver，不改写 handoff")
+        if self._gate.in_gate(task_id):  # 在飞 completion run＝门内
+            raise _err("state_conflict",
+                       "门内任务不可 reverify（等在飞 run 收口）")
+
+    def _reverify_bump(self, task_id, expected_version):
+        """①task_reverify mutate：CAS 后 done/version+1 直构（不走
+        transition_task——done 无 done 出边）。"""
+        task = data_to_resource(self._store.get_task_v4(task_id))
+        if task.state is not TaskState.DONE \
+                or task.cancel_state == "queued" \
+                or (task.delivery or {}).get("status") == "awaiting_external":
+            raise _Shell(_err("state_conflict", "reverify 窗内漂移零账"))
+        return self._store.put_task_v4(resource_to_data(
+            dataclasses.replace(task, version=task.version + 1,
+                                updated_at_ms=self._clock())))
 
     def _check_kind(self, row, result):
         deliverable = (row.get("delivery") or {}).get("deliverable",
@@ -551,6 +668,9 @@ class CompletionWorkflow:
                 outcome = self._finish_outcome(run_id)
                 if outcome.get("outcome") == DELIVERED:
                     outcome = self._notify_outcome(task_id, outcome)
+                elif outcome.get("outcome") == AWAITING_EXTERNAL:
+                    outcome = self._notify_outcome(task_id, outcome,
+                                                   name=AWAITING_EXTERNAL)
                 return self._respond(task_id, run_id, outcome)
             runner = CompletionEffectRunner(
                 self._store, self._operations, self._gate, self._review,
@@ -581,12 +701,12 @@ class CompletionWorkflow:
             raise _err("state_conflict", f"终态 run 缺 finish 记录: {run_id}")
         return rec.result["outcome"]
 
-    def _notify_outcome(self, task_id, outcome) -> dict:
-        try:  # closed 提交后纯通知；crash 重放经 gate probe 零重复外发
+    def _notify_outcome(self, task_id, outcome, *, name=DELIVERED) -> dict:
+        try:  # 终态提交后纯通知；crash 重放经 gate probe 零重复外发
             self._gate.notify(task_id, outcome["notify_effect_id"])
-            return {"outcome": DELIVERED, "notify": "sent"}
+            return {"outcome": name, "notify": "sent"}
         except RecoverableGateError:
-            return {"outcome": DELIVERED, "notify": "pending"}
+            return {"outcome": name, "notify": "pending"}
 
     def _respond(self, task_id, run_id, outcome) -> dict:
         return {"task": data_to_resource(self._store.get_task_v4(task_id)),
@@ -599,13 +719,7 @@ class CompletionWorkflow:
         if data_to_resource(row).completion_result != result:
             raise _err("state_conflict", "closed 重入：result 与持久 "
                        "completion_result 不符")
-        runs = [r for r in self._store.workflow_runs_all()
-                if r["task_id"] == task_id
-                and r["name"] == WorkflowName.COMPLETION.value
-                and r["state"] == "succeeded"]
-        if not runs:
-            raise _err("state_conflict", "closed 重入：缺 completion run")
-        run_id = max(runs, key=lambda r: (r["updated_at_ms"], r["id"]))["id"]
+        run_id = self._latest_succeeded_run(task_id, "closed 重入")
         notify_effect = f"{run_id}-notify-1-0"
         if self._store.get_operation(SYSTEM_PRINCIPAL, COMPLETION_EFFECT,
                                      notify_effect) is not None:
@@ -614,6 +728,29 @@ class CompletionWorkflow:
                                                  "notify_effect_id":
                                                      notify_effect})
         return outcome, run_id
+
+    def _resume_awaiting(self, task_id):
+        """DONE+awaiting_external 重入（Req: F357）：同 effect_id 纯通知
+        恢复；notify 已记录→state_conflict（终态驻留重入恒拒）。"""
+        run_id = self._latest_succeeded_run(task_id, "awaiting 重入")
+        notify_effect = f"{run_id}-notify-await-0"
+        if self._store.get_operation(SYSTEM_PRINCIPAL, COMPLETION_EFFECT,
+                                     notify_effect) is not None:
+            raise _err("state_conflict", "awaiting 重入：notify 已完成")
+        outcome = self._notify_outcome(
+            task_id, {"outcome": AWAITING_EXTERNAL,
+                      "notify_effect_id": notify_effect},
+            name=AWAITING_EXTERNAL)
+        return outcome, run_id
+
+    def _latest_succeeded_run(self, task_id, why):
+        runs = [r for r in self._store.workflow_runs_all()
+                if r["task_id"] == task_id
+                and r["name"] == WorkflowName.COMPLETION.value
+                and r["state"] == "succeeded"]
+        if not runs:
+            raise _err("state_conflict", f"{why}：缺 completion run")
+        return max(runs, key=lambda r: (r["updated_at_ms"], r["id"]))["id"]
 
     # ---- 取消收口 ----
 
@@ -651,6 +788,7 @@ class CompletionWorkflow:
                         cancel_state=None)
                     task_row = self._store.put_task_v4(
                         resource_to_data(updated))
+                    resolve_waiters(self._store, task_id, "cancelled", now)
                 d = dict(cur)
                 d.update(version=0, state="cancelled", updated_at_ms=now)
                 return {"task": task_row,
@@ -702,7 +840,8 @@ class CompletionWorkflow:
     # ---- pinned factory（restart 不漂移） ----
 
     def _plan_factory(self, run) -> EffectPlan:
-        """确定性 plan：task 字段＋持久 result＋effect 记录（禁 live HEAD）。"""
+        """确定性 plan：task 字段＋持久 result＋effect 记录（禁 live HEAD）；
+        external delivery＝零 effect plan（禁 gate.deliver 外发，F357）。"""
         task = data_to_resource(self._store.get_task_v4(run.task_id))
         result = task.completion_result or {}
         oob = result.get("kind") == "out_of_band"
@@ -711,6 +850,9 @@ class CompletionWorkflow:
         action, next_step = _STEPS[run.step]
         next_state = WorkflowRunState.SUCCEEDED if next_step == "done" \
             else WorkflowRunState.WAITING
+        if run.step == "delivery" and (task.delivery or {}) \
+                .get("deliverable", "managed") == "external_branch":
+            return EffectPlan((), next_state, next_step)
         return EffectPlan(
             (Effect(action, {"task_id": run.task_id, "head": head,
                              "base": base}, audit={"idx": 0}),),

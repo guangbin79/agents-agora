@@ -54,6 +54,8 @@ class TaskResource:
     # Req: F355——完成结果（{kind: commit, sha}／{kind: out_of_band, …}）；
     # accept 后 done 期内不可变，仅新一轮 running→done accept 可替换
     completion_result: dict | None = None
+    # Req: F357——受控等待依赖（仅 TaskService.wait 面写入，update 恒禁改）
+    waiting_on: str | None = None
 
     def __post_init__(self):
         for name in ("created_at_ms", "updated_at_ms"):

@@ -409,7 +409,9 @@ class MailboxService:
             repos = peer_repos if peer_repos is not None \
                 else self._peer_repos(actor)
             return role is Role.WORKER and row.get("repo") in repos
-        return False  # system
+        if ch == "system":  # Req: F357——root 全量＋显式 recipient 可见
+            return actor == row.get("to_principal_id")
+        return False
 
     def _dispatch_visible(self, actor):
         """dispatcher 任务可见集：own ＋ parent/after 后代闭包（同 task）。"""

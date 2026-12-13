@@ -457,7 +457,9 @@ _V4_TASK_STR_OPTIONAL = ("assignee_principal_id", "project_dir",
                          "harness", "req_id", "parent_task_id",
                          "create_operation_id",
                          # Req: F330——门内取消排队面/取消原因落 store 白名单
-                         "cancel_state", "cancel_reason")
+                         "cancel_state", "cancel_reason",
+                         # Req: F357——受控等待依赖落 store 白名单
+                         "waiting_on")
 _V4_TASK_DICT_OPTIONAL = ("review_policy", "verify", "delivery",
                           # Req: F355——completion_result 随 task 落 store 白名单
                           "completion_result")

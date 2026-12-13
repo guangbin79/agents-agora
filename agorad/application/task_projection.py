@@ -73,7 +73,8 @@ class TaskProjection:
                 "created_at_ms": row.get("created_at_ms", 0),
                 "updated_at_ms": row.get("updated_at_ms", 0),
                 "project_dir": row.get("project_dir"), "model": row.get("model"),
-                "delivery": row.get("delivery"), "waiting_on": None}
+                "delivery": row.get("delivery"),
+                "waiting_on": row.get("waiting_on")}  # Req: F357 从 row 读
 
     @staticmethod
     def detail(row, now_ms=None, *, tasks_map=None, worker_busy=None,
