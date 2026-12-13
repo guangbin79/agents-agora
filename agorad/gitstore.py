@@ -446,7 +446,9 @@ _V4_TASK_STR_OPTIONAL = ("assignee_principal_id", "project_dir",
                          # Req: F328——harness/req_id/parent_task_id/
                          # create_operation_id 随 task 资源落 store 白名单
                          "harness", "req_id", "parent_task_id",
-                         "create_operation_id")
+                         "create_operation_id",
+                         # Req: F330——门内取消排队面/取消原因落 store 白名单
+                         "cancel_state", "cancel_reason")
 _V4_TASK_DICT_OPTIONAL = ("review_policy", "verify", "delivery")
 _V4_TASK_OPTIONAL = ("after", "created_at_ms", "updated_at_ms") + \
     _V4_TASK_STR_OPTIONAL + _V4_TASK_DICT_OPTIONAL

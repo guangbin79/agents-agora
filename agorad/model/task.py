@@ -48,6 +48,9 @@ class TaskResource:
     req_id: str | None = None
     parent_task_id: str | None = None
     create_operation_id: str | None = None
+    # Req: F330——门内取消排队面（"queued"）与取消原因；非取消路径恒 None
+    cancel_state: str | None = None
+    cancel_reason: str | None = None
 
     def __post_init__(self):
         for name in ("created_at_ms", "updated_at_ms"):

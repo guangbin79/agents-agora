@@ -6,6 +6,9 @@ docs/reqs/entries/F328.md。存储经 TaskStore Protocol 注入（真实存储�
 auto 以 create_operation_id==operation_id 的既有任务为 canonical 锚点保证
 重放稳定。v4 阶段 in_gate 恒 False（不虚构 gate 状态），completion_result/
 waiting_on/env_active_seconds_ago 恒 None。
+显式 start/cancel（Req: F330）：start 仅 assignee worker；cancel
+root/owner——busy 由 WorkerBusy、门内 in_gate 由 GateState Protocol 构造
+注入（均缺省 False），门内 done 置 cancel_state=queued（replace 直构）。
 """
 import dataclasses
 import os
@@ -19,7 +22,8 @@ from agorad.application.operation import OperationService
 from agorad.model import (Role, TaskCreateSpec, TaskResource, TaskState,
                           can_update_field, transition_task, validate_after)
 
-__all__ = ["TaskProjection", "TaskService", "TaskStore"]
+__all__ = ["GateState", "TaskProjection", "TaskService", "TaskStore",
+           "WorkerBusy"]
 
 _REQ_ID_RE = re.compile(r"F\d+")
 _MODEL_RE = re.compile(r"[^/]+/[^/]+")
@@ -54,7 +58,8 @@ _TERMINAL = frozenset(s.value for s in (TaskState.MERGED, TaskState.CLOSED,
                                         TaskState.CANCELLED))  # 单源派生
 _OPT_STR = ("assignee_principal_id", "project_dir", "target_branch", "model",
             "group", "harness", "req_id", "parent_task_id",
-            "create_operation_id")
+            "create_operation_id",
+            "cancel_state", "cancel_reason")  # 后两个 Req: F330
 
 
 def _invalid(message: str) -> ApiError:
@@ -78,6 +83,20 @@ class TaskStore(Protocol):
     def tasks_v4_all(self): ...
     def put_task_v4(self, data) -> dict: ...
     def get_principal(self, principal_id): ...  # assign worker 存在闸
+
+
+@runtime_checkable
+class WorkerBusy(Protocol):
+    """worker 忙判定注入（Req: F330）：__call__(task)->bool；缺省恒 False。"""
+
+    def __call__(self, task) -> bool: ...
+
+
+@runtime_checkable
+class GateState(Protocol):
+    """验证门状态注入（Req: F330）：in_gate(task_id)->bool；缺省恒 False。"""
+
+    def in_gate(self, task_id) -> bool: ...
 
 
 def data_to_resource(d: dict) -> TaskResource:
@@ -225,10 +244,13 @@ class TaskService:
     """task 创建/读取/更新/内部派发入口（公开写经 OperationService）。"""
 
     def __init__(self, store: TaskStore, operations: OperationService, *,
-                 clock=None):
+                 clock=None, worker_busy: WorkerBusy | None = None,
+                 gate_state: GateState | None = None):
         self._store = store
         self._operations = operations
         self._clock = clock or (lambda: int(time.time() * 1000))
+        self._worker_busy = worker_busy or (lambda task: False)
+        self._gate_state = gate_state or (lambda task_id: False)
 
     # ---- 共用小闸 ----
 
@@ -688,3 +710,133 @@ class TaskService:
         d = resource_to_data(updated)
         d["assignee_principal_id"] = worker
         return self._store.put_task_v4(d)
+
+    # ---- 显式 start/cancel（Req: F330）----
+    # 次序：权限闸→状态预读（幂等/state_conflict/busy 拒）→execute（CAS＋落账）
+
+    def start(self, actor_principal_id, actor_role, task_id, expected_version,
+              operation_id) -> TaskResource:
+        """assignee worker 开工：三起始态→running；running 幂等（预读
+        返回当前 resource 不增版）；其余态 state_conflict 零副作用。"""
+        actor = self._seg(actor_principal_id)
+        role = self._role(actor_role)
+        self._op_id(operation_id)
+        self._int_version(expected_version)
+        if not isinstance(task_id, str) or not task_id:
+            raise _invalid("task_id 须非空 str")
+        row = self._store.get_task_v4(task_id)
+        if row is None:
+            raise ApiError(code="not_found", message=f"task 不存在: {task_id}")
+        if role is not Role.WORKER \
+                or row.get("assignee_principal_id") != actor:
+            raise ApiError(code="unauthorized",
+                           message=f"task {task_id} 仅派任 worker 可开工")
+        task = data_to_resource(row)
+        if task.state is TaskState.RUNNING:  # 同目标幂等：不增版零记录
+            return task
+        if task.state not in (TaskState.DISPATCHED, TaskState.VERIFY_FAILED,
+                              TaskState.REOPENED):
+            raise ApiError(code="state_conflict",
+                           message=f"start 非法起始态: {task.state.value}",
+                           details={"version": task.version,
+                                    "from": task.state.value,
+                                    "to": TaskState.RUNNING.value})
+        try:
+            out = self._operations.execute(
+                action="task_start", principal_id=actor,
+                operation_id=operation_id, payload={"task_id": task_id},
+                expected_version=expected_version,
+                current_version=lambda: self._store.get_task_v4(task_id)
+                ["version"],
+                mutate=lambda: self._start_mutate(task_id))
+        except _Fail as f:  # 状态窗内漂移（CAS 失守面）：壳转真 ApiError
+            raise f.err from None
+        return data_to_resource(out.result)
+
+    def _start_mutate(self, task_id):
+        row = self._store.get_task_v4(task_id)
+        try:  # UoW 复核目标态（窗内漂移 fail-closed，同 assign 口径）
+            updated = transition_task(data_to_resource(row), TaskState.RUNNING,
+                                      self._clock())
+        except ApiError as err:
+            raise _Fail(err) from None
+        return self._store.put_task_v4(resource_to_data(updated))
+
+    def cancel(self, actor_principal_id, actor_role, task_id, expected_version,
+               operation_id, force=False,
+               cancel_reason: str | None = None) -> TaskResource:
+        """root/owner 取消：非终态→cancelled（busy 闸 force 可破，forced
+        经 operation payload 入账）；done 门内 queued（replace 直构不走
+        transition）；merged/closed 拒；cancelled/queued 幂等不增版。"""
+        actor = self._seg(actor_principal_id)
+        role = self._role(actor_role)
+        self._op_id(operation_id)
+        self._int_version(expected_version)
+        if not isinstance(force, bool):
+            raise _invalid("force 须 bool")
+        if cancel_reason is not None and not isinstance(cancel_reason, str):
+            raise _invalid("cancel_reason 须 str 或缺省")
+        if not isinstance(task_id, str) or not task_id:
+            raise _invalid("task_id 须非空 str")
+        row = self._store.get_task_v4(task_id)
+        if row is None:
+            raise ApiError(code="not_found", message=f"task 不存在: {task_id}")
+        if role is not Role.ROOT and row["owner_principal_id"] != actor:
+            raise ApiError(code="unauthorized",
+                           message=f"task {task_id} 仅 root/owner 可取消")
+        task = data_to_resource(row)
+        queued = task.state is TaskState.DONE and self._gate_state(task_id)
+        if queued:  # 门内：排队面不打断 worker——busy 闸不适用，force 无关
+            if task.cancel_state == "queued":  # 重复 queued 幂等不重写
+                return task
+        else:
+            if task.state is TaskState.CANCELLED:  # 目标态幂等不增版
+                return task
+            if task.state in (TaskState.MERGED, TaskState.CLOSED):
+                raise ApiError(code="state_conflict",
+                               message=f"终态 {task.state.value} 不可取消",
+                               details={"version": task.version,
+                                        "from": task.state.value})
+            if self._worker_busy(task) and not force:
+                raise ApiError(code="state_conflict",
+                               message="worker 忙，拒绝取消（可 force）",
+                               details={"reason": "worker_busy"})
+        # force/cancel_reason 入 canonical payload＝forced 审计账
+        payload = {"task_id": task_id, "force": force,
+                   "cancel_reason": cancel_reason}
+        try:
+            out = self._operations.execute(
+                action="task_cancel", principal_id=actor,
+                operation_id=operation_id, payload=payload,
+                expected_version=expected_version,
+                current_version=lambda: self._store.get_task_v4(task_id)
+                ["version"],
+                mutate=lambda: self._cancel_mutate(task_id, cancel_reason))
+        except _Fail as f:  # 状态窗内漂移（CAS 失守面）：壳转真 ApiError
+            raise f.err from None
+        return data_to_resource(out.result)
+
+    def _cancel_mutate(self, task_id, cancel_reason):
+        row = self._store.get_task_v4(task_id)
+        task = data_to_resource(row)
+        now = self._clock()
+        if task.state is TaskState.DONE and self._gate_state(task_id):
+            # 门内不迁移：queued 直构（禁走 transition_task/_TRANSITIONS）
+            if task.cancel_state == "queued":
+                raise _Fail(ApiError(
+                    code="state_conflict", message="cancel_state 已 queued",
+                    details={"version": task.version}))
+            updated = dataclasses.replace(task, cancel_state="queued",
+                                          cancel_reason=cancel_reason,
+                                          version=task.version + 1,
+                                          updated_at_ms=now)
+        else:
+            try:  # UoW 复核目标态；结算清 queued 面、reason 缺席保留旧值
+                updated = dataclasses.replace(
+                    transition_task(task, TaskState.CANCELLED, now),
+                    cancel_reason=cancel_reason
+                    if cancel_reason is not None else task.cancel_reason,
+                    cancel_state=None)
+            except ApiError as err:
+                raise _Fail(err) from None
+        return self._store.put_task_v4(resource_to_data(updated))
