@@ -32,9 +32,12 @@ from agorad.model.identity import Role
 from agorad.model.review import (Review, ReviewState, transition_review,
                                  validate_findings)
 
-__all__ = ["ReviewService", "ReviewStore", "DEFAULT_REVIEW_TIMEOUT_MS"]
+__all__ = ["ReviewService", "ReviewStore", "DEFAULT_REVIEW_TIMEOUT_MS",
+           "REVIEW_POLL_INTERVAL_S"]
 
-DEFAULT_REVIEW_TIMEOUT_MS = 600000  # opencode 完成超时缺省（Req: F345）
+DEFAULT_REVIEW_TIMEOUT_MS = 600000  # opencode 完成超时缺省（Req: F345；
+# Req: F354 busy 与无 assistant 两等待共用同一 deadline）
+REVIEW_POLL_INTERVAL_S = 0.2  # opencode 轮询间隔（Req: F354——200ms 避免宿主 50ms 高频）
 _SYSTEM = "system-agorad"  # 与 workflows.registry.SYSTEM_PRINCIPAL 同值
 _MODES = ("verify_only", "opencode", "command", "attestation")
 _RUN_MODES = ("opencode", "command")  # run 受理的执行模式（attestation
@@ -56,6 +59,11 @@ def _exec_lock(rid):
             lk = threading.Lock()
             _EXEC_LOCKS[rid] = lk
         return lk
+
+
+def _ms(v):
+    """毫秒时间戳数值守卫（bool 拒；网关面外部门数据，Req: F354）。"""
+    return isinstance(v, (int, float)) and not isinstance(v, bool)
 
 
 def _reject_surrogates(value, name):
@@ -388,18 +396,50 @@ class ReviewService:
         # title=None, model=None, harness=None)，位置传参错位落 title
         # （评审环 B2）
         deadline = self._clock() + DEFAULT_REVIEW_TIMEOUT_MS
-        while self._sessions.alive(sid):
-            if self._clock() >= deadline:
-                return {"error": f"timeout after "
-                                 f"{DEFAULT_REVIEW_TIMEOUT_MS}ms",
-                        "findings": [], "evidence": {"session_id": sid}}
-            time.sleep(0.05)
         evidence = {"session_id": sid}
-        findings, err = self._parse_report(self._sessions.last_message(sid),
-                                           cur)
-        if err:
-            return {"error": err, "findings": [], "evidence": evidence}
-        return {"findings": findings, "evidence": evidence, "error": None}
+        while self._clock() < deadline:
+            sess = self._sessions.session(sid)
+            if sess is None:  # 会话缺席 fail-closed（Req: F354 完成判断＝busy 口径）
+                return {"error": f"session 不存在: {sid}", "findings": [],
+                        "evidence": evidence}
+            tm = sess.get("time") if isinstance(sess, dict) else None
+            if isinstance(tm, dict) and _ms(tm.get("updated")) \
+                    and _ms(tm.get("idle")) and tm["updated"] > tm["idle"]:
+                time.sleep(REVIEW_POLL_INTERVAL_S)  # busy＝回合未落，不读报告
+                continue
+            text = self._assistant_report(sid)
+            if text is None:  # 启动竞态：继续有界等待，禁把 user/idle 当空报告
+                time.sleep(REVIEW_POLL_INTERVAL_S)
+                continue
+            findings, err = self._parse_report(text, cur)
+            if err:
+                return {"error": err, "findings": [], "evidence": evidence}
+            return {"findings": findings, "evidence": evidence, "error": None}
+        return {"error": f"timeout after {DEFAULT_REVIEW_TIMEOUT_MS}ms",
+                "findings": [], "evidence": evidence}
+
+    def _assistant_report(self, sid):
+        """messages(sid) 末条 assistant 的 text parts 拼接（Req: F354）；
+        尾随 idle/tool/user 不阻止取件；无 assistant→None＝继续等待，
+        assistant 已现无文本→""（settled 空报告，空输出闸立即 error）。
+        shortcut: oc messages 单页缺省 50 条——超长转录可能取不到 assistant，fail-closed 走 timeout/error，分页另单。
+        """
+        for m in reversed(self._sessions.messages(sid)):
+            if not isinstance(m, dict) \
+                    or (m.get("type") or m.get("role")) != "assistant":
+                continue
+            content = m.get("content")
+            if isinstance(content, str):  # 顶层 content 串形状
+                return content
+            parts = []
+            for p in content if isinstance(content, list) else []:
+                if isinstance(p, str):
+                    parts.append(p)
+                elif isinstance(p, dict) and p.get("type") in (None, "text") \
+                        and isinstance(p.get("text"), str):
+                    parts.append(p["text"])
+            return "".join(parts)
+        return None
 
     def _parse_report(self, report, cur):
         """OUT 报文闸：true/空/坏 JSON/错 head/base/findings 均 error

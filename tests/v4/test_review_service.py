@@ -5,7 +5,8 @@ Review 模型词汇表/迁移矩阵/frozen/sha 归一/findings 形状；verify_o
 只记一次 review_not_required（换 operation_id/任务版本变化均重放、零
 Review 对象）；command 模式 rc/findings 分流协议（rc∈{0,1} findings
 为准、rc≥2 恒 error、true/空/坏 JSON/错 head/base/超时均 error 不变
-绿）；opencode 网关 create/alive/last_message＋超时 error；幂等键
+green）；opencode 网关 create/session busy 口径/messages 末条 assistant
+＋超时 error；幂等键
 task+head+base+mode+policy_version+规范化 command（同组合异
 operation_id 重放、新 HEAD 令旧 review superseded 历史保留）；
 attestation 仅 root/owner dispatcher；get/list scope 同 task 可见性
@@ -82,23 +83,33 @@ class FakeRunner:
 
 
 class FakeSessions:
-    def __init__(self, *, alive=True, last="{}"):
+    """Req: F354 契约面——session/messages；alive/last_message 弃用。"""
+
+    def __init__(self, *, session=None, messages=None):
         self.created = []
-        self._alive = alive
-        self._last = last
+        self._session = session or {"id": "sid-1",
+                                    "time": {"updated": NOW, "idle": NOW + 1}}
+        self._messages = messages if messages is not None else []
 
     def create(self, env, boot, title=None, model=None, harness=None):
         self.created.append((env, boot, model, harness))
         return "sid-1"
 
-    def alive(self, sid):
-        return self._alive
+    def session(self, sid):
+        return self._session
 
-    def last_message(self, sid):
-        return self._last
+    def messages(self, sid):
+        return self._messages
 
     def inject(self, sid, text):
         return True
+
+
+def asst_msg(text):
+    """assistant 记录（Req: F354 OC 形状——content 嵌套 text part）。"""
+    return {"type": "assistant", "role": "assistant",
+            "content": [{"type": "text", "text": text}],
+            "time": {"created": NOW + 1000}}
 
 
 class TestReviewModel(unittest.TestCase):
@@ -358,9 +369,14 @@ class TestOpencodeMode(_Base):
         self.t = self.make_task(policy={"mode": "opencode",
                                         "policy_version": 1})
         self.report = _report(sha(1), sha(2), [finding("low")])
+        self.msgs = [{"type": "user", "role": "user",
+                      "content": [{"type": "text", "text": "[agora] boot"}],
+                      "time": {"created": NOW}},
+                     asst_msg(self.report),
+                     {"type": "idle", "time": {"created": NOW + 2000}}]
 
-    def test_happy_path_passed(self):  # Req: F345
-        ses = FakeSessions(alive=False, last=self.report)
+    def test_happy_path_passed(self):  # Req: F345/F354
+        ses = FakeSessions(messages=self.msgs)
         eb = FakeEnvBuilder()
         out = self.svc(env_builder=eb, sessions=ses).run(
             self.t["id"], sha(1), sha(2), self.t["version"], "opencode", "op-o1")
@@ -371,12 +387,13 @@ class TestOpencodeMode(_Base):
         self.assertNotEqual(out["reviewer"]["principal_id"], WORK)
         self.assertEqual(eb.calls, [("/repo", self.t["id"], sha(2))])
         env, boot, model, harness_ = ses.created[0]
-        self.assertEqual((env, model), (f"/co-{self.t["id"]}", "prov/m-1"))
+        self.assertEqual((env, model), (f"/co-{self.t['id']}", "prov/m-1"))
         for frag in (self.t["id"], sha(1), sha(2)):
             self.assertIn(frag, boot)
 
-    def test_timeout_is_error(self):  # Req: F345 — 完成超时缺省 600000ms
-        ses = FakeSessions(alive=True)
+    def test_timeout_is_error(self):  # Req: F345/F354 — busy 持续→600000ms 到期
+        ses = FakeSessions(session={"id": "sid-1",
+                                    "time": {"updated": NOW + 5, "idle": NOW}})
         import itertools
         ticks = itertools.chain([NOW, NOW], itertools.repeat(NOW + 600001))
         out = self.svc(env_builder=FakeEnvBuilder(), sessions=ses,
@@ -387,18 +404,18 @@ class TestOpencodeMode(_Base):
 
     def test_missing_deps_and_faults(self):  # Req: F345 — state_conflict
         s = self.svc(env_builder=FakeEnvBuilder(),
-                     sessions=FakeSessions(alive=False, last="true"))
+                     sessions=FakeSessions(messages=[asst_msg("true")]))
         out = s.run(self.t["id"], sha(1), sha(2), self.t["version"], "opencode",
                     "op-o3")
         self.assertEqual(out["state"], "error")  # true 报文不变绿
         self._code(lambda: self.svc(sessions=FakeSessions(
-            alive=False, last=self.report)).run(
+                                        messages=self.msgs)).run(
             self.t["id"], sha(1), sha(2), self.t["version"], "opencode", "op-o4"),
             "state_conflict")  # env_builder 缺席
         self._code(lambda: self.svc(env_builder=FakeEnvBuilder()).run(
             self.t["id"], sha(1), sha(2), self.t["version"], "opencode", "op-o5"),
             "state_conflict")  # sessions 缺席
-        bad = FakeSessions(alive=False, last="{nope")
+        bad = FakeSessions(messages=[asst_msg("{nope")])
         out = self.svc(env_builder=FakeEnvBuilder(), sessions=bad).run(
             self.t["id"], sha(1), sha(2), self.t["version"], "opencode", "op-o6")
         self.assertEqual(out["state"], "error")
