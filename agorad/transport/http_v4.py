@@ -3,8 +3,9 @@
 表驱动 ActionSpec 注册（agorad.api.catalog）＋统一信封（agorad.api.envelope）
 ＋ERROR_HTTP 状态映射；鉴权＝Authorization: Bearer token＋X-Agora-Session-Id。
 IdentityHttpV4＝身份面；TaskHttpV4（Req: F332）＝身份面＋task 8 动作
-（dispatch 不入 HTTP/MCP 面）。仅测试装配面（make_test_server）：不接生产
-入口、零第三方依赖。
+（dispatch 不入 HTTP/MCP 面）；MessageHttpV4（Req: F336）＝叠加 message 5
+动作；WorkflowHttpV4（Req: F343）＝TaskHttpV4 子类叠加 workflow 2 只读
+动作。仅测试装配面（make_test_server）：不接生产入口、零第三方依赖。
 """
 import dataclasses
 import http.server
@@ -141,6 +142,21 @@ _MESSAGE_ACTION_TABLE = tuple(
     (ActionSpec(resource=r, action=a, entry=r, mutation=m, telemetry=t,
                 roles=roles, scope=s, request_schema=sch), h)
     for r, a, m, t, roles, s, sch, h in _MESSAGE_SPECS)
+
+# workflow 2 动作（Req: F343）：只读可观测面（get 缺席/foreign result=
+# null 不漏存在性；scope/可见性归 WorkflowService——run 可见性＝task）。
+_SCHEMA_WORKFLOW_GET = _schema("run_id", run_id=_S)
+_SCHEMA_WORKFLOW_LIST = _schema(name=_S, state=_S, page_token=_S, limit=_I)
+_WORKFLOW_SPECS = (
+    ("workflow", "get", False, False, _ANY, "own",
+     _SCHEMA_WORKFLOW_GET, "_h_workflow_get"),
+    ("workflow", "list", False, False, _ANY, "own",
+     _SCHEMA_WORKFLOW_LIST, "_h_workflow_list"),
+)
+_WORKFLOW_ACTION_TABLE = tuple(
+    (ActionSpec(resource=r, action=a, entry=r, mutation=m, telemetry=t,
+                roles=roles, scope=s, request_schema=sch), h)
+    for r, a, m, t, roles, s, sch, h in _WORKFLOW_SPECS)
 
 
 def _task_wire(t):
@@ -491,6 +507,36 @@ class MessageHttpV4(TaskHttpV4):
                               req.params["through_sequence"],
                               req.params["expected_cursor_version"],
                               req.operation_id)
+
+
+class WorkflowHttpV4(TaskHttpV4):
+    """API v4 workflow 面（Req: F343）：TaskHttpV4 子类叠加注册 2 只读
+    动作（既有 catalog 动作集零改动）；scope/可见性归 WorkflowService
+    （run 可见性＝task 可见性）；get 缺席/foreign result=null 非 404。"""
+
+    def __init__(self, service, task_service, workflow_service, *, store,
+                 home, status_provider=None):
+        super().__init__(service, task_service, store=store, home=home,
+                         status_provider=status_provider)
+        self._wf = workflow_service
+        for spec, handler in _WORKFLOW_ACTION_TABLE:
+            self.catalog.register(spec)
+            self._specs[(spec.resource, spec.action)] = spec
+            self._handlers[(spec.resource, spec.action)] = getattr(self,
+                                                                   handler)
+
+    def _h_workflow_get(self, spec, auth, req, token, session_id):
+        actor = self._actor(spec, req, auth)
+        return self._wf.get(actor["principal_id"], actor["role"],
+                            req.params["run_id"])
+
+    def _h_workflow_list(self, spec, auth, req, token, session_id):
+        actor = self._actor(spec, req, auth)
+        p = req.params
+        return self._wf.list(actor["principal_id"], actor["role"],
+                             name=p.get("name"), state=p.get("state"),
+                             page_token=p.get("page_token"),
+                             limit=p.get("limit", 20))
 
 
 _MAX_BODY_BYTES = 4 * 1024 * 1024  # B 册 F1：畸形/超长 Content-Length 先闸

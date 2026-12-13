@@ -4,7 +4,8 @@ frozen ActionSpec＋去重注册；document 携 api_version=4、单调 catalog_v
 内容 SHA-256 与 resource.action 排序动作表。render_identity_markdown
 （Req: F324）＝身份面文档渲染器（仅 credential/session/system），
 render_task_markdown（Req: F332）＝task 面渲染器（仅 task），
-render_message_markdown（Req: F337）＝mailbox 面渲染器（仅 message）：
+render_message_markdown（Req: F337）＝mailbox 面渲染器（仅 message），
+render_workflow_markdown（Req: F343）＝workflow 面渲染器（仅 workflow）：
 动作表/参数/schema/roles/scope/versioned＋ERROR_HTTP/ERROR_MCP 节由
 catalog_document 单源生成；版本/hash 按资源子集重导（分流文档在全目录
 下逐字节稳定）。
@@ -19,6 +20,7 @@ API_VERSION = 4
 _IDENTITY_RESOURCES = ("credential", "session", "system")  # F332 文档分流
 _TASK_RESOURCES = ("task",)
 _MESSAGE_RESOURCES = ("message",)  # F337 文档分流
+_WORKFLOW_RESOURCES = ("workflow",)  # F343 文档分流
 
 
 @dataclass(frozen=True)
@@ -223,4 +225,32 @@ def render_message_markdown(catalog_document: dict) -> str:
     lines += _action_table(doc) + [""] + _error_section()
     lines += ["", "## message 通道与游标语义（静态规范）", ""] + \
         _MESSAGE_SEMANTICS.splitlines()
+    return "\n".join(lines) + "\n"
+
+
+_WORKFLOW_SEMANTICS = """- run 字段（store 最新版本快照，get/list 直读十字段全量）：id（wr-<hex>）、name（六工作流词汇 dispatch/response/completion/recovery/approval/timer）、workflow_version（创建时钉版）、version（store 全版本族号）、state（六态）、step、attempt、task_id、created_at_ms、updated_at_ms；run 记录无 token/credential 字段。
+- run 状态机：pending→running、running↔waiting、running/waiting→succeeded/failed/cancelled；终态（succeeded/failed/cancelled）无出边，非法迁移 state_conflict（写入面不入本目录，由门内 workflow 服务层驱动）。
+- 钉版规则：new_run 钉当时 active (name, version) 持久化 workflow_version；resume/step 恒按 pinned workflow_version 取 factory（不取最新版）——旧 run 恒旧版 factory，新版发布与重启不漂移；retirement_safe 仅当该 (name, workflow_version) 全 run 终态（无 run vacuous true）。
+- effect/outbox 边界：Effect（action/params/due_at_ms/audit/outbox）与 EffectPlan 不入 run 记录，仅随 plan/operation result 存续——get/list 永不返回 plan/effect_result；execute 由宿主幂等执行（崩溃重试重调），finish 独立 UoW 推进 run（state/step/attempt+1/version+1）；效果逐 effect 独立 operation 记账（execute 前 replay 探针，已完成零重执行）。
+- 失败状态：RecoverableEffectError——run 保持 waiting、finish 不落，同键重试只执行未完成效果；UnrecoverableEffectError——dispatch_fail/recovery_fail operation 一次收口 run failed（终态），dispatch 收口另经合法迁移 task dispatched→blocked；error 只入 operation payload，不入 run 记录。
+- scope（run 可见性＝task 可见性，owner 语义）：root 全量；dispatcher own＋parent/after 后代闭包；worker task assignee=self 或直接 own；task 缺席 fail-closed 不可见。scope 外不返回——get 缺席/foreign 一律 HTTP 200＋ok=true、result=null（不是 404，不漏存在性），list 空集。
+- 分页与只读面：list limit 1..50（缺省 20），page_token＝本页末 run id（keyset），next_page_token＝仍有余页时本页末 run id、否则 None，items 按 run id 升序、每 run 仅最新版本一条；mutation=False、无需 operation_id、零版本写入零 operation；派发/恢复/取消等写面不入 HTTP/MCP 目录（DispatchWorkflow/RecoveryWorkflow 由门内流程驱动）。"""
+
+
+def render_workflow_markdown(catalog_document: dict) -> str:
+    """workflow 面文档渲染器（Req: F343）：仅 workflow 资源（子集投影）；
+    版本头、动作表与错误映射节由 catalog_document 单源生成；「信封」
+    「workflow run 可观测语义」为静态规范段。输入形同 catalog_document()，
+    输出可 diff。"""
+    doc = _subset_document(catalog_document, _WORKFLOW_RESOURCES)
+    lines = [
+        "# Agora API v4 workflow 面（生成文档）",
+        "",
+        "> 由 `agorad.api.catalog.render_workflow_markdown(catalog_document)` 生成：版本、动作表（roles/scope/versioned/必填参数/schema）与错误映射节为目录单源投影，勿手改；「信封」与「workflow run 可观测语义」为静态规范段（非目录生成）。",
+        "",
+    ]
+    lines += _version_section(doc) + [""] + _ENVELOPE + [""]
+    lines += _action_table(doc) + [""] + _error_section()
+    lines += ["", "## workflow run 可观测语义（静态规范）", ""] + \
+        _WORKFLOW_SEMANTICS.splitlines()
     return "\n".join(lines) + "\n"
