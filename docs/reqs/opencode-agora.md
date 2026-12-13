@@ -357,6 +357,7 @@ v2 全新开发，无数据迁移：任务状态从零开始。`~/plaza` wiki �
 - F328 v4 TaskService 创建/读取/更新/内部派发（2026-12-13，ag-baf3d7） → entries/F328.md
 - F329 update execution 校验缺口收口（2026-12-13，ag-46d17b） → entries/F329.md
 - F330 显式 task start/cancel 生命周期（2026-12-13，ag-8622e6） → entries/F330.md
+- F331 统一 TaskProjection 与 task.history/diff（2026-12-13，ag-2c7f3e） → entries/F331.md
 - ag-1488c5 审批 outcome 回流闭环——派发方代执行写回 pending→executed＋登记方回流（2026-12-08，HXNativeApp 三案三现） → entries/ag-1488c5.md
 - ag-419ad3 board_tui 桶归属口径对齐服务端——失败桶漂移修复（2026-11-30） → entries/ag-419ad3.md
 - ag-49312d 合并门基线语义——本地严格落后取 origin 基线＋push 直通（收编，2026-11-03，主树累计评审 H-5，8e41a21） → entries/ag-49312d.md
