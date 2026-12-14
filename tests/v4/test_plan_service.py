@@ -166,6 +166,9 @@ class TestValidateContent(unittest.TestCase):
             self.assertEqual(ok, [{"type": t,
                                    "tasks": ["t2", "t1"]}])  # 序列内序保留
         self._code(_content(relations=[{"type": "flurb"}]))  # 未知 type
+        for bad_type in ([], {}, 1):  # 不可哈希 type 先闸（评审环 B 册）
+            with self.subTest(bad_type=bad_type):
+                self._code(_content(relations=[{"type": bad_type}]))
         self._code(_content(relations=["x"]))  # 非 dict item
 
     def test_after_cycle_only_after_edges(self):  # Req: F367
@@ -225,6 +228,10 @@ class TestValidateContent(unittest.TestCase):
                           ("inf", _task(verify={"a": float("inf")}))):
             with self.subTest(name=name):
                 self._code(_tc([bad]))
+        deep = {"v": 1}  # 深嵌套栈耗尽折单源（评审环 C 册）
+        for _ in range(1200):
+            deep = {"v": deep}
+        self._code(_tc([_task(execution=deep)]))
 
 
 class TestHelpers(unittest.TestCase):
@@ -382,8 +389,9 @@ class TestPlanCreate(_Base):
         self._code(lambda: self.svc.create("pr-root", "root",
                                            _tc([_task("t1")]),
                                            "op-r"), "idempotency_conflict")
-        for op in ("op-w", "op-bad", "op-clash"):
-            self._no_op("pr-x", "plan_create", op)  # 零 operation 零账
+        for actor, op in (("pr-w1", "op-w"), ("pr-d1", "op-bad"),
+                          ("pr-root", "op-clash")):
+            self._no_op(actor, "plan_create", op)  # 零 operation 零账
 
 
 class TestPlanGetList(_Base):
@@ -503,8 +511,10 @@ class TestPlanUpdate(_Base):
         self._code(lambda: self.svc.update("pr-root", "root", self.pid,
                                            self.patch, 2, "op-a"),
                    "state_conflict")  # archived update 拒
-        for op in ("op-w", "op-f", "op-m", "op-stale", "op-a"):
-            self._no_op("pr-x", "plan_update", op)  # 预读拒绝零 operation
+        for actor, op in (("pr-w1", "op-w"), ("pr-d2", "op-f"),
+                          ("pr-d1", "op-m"), ("pr-d1", "op-stale"),
+                          ("pr-root", "op-a")):
+            self._no_op(actor, "plan_update", op)  # 预读拒绝零 operation
 
     def test_replay_and_drift_rollback(self):  # Req: F367
         first = self.svc.update("pr-d1", "dispatcher", self.pid, self.patch,
@@ -527,6 +537,33 @@ class TestPlanUpdate(_Base):
         self.assertEqual(cur["version"], 2)  # 回滚零账零写
         self.assertEqual(cur["content"]["tasks"], first["content"]["tasks"])
         self._no_op("pr-d1", "plan_update", "op-drift")
+
+    def test_store_seeded_bad_id_fails_closed(self):  # Req: F367 评审环
+        # store 契约只保非空 str id：异形 id 行 update/archive 在
+        # mutate 模型构造处壳化折 ApiError（防 frozen 穿 CM 成 500）
+        self.put_plan(pid="weird")
+        self._code(lambda: self.svc.update("pr-d1", "dispatcher", "weird",
+                                           self.patch, 1, "op-badid"),
+                   "invalid_argument")
+        self._code(lambda: self.svc.archive("pr-d1", "dispatcher", "weird",
+                                            1, "op-badid2"),
+                   "invalid_argument")
+        self.assertEqual(self.store.get_plan_v4("weird")["version"], 1)
+        self._no_op("pr-d1", "plan_update", "op-badid")
+        self._no_op("pr-d1", "plan_archive", "op-badid2")
+
+    def test_poisoned_clock_and_content_fail_closed(self):  # Req: F367 评审环
+        # float clock 注入：create mutate 模型构造壳化折 ApiError（B 册 F-1）
+        svc = PlanService(self.store, self.ops, tasks=None,
+                          clock=lambda: NOW + 0.5)
+        self._code(lambda: svc.create("pr-root", "root", _content(),
+                                      "op-floatclock"), "invalid_argument")
+        self.assertEqual(len(self.store.plans_v4_all()), 1)  # 仅 setUp 播种行
+        # store 契约 content 仅查 dict：毒行 {} 读派生折 ApiError（B 册 F-2）
+        self.put_plan(pid="pl-" + "6" * 16, content={})
+        self._code(lambda: self.svc.get("pr-root", "root",
+                                        "pl-" + "6" * 16), "invalid_argument")
+        self._code(lambda: self.svc.list("pr-root", "root"), "invalid_argument")
 
 
 class TestPlanArchive(_Base):
@@ -557,8 +594,9 @@ class TestPlanArchive(_Base):
         self._code(lambda: self.svc.archive("pr-d1", "dispatcher", pid2,
                                             99, "op-stale"),
                    "version_conflict")
-        for op in ("op-w", "op-f", "op-m", "op-stale"):
-            self._no_op("pr-x", "plan_archive", op)
+        for actor, op in (("pr-w1", "op-w"), ("pr-d2", "op-f"),
+                          ("pr-d1", "op-m"), ("pr-d1", "op-stale")):
+            self._no_op(actor, "plan_archive", op)
 
     def test_replay_and_drift_rollback(self):  # Req: F367
         first = self.svc.archive("pr-d1", "dispatcher", self.pid, 1, "op-rp")

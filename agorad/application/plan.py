@@ -183,7 +183,9 @@ def _relations(items, labels):
         if not isinstance(it, dict):
             raise _invalid("relations item 须 dict")
         rtype = it.get("type")
-        if rtype not in _REL_KEYS:
+        if not isinstance(rtype, str) or rtype not in _REL_KEYS:
+            # 先 type 闸：JSON 可产 []/{}/1 等，dict membership 不可哈希
+            # 值会裸 TypeError 穿 invalid_argument 单源（评审环 B 册）
             raise _invalid(f"relation type 非法: {rtype!r}")
         if set(it) != _REL_KEYS[rtype]:
             raise _invalid(f"{rtype} 恰键 {sorted(_REL_KEYS[rtype])}")
@@ -243,6 +245,13 @@ def validate_plan_content(content) -> dict:
     恰五键且均 list；label 三命名空间各自唯一且 [A-Za-z0-9_-]+；引用
     全解析到 task label；after 自环/重复边/环拒；返回 normalized（顶
     层五列表规范化排序，深拷贝与输入隔离）。"""
+    try:
+        return _validate_plan_content(content)
+    except RecursionError as exc:  # 深嵌套 deepcopy/dumps 栈耗尽折单源
+        raise _invalid(f"content 嵌套过深: {exc}") from exc
+
+
+def _validate_plan_content(content) -> dict:
     if not isinstance(content, dict):
         raise _invalid("content 须 dict")
     if set(content) != set(_TOP_KEYS):
@@ -379,7 +388,15 @@ class PlanService:
         task_map 键并集对照 task label 集。"""
         if row["state"] == PlanState.ARCHIVED.value:
             return {**row, "state": PlanState.ARCHIVED.value}
-        labels = {t["label"] for t in row["content"]["tasks"]}
+        tasks = row["content"].get("tasks")
+        if not isinstance(tasks, list):
+            # store 契约 content 仅查 dict（JSON 往返闸把守自由嵌套）：
+            # 播种毒行走同款 fail-closed 折 ApiError（评审环 B 册 F-2）
+            raise ApiError(code="invalid_argument",
+                           message=f"plan {row['id']} 存储行 content "
+                                   "形状不符")
+        labels = {t["label"] for t in tasks if isinstance(t, dict)
+                  and isinstance(t.get("label"), str)}
         mapped = set()
         for a in self._store.plan_applications_v4_all():
             if a["plan_id"] == row["id"] \
@@ -401,16 +418,23 @@ class PlanService:
             lambda: self._create_mutate(actor, role, content))
 
     def _create_mutate(self, actor, role, content):
-        self._write_perm(actor, role, None)  # UoW 内权限重跑
-        normalized = validate_plan_content(content)  # UoW 内重跑 lint/DAG
+        try:  # UoW 内重跑拒绝亦壳化（frozen ApiError 禁穿 CM，同 task）
+            self._write_perm(actor, role, None)
+            normalized = validate_plan_content(content)
+        except ApiError as err:
+            raise _Fail(err) from None
         new_id = self._new_plan_id()
         if self._store.get_plan_v4(new_id) is not None:  # 撞既有 fail-closed
             raise _Fail(ApiError(code="conflict",
-                                 message=f"plan id 撞既有: {new_id}"))
-        now = self._clock()
-        p = Plan(id=new_id, type="plan", version=0, state=PlanState.DRAFT,
-                 content=normalized, created_by_principal_id=actor,
-                 created_at_ms=now, updated_at_ms=now, archived_at_ms=None)
+                                 message=f"plan id 撞既有: {new_id}")) from None
+        try:  # 模型不变量复核（clock 注入漂移等）：壳化防穿 CM
+            now = self._clock()
+            p = Plan(id=new_id, type="plan", version=0,
+                     state=PlanState.DRAFT, content=normalized,
+                     created_by_principal_id=actor, created_at_ms=now,
+                     updated_at_ms=now, archived_at_ms=None)
+        except ApiError as err:
+            raise _Fail(err) from None
         return self._store.put_plan_v4(plan_to_data(p))
 
     def get(self, actor_principal_id, actor_role, plan_id) -> dict | None:
@@ -494,11 +518,14 @@ class PlanService:
                                  message=f"plan 不存在: {plan_id}")) from None
         self._recheck(actor, role, cur, expected_version)
         merged = validate_plan_content({**cur["content"], **patch})
-        p = Plan(id=plan_id, type="plan", version=0, state=PlanState.DRAFT,
-                 content=merged,
-                 created_by_principal_id=cur["created_by_principal_id"],
-                 created_at_ms=cur["created_at_ms"],
-                 updated_at_ms=self._clock(), archived_at_ms=None)
+        try:  # 模型不变量复核（store 播种异形 id 等）：壳化防穿 CM
+            p = Plan(id=plan_id, type="plan", version=0,
+                     state=PlanState.DRAFT, content=merged,
+                     created_by_principal_id=cur["created_by_principal_id"],
+                     created_at_ms=cur["created_at_ms"],
+                     updated_at_ms=self._clock(), archived_at_ms=None)
+        except ApiError as err:
+            raise _Fail(err) from None
         return self._store.put_plan_v4(plan_to_data(p))
 
     def _recheck(self, actor, role, cur, expected_version):
@@ -546,10 +573,13 @@ class PlanService:
             raise _Fail(ApiError(code="not_found",
                                  message=f"plan 不存在: {plan_id}")) from None
         self._recheck(actor, role, cur, expected_version)
-        now = self._clock()
-        p = Plan(id=plan_id, type="plan", version=0,
-                 state=PlanState.ARCHIVED, content=cur["content"],
-                 created_by_principal_id=cur["created_by_principal_id"],
-                 created_at_ms=cur["created_at_ms"], updated_at_ms=now,
-                 archived_at_ms=now)
+        try:  # 模型不变量复核（store 播种异形 id 等）：壳化防穿 CM
+            now = self._clock()
+            p = Plan(id=plan_id, type="plan", version=0,
+                     state=PlanState.ARCHIVED, content=cur["content"],
+                     created_by_principal_id=cur["created_by_principal_id"],
+                     created_at_ms=cur["created_at_ms"], updated_at_ms=now,
+                     archived_at_ms=now)
+        except ApiError as err:
+            raise _Fail(err) from None
         return self._store.put_plan_v4(plan_to_data(p))

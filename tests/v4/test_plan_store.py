@@ -5,8 +5,9 @@ content_hash 小写 64hex/task_map ⊆ scope；objects/v4-plans 全版本族
 重开零 corruption）＋objects/v4-plan-applications 不可变追加族（对象头
 version 恒 1、同 id 同载荷幂等返原、异载荷拒）；五处族接线（_empty_
 state/overlay/_publish/_replay/_obj_path）、不入 _V4_FAMILIES 折叠族、
-v3 objects/plans 缺席；application/plan.py 恰 4 个转换纯函数、无
-PlanService 占位、model/application __init__ 零登记。
+v3 objects/plans 缺席；application/plan.py 公开面 F366 四转换＋F367 三
+helper（validate_plan_content/validate_only/plan_content_hash）＋
+PlanService，model/application __init__ 零登记。
 """
 import dataclasses
 import json
