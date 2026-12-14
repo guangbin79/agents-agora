@@ -11,7 +11,9 @@ message.create 落账后触发 ResponseWorkflow（UoW 外、稳定 op 去重）�
 P2CHttpV4（Req: F365）＝P2BHttpV4 子类叠加 timer 4＋approval 7（终态
 目录恰 46 动作）——owner/requester 判断归服务层，transport 恒透传
 authenticate actor，approval.check 强制传 actor（foreign 与缺席同形
-not_found）。
+not_found）；PlanHttpV4（Req: F370）＝P2CHttpV4 子类叠加 plan 6（终态
+目录恰 52 动作）——PlanService 全 dict 返回 plain passthrough，
+task.list 仅扩 state/owner/sort/page_token/updated_since/limit 六参。
 仅测试装配面（make_test_server）：不接生产入口、零第三方依赖。
 """
 import dataclasses
@@ -57,7 +59,13 @@ _TASK_ANY = _ANY
 _SCHEMA_TASK_CREATE = _schema("goal", goal=_S, title=_S, group=_S,
                               execution=_O, verify=_O, delivery=_O)
 _SCHEMA_TASK_GET = _schema("task_id", task_id=_S)
-_SCHEMA_TASK_LIST = _schema(view=_S, fields=_ARR, repo=_S)
+# Req: F369 六过滤参数（F370 传输面补齐）：state/owner/sort/page_token
+# ＝str（page_token opaque "<sort_key>:<id>" 串，不复制 message int）、
+# updated_since/limit＝int，全可选；handler 传参，响应＝service
+# {items,next_page_token,summary?} 直返无双层。
+_SCHEMA_TASK_LIST = _schema(view=_S, fields=_ARR, repo=_S, state=_S,
+                            owner=_S, sort=_S, page_token=_S,
+                            updated_since=_I, limit=_I)
 _SCHEMA_TASK_UPDATE = _schema("task_id", "patch", "expected_version",
                               task_id=_S, patch=_O, expected_version=_I)
 _SCHEMA_TASK_START = _schema("task_id", "expected_version",
@@ -279,6 +287,41 @@ _P2C_ACTION_TABLE = tuple(
     (ActionSpec(resource=r, action=a, entry=r, mutation=m, telemetry=t,
                 roles=roles, scope=s, request_schema=sch), h)
     for r, a, m, t, roles, s, sch, h in _P2C_SPECS)
+
+# P3 plan 面 6 动作（Req: F370）：roles＝真实服务闸投影（owner 判断归
+# 服务层，transport 不复制）——写动作 create/update/apply/archive＝
+# root/owner dispatcher；get/list 三角色 scope（worker 由 service 返
+# null/空页，不漏存在性）。create 无 expected_version；update/apply/
+# archive required int；apply only 可选 array；list page_token＝末 plan
+# id 字符串 token。PlanService 全 dict 返回，handler plain passthrough
+# （禁新增 _plan_wire/asdict）。
+_SCHEMA_PLAN_CREATE = _schema("content", content=_O)
+_SCHEMA_PLAN_GET = _schema("plan_id", plan_id=_S)
+_SCHEMA_PLAN_LIST = _schema(page_token=_S, limit=_I)
+_SCHEMA_PLAN_UPDATE = _schema("plan_id", "patch", "expected_version",
+                              plan_id=_S, patch=_O, expected_version=_I)
+_SCHEMA_PLAN_APPLY = _schema("plan_id", "expected_version",
+                             plan_id=_S, expected_version=_I, only=_ARR)
+_SCHEMA_PLAN_ARCHIVE = _schema("plan_id", "expected_version",
+                               plan_id=_S, expected_version=_I)
+_PLAN_SPECS = (
+    ("plan", "apply", True, False, _ROOT_OWNER, "own",
+     _SCHEMA_PLAN_APPLY, "_h_plan_apply"),
+    ("plan", "archive", True, False, _ROOT_OWNER, "own",
+     _SCHEMA_PLAN_ARCHIVE, "_h_plan_archive"),
+    ("plan", "create", True, False, _ROOT_OWNER, "own",
+     _SCHEMA_PLAN_CREATE, "_h_plan_create"),
+    ("plan", "get", False, False, _ANY, "own",
+     _SCHEMA_PLAN_GET, "_h_plan_get"),
+    ("plan", "list", False, False, _ANY, "own",
+     _SCHEMA_PLAN_LIST, "_h_plan_list"),
+    ("plan", "update", True, False, _ROOT_OWNER, "own",
+     _SCHEMA_PLAN_UPDATE, "_h_plan_update"),
+)
+_PLAN_ACTION_TABLE = tuple(
+    (ActionSpec(resource=r, action=a, entry=r, mutation=m, telemetry=t,
+                roles=roles, scope=s, request_schema=sch), h)
+    for r, a, m, t, roles, s, sch, h in _PLAN_SPECS)
 
 
 def _task_wire(t):
@@ -565,10 +608,16 @@ class TaskHttpV4(IdentityHttpV4):
 
     def _h_task_list(self, spec, auth, req, token, session_id):
         actor = self._actor(spec, req, auth)
+        p = req.params  # Req: F370 六过滤参数直传（read_model 服务单源）
         return self._task.list(actor["principal_id"], actor["role"],
-                               view=req.params.get("view", "summary"),
-                               fields=req.params.get("fields"),
-                               repo=req.params.get("repo"))
+                               view=p.get("view", "summary"),
+                               fields=p.get("fields"),
+                               repo=p.get("repo"), state=p.get("state"),
+                               owner=p.get("owner"),
+                               updated_since=p.get("updated_since"),
+                               sort=p.get("sort", "id"),
+                               page_token=p.get("page_token"),
+                               limit=p.get("limit", 20))
 
     def _h_task_history(self, spec, auth, req, token, session_id):
         actor = self._actor(spec, req, auth)
@@ -925,6 +974,69 @@ class P2CHttpV4(P2BHttpV4):
         return self._appr.execute(actor["principal_id"], actor["role"],
                                   p["approval_id"], p["expected_version"],
                                   p["task_id"], p["spec"],
+                                  req.operation_id)
+
+
+class PlanHttpV4(P2CHttpV4):
+    """API v4 P3 plan/read-model 面（Req: F370）：P2CHttpV4 子类叠加
+    plan 6 同 catalog 注册（终态目录恰 52 动作）；owner 判断归服务层，
+    transport 恒透传 authenticate actor——PlanService 全 dict 返回，
+    handler plain passthrough（get 缺席/foreign result=null 非 404，
+    worker list 恒空页）；task.list 六过滤参数（Req: F369 服务已实现，
+    本面补 schema/handler 传参，响应无双层直返）。"""
+
+    def __init__(self, service, task_service, mailbox, review, completion,
+                 workflow_service, timer, approval, plan, *, store, home,
+                 status_provider=None, response=None):
+        super().__init__(service, task_service, mailbox, review, completion,
+                         workflow_service, timer, approval, store=store,
+                         home=home, status_provider=status_provider,
+                         response=response)
+        self._plan = plan
+        for spec, handler in _PLAN_ACTION_TABLE:
+            self.catalog.register(spec)
+            self._specs[(spec.resource, spec.action)] = spec
+            self._handlers[(spec.resource, spec.action)] = getattr(self,
+                                                                   handler)
+
+    # ---- plan 6 动作（Req: F366–F369 服务投影，transport 透传） ----
+
+    def _h_plan_create(self, spec, auth, req, token, session_id):
+        actor = self._actor(spec, req, auth)
+        return self._plan.create(actor["principal_id"], actor["role"],
+                                 req.params["content"], req.operation_id)
+
+    def _h_plan_get(self, spec, auth, req, token, session_id):
+        actor = self._actor(spec, req, auth)
+        return self._plan.get(actor["principal_id"], actor["role"],
+                              req.params["plan_id"])
+
+    def _h_plan_list(self, spec, auth, req, token, session_id):
+        actor = self._actor(spec, req, auth)
+        p = req.params
+        return self._plan.list(actor["principal_id"], actor["role"],
+                               page_token=p.get("page_token"),
+                               limit=p.get("limit", 20))
+
+    def _h_plan_update(self, spec, auth, req, token, session_id):
+        actor = self._actor(spec, req, auth)
+        p = req.params
+        return self._plan.update(actor["principal_id"], actor["role"],
+                                 p["plan_id"], p["patch"],
+                                 p["expected_version"], req.operation_id)
+
+    def _h_plan_apply(self, spec, auth, req, token, session_id):
+        actor = self._actor(spec, req, auth)
+        p = req.params
+        return self._plan.apply(actor["principal_id"], actor["role"],
+                                p["plan_id"], p["expected_version"],
+                                req.operation_id, only=p.get("only"))
+
+    def _h_plan_archive(self, spec, auth, req, token, session_id):
+        actor = self._actor(spec, req, auth)
+        p = req.params
+        return self._plan.archive(actor["principal_id"], actor["role"],
+                                  p["plan_id"], p["expected_version"],
                                   req.operation_id)
 
 

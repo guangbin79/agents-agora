@@ -1,6 +1,7 @@
-# Interface surfaces（接口面全貌与 2026-12-10/11/12 三次审计弧＋API v4 P0 身份地基＋API v4 P1 task/mailbox）
+# Interface surfaces（接口面全貌与 2026-12-10/11/12 三次审计弧＋API v4 P0 身份地基＋API v4 P1 task/mailbox＋P2 协作面＋P3 plan/read-model）
 
-> Last updated: 2026-12-13
+> Last updated: 2026-12-15
+> API v4 P2 协作面＋P3 plan/read-model 知识沉淀（Req: F370，ag-2aaaa8，2026-12-15）：P2 实现事实与终门证据、P3 plan/read-model（F366–F369 已实现）与 P3 operations 批准计划边界（保持 planned 不写成 implemented）见文末三节；素材真源＝/tmp/opencode/p3-knowledge-ingest-draft.md＋`./docs/reqs/entries/F359.md`–`F369.md`＋落点代码。
 > API v4 P1 task/mailbox 沉淀（Req: F338，ag-5529c6，2026-12-13）：F326–F337 实现事实与边界声明见文末「API v4 P1 task/mailbox」节；素材真源＝`./docs/reqs/entries/F326.md`–`F337.md`＋落点代码。
 > API v4 P0 身份地基沉淀（Req: F325，ag-d86a40，2026-12-13）：F313–F324 实现事实与边界声明见文末「API v4 P0 身份地基」节；素材真源＝`./docs/reqs/entries/F313.md`–`F324.md`＋落点代码。
 > 收尾沉淀（Req: F273，ag-1e5497）：2026-12-10 全接口审计的修复单 F259–F272 与执行期单 F274/F276–F279 全部合并后的主干状态。素材真源＝plaza `wiki/orch/interface-audit-fix-20261210.md`（20 张单背景／裁定／留痕）、`./docs/reqs/entries/F259.md`–`F272.md` 与 `F274/F276/F277/F278/F279.md`、经验记录 `~/.agent-experiences/experiences/20261210-101919-0950.md`。
@@ -329,7 +330,7 @@
 
 > 2026-12-13 ingest（Req: F325，ag-d86a40）。Source：`./docs/reqs/entries/F313.md`–`F324.md`＋落点代码；本节只记仓内可证事实。
 
-- **边界声明**：P0 仅实现身份地基，未接生产入口（HTTP 仅测试装配 `make_test_server`，MCP 壳零 service.json 零生产回退）；task/plan/workflow 等后续能力 P0 时点均未实现——task 已由 P1 实现见下节（仍未接生产），plan/workflow 至今未实现（规划属编排单外部，仓内无真源）。v3 历史未收口项（上文低优先清单与正交/闭合遗留）不由本弧收口，「已修」标号仍以上文各条为准。
+- **边界声明**：P0 仅实现身份地基，未接生产入口（HTTP 仅测试装配 `make_test_server`，MCP 壳零 service.json 零生产回退）；task/plan/workflow 等后续能力 P0 时点均未实现——task 已由 P1 实现见下节（仍未接生产），plan/workflow 至今未实现（规划属编排单外部，仓内无真源）〔过时 2026-12-15，F370 标记：plan/workflow 已实现——workflow 由 P2、plan 由 P3 plan/read-model 面（详见文末 P2/P3 节），仍均未接生产；P3 operations 仍 planned〕。v3 历史未收口项（上文低优先清单与正交/闭合遗留）不由本弧收口，「已修」标号仍以上文各条为准。
 - **八组实现事实**（F 号→要点）：
   - F313 canonical envelope/catalog：`agorad/api/` 三模块——errors 11 码 ERROR_HTTP→HTTP 状态（v4 独立词汇，不绑 v3 golden）、envelope Request/success/failure 统一信封、catalog 动作注册目录（stdlib-only 可版本化）
   - F314 principal/session 纯模型：`agorad/model/identity.py`（Role/Principal/SessionBinding、validate_bind、worker_principal_for_task；零存储零传输）
@@ -351,7 +352,7 @@
 
 > 2026-12-13 ingest（Req: F338，ag-5529c6）。Source：`./docs/reqs/entries/F326.md`–`F337.md`＋落点代码；本节只记仓内可证事实。
 
-- **边界声明**：P0/P1 均未接生产入口（HTTP 仅测试装配 `make_test_server`/`make_message_test_server`，MCP 壳零 service.json 零生产回退，v3 面仍是唯一生产入口）；task/message 已实现，plan/workflow/P2+ 至今未实现（规划属编排单外部，仓内无真源）；v3 历史未收口项（上文低优先清单与正交/闭合遗留）不由本弧收口。
+- **边界声明**：P0/P1 均未接生产入口（HTTP 仅测试装配 `make_test_server`/`make_message_test_server`，MCP 壳零 service.json 零生产回退，v3 面仍是唯一生产入口）；task/message 已实现，plan/workflow/P2+ 至今未实现（规划属编排单外部，仓内无真源）〔过时 2026-12-15，F370 标记：workflow/P2+ 已由 P2 实现、plan 已由 P3 plan/read-model 面实现（详见文末三节），仍均未接生产〕；v3 历史未收口项（上文低优先清单与正交/闭合遗留）不由本弧收口。
 - **task 实现事实**（F 号→要点）：
   - F326 纯 task 域模型：`agorad/model`——TaskResource/TaskState 10 态/TaskCreateSpec 与 can_update_field/transition_task/validate_after（零存储零传输）
   - F327 task 全版本快照存储：`agorad/gitstore.py` v4-tasks 族 objects/v4-tasks/&lt;bucket&gt;/&lt;task_id&gt;/&lt;version&gt;.json——内存 task_id→{store_version:data} 全版本驻留（非最新胜出折叠，_publish 按 per-task 版本合并）、put_task_v4 版本 store 派号、最新视图 max(version) 派生，task_v4_versions/task_v4_at_version 精确历史（写入/重放同闸 fail-closed）
@@ -373,3 +374,43 @@
   - F335 ack 目标态快路径须在 execute 前：同 op 重放若先过 OperationService 版本闸会把幂等重试误判版本冲突——修＝last_ack&gt;=through 在 execute 前返回 reentered=True（不校验旧 expected、不增版本、不写 operation）
   - F336 保留墓碑须独立族且 store 与 application 过滤分责：原地改写 objects/v4-messages 或复用同 id 新 sequence 都破坏 sequence 已提交面（ack 判据）与不可变追加族不变量；store 若过滤过期行则维护看不见候选、ack 的 max sequence 判据被破坏——修＝独立 tombstone 族（latest-wins 折叠）＋store 合并墓碑零过滤、application get/list 过期过滤
 - **验证数字**（2026-12-13 本机实测）：`python3 -m pytest tests/v4/ -q` 417 passed＋132 subtests passed（98.2s）；`python3 -m pytest tests/v4/test_p1_knowledge_f338.py tests/test_docs_contract.py tests/test_architecture.py -q` 49 passed（F338 验收命令）。
+
+## API v4 P2 Workflow / Review / Completion / Collaboration（已实现；未接生产）
+
+> 2026-12-15 ingest（Req: F370，ag-2aaaa8）。Source：commits 523ffe2, 0d82bbe, cf02424, b5f42bb, 00fe2cb, 167aaf9, 019f693, 405db5a, 8776568, 7ca1a27, 5badefd, 0234760, 86b868f, 500ad23, 95de430；P2 final gate commit 95de430de99891a5719e22b6e2e2acc37aa0ce46；本节按批准稿逐条落稿。
+
+- Boundary: P0–P2 are implemented and independently reviewed but are not switched into the production entry point. P3/P4 and v3 historical cleanup are separate work.
+- Workflow kernel: version-pinned runs, deterministic effect plans, per-effect operation replay, and per-task cancel interlock. New runs select the active version; restarted runs keep their pinned factory.
+- ResponseWorkflow: message_id is the stable canonical input; response runs use task_id=message_id for cross-operation dedup. Session IDs and delivery results stay in effect records, not canonical payloads.
+- ReviewService: verify_only is the default and records only review_not_required. opencode/command/attestation are optional. Reviews bind exact head/base; failed means blocker/high findings, while error means infrastructure/protocol failure. New combinations supersede old proofs without deleting history.
+- OpenCode review gateway: use session.time.updated/idle for turn completion and messages() for the last assistant. alive means existence, not completion; a trailing idle record must not hide the report.
+- CompletionWorkflow: commit/OOB result union, accept operation plus pinned completion run, two-phase review/verify/integration/delivery/notify, external awaiting_external handoff, cancel-safe delivery, and outbox recovery.
+- Delivery actions: deliver/reverify/wait/nudge/escalate are resource actions. waiting_on and automatic waiter resolution are durable; nudge/escalate append messages without bumping task version.
+- Timer: principal-based created_by ownership, pending cap 16, derived overdue, two-UoW firing plus message/receipt, outbox recovery, and auto-cancel on frozen tasks.
+- Approval: requester can never execute; worker cannot reply/execute even as nested owner. Reply has two UoWs and recovers attempted decisions. Sibling membership is frozen at primary terminal time and paginated with a persistent cursor.
+- Peer collision: advisory outcome only. The claim is written first; malformed scan/env data omits the outcome instead of rejecting or rolling back the write. author_env is an untrusted pointer, never an authority.
+- P2 final evidence: 26 new transport tests, tests/v4 798 passed, full Python 2606 passed, bun 129 pass.
+
+## API v4 P3 Plan and Read Model (F366–F369 implemented; F370 transport planned)
+
+> 2026-12-15 ingest（Req: F370，ag-2aaaa8）。Source：approved plans /tmp/opencode/agora-v4-p3-plan-read-model.md and /tmp/opencode/agora-v4-p3-operations-resources.md; implemented commits 73a3121 (F366), 4059e20 (F367), 3a45192 (F368), 659a5a7 (F369); independent F369 gate 115 passed + tests/v4 904 passed; session ses_d97a2a1b7ffey2PIXdRy5S5cIR.
+
+- Plan.apply uses one UoW for PlanApplication, every task, and every after relation. Existing TaskService.create opens its own operation/UoW and is not called directly from apply.
+- TaskService.prepare_create is the only pure validation/payload builder; create_in_uow performs the inner authoritative write. Existing task.create calls the same helper inside its own operation (F368).
+- PlanApplication content identity is plan_id + plan_version + normalized sorted scope + content hash. New operation IDs for the same identity return already_applied=true without new tasks; overlapping scopes reuse existing labels and create only missing ones (F368).
+- Creation order is deterministic Kahn with ready labels sorted. Only scopes are strict after-closed with no applied-dependency exemption. Each task supports at most one merged after predecessor (F368).
+- per-label create_operation_id is operation_id:label. Both fields forbid ':', making the pair injective; it supports req_id anchoring, not apply idempotency itself (F368 OCR 2c035c4).
+- PlanService.update replay runs after permission and before archived/no-op shortcuts, so archived and derived-state-moved retries still return the first response (F368).
+- Board/briefing/doctor are pure projections over task/plan/message/timer/system reads. No persisted board/briefing state, heartbeat, cursor, or auto-start writes are allowed (F369 implemented; transport remains F370 planned).
+- task.list returns items + next_page_token, with board summary computed over the full filtered set rather than the current page. Worker same-repo collaboration is membership-gated and limited to id/title/state/project_dir/worker_env; peer rows cannot expose goals, messages, events, or verification details (F369 implemented, commit 659a5a7, independent gate 115 passed + tests/v4 904 passed).
+
+## API v4 P3 Operations Boundaries (planned, not yet implemented)
+
+> 2026-12-15 ingest（Req: F370，ag-2aaaa8）。Source：approved operations plan /tmp/opencode/agora-v4-p3-operations-resources.md。
+
+- Wiki: versioned CAS pages; worker writes/deletes only handoff/; tasks/knowledge/system namespaces are service-owned; wiki/tasks is rebuildable export, never task truth.
+- Artifact: deterministic art IDs only for registered gate output directories; bounded tail reads; no arbitrary file access; metadata and tail must be secret-redacted.
+- Event: append-only global sequence; public report only for machine kinds and actor comes from authentication; business events use record_internal.
+- Ledger: export/switch/rollback bind expected_head and completed manifests; root-only mutations; filesystem success before operation record must be recovered by manifest, not repeated blindly.
+- System: effective config value/source/restart_required without secrets; set_enforce is root-only CAS and idempotent; doctor only composes diagnostic task.list, overdue timer.list, and system.status.
+- Final P3 catalog target: 68 actions = P2 46 + plan 6 + operations 16.

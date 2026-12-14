@@ -5,7 +5,7 @@
 ## 版本
 
 - api_version: 4；catalog_version: 8（每次注册 +1，单调）
-- content_hash: 5c53703defdec0d42a688b291246eade1de285ae49df358533e58280997af77e
+- content_hash: c3b77fc4aae0e4a0d1ba462a6208d43842dd3b5d440c102fec508762c54881d1
 
 ## 信封（静态规范）
 
@@ -21,7 +21,7 @@
 | task.diff | root, dispatcher, worker | own | task | False（可省） | False | False | task_id, from_version, to_version | task_id:string（必填）；from_version:integer（必填）；to_version:integer（必填） |
 | task.get | root, dispatcher, worker | own | task | False（可省） | False | False | task_id | task_id:string（必填） |
 | task.history | root, dispatcher, worker | own | task | False（可省） | False | False | task_id | task_id:string（必填）；cursor:integer（可选）；limit:integer（可选） |
-| task.list | root, dispatcher, worker | own | task | False（可省） | False | False | （无） | view:string（可选）；fields:array（可选）；repo:string（可选） |
+| task.list | root, dispatcher, worker | own | task | False（可省） | False | False | （无） | view:string（可选）；fields:array（可选）；repo:string（可选）；state:string（可选）；owner:string（可选）；sort:string（可选）；page_token:string（可选）；updated_since:integer（可选）；limit:integer（可选） |
 | task.start | worker | own | task | True（operation_id 必填） | False | False | task_id, expected_version | task_id:string（必填）；expected_version:integer（必填） |
 | task.update | root, dispatcher, worker | own | task | True（operation_id 必填） | False | False | task_id, patch, expected_version | task_id:string（必填）；patch:object（必填）；expected_version:integer（必填） |
 
