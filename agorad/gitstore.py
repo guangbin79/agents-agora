@@ -713,6 +713,71 @@ def _v4_timer_from_data(d) -> dict:
     return d
 
 
+# ---- Req: F363——v4 approval 全版本快照族（内联契约校验，禁 import
+# agorad.model；id→{store_version:data} 全版本驻留、历史不可变追加；
+# 独立族 objects/v4-approvals，严禁撞 v3 objects/approvals/_RE_APPROVAL）----
+
+_V4_APPROVAL_STATES = frozenset((
+    "pending", "resolving", "approved", "rejected", "rejected_sibling",
+    "expired", "expired_sibling", "orphaned", "cancelled", "executed"))
+_V4_APPROVAL_KEYS = ("id", "task_id", "requester_principal_id", "question",
+                     "state", "deadline_at_ms", "spec", "attempted_decision",
+                     "resolved_at_ms", "metadata", "version",
+                     "create_operation_id", "created_at_ms", "updated_at_ms")
+
+
+def _v4_approval_from_data(d) -> dict:
+    """canonical v4 approval data → 记录 dict（写入/重放同闸 fail-closed；
+    十四键恰一、未知键拒；state 十值、attempted approved|rejected|None、
+    spec None 或严格 {tool, input}、metadata dict、毫秒/版本 int 且
+    bool 拒、question 1..256 可打印非空、resolved_at_ms 可 None）。"""
+    if not isinstance(d, dict) or set(d) != set(_V4_APPROVAL_KEYS):
+        raise ValueError("v4 approval 字段不符（必填缺席或未知键）")
+    for k in ("id", "task_id", "requester_principal_id",
+              "create_operation_id"):
+        if not isinstance(d[k], str) or not d[k]:
+            raise ValueError(f"v4 approval {k} 须非空 str")
+    if not isinstance(d["question"], str) \
+            or not 1 <= len(d["question"]) <= 256 \
+            or not d["question"].isprintable():
+        raise ValueError("v4 approval question 须 1..256 可打印非空 str")
+    if d["state"] not in _V4_APPROVAL_STATES:
+        raise ValueError(f"v4 approval state 非法: {d['state']!r}")
+    for k in ("deadline_at_ms", "version", "created_at_ms", "updated_at_ms"):
+        if type(d[k]) is not int:
+            raise ValueError(f"v4 approval {k} 须 int（bool 拒）")
+    if d["version"] < 0:
+        raise ValueError("v4 approval version 须非负 int")
+    return _v4_approval_from_data_tail(d)
+
+
+def _v4_approval_from_data_tail(d) -> dict:
+    if d["state"] not in _V4_APPROVAL_STATES:
+        raise ValueError(f"v4 approval state 非法: {d['state']!r}")
+    for k in ("deadline_at_ms", "version", "created_at_ms", "updated_at_ms"):
+        if type(d[k]) is not int:
+            raise ValueError(f"v4 approval {k} 须 int（bool 拒）")
+    if d["version"] < 0:
+        raise ValueError("v4 approval version 须非负 int")
+    sp = d["spec"]
+    if sp is not None:
+        if not isinstance(sp, dict) or set(sp) != {"tool", "input"}:
+            raise ValueError("v4 approval spec 须 None 或严格 {tool, input}")
+        if not isinstance(sp["tool"], str) or not sp["tool"]:
+            raise ValueError("v4 approval spec.tool 须非空 str")
+        if not isinstance(sp["input"], dict):
+            raise ValueError("v4 approval spec.input 须 dict")
+    if not (d["attempted_decision"] is None
+            or d["attempted_decision"] in ("approved", "rejected")):
+        raise ValueError("v4 approval attempted_decision 须 "
+                         "approved|rejected|None")
+    if not (d["resolved_at_ms"] is None or type(d["resolved_at_ms"]) is int):
+        raise ValueError("v4 approval resolved_at_ms 须 int|None（bool 拒）")
+    if not isinstance(d["metadata"], dict):
+        raise ValueError("v4 approval metadata 须 dict")
+    return d
+
+
 def _cred_reg_from_data(d) -> dict | None:
     """canonical 凭据 data → 注册面 dict（tombstone→None）；错型/坏摘要
     形态抛错（重放面 fail-closed，Req: F151）。"""
@@ -779,6 +844,8 @@ _RE_V4_REVIEW = re.compile(
     rf"^objects/v4-reviews/{_H}/(?P<id>.+)/(?P<v>[0-9]{{20}})\.json$")
 _RE_TIMER_V4 = re.compile(
     rf"^objects/v4-timers/{_H}/(?P<id>.+)/(?P<v>[0-9]{{20}})\.json$")
+_RE_V4_APPROVAL = re.compile(
+    rf"^objects/v4-approvals/{_H}/(?P<id>.+)/(?P<v>[0-9]{{20}})\.json$")
 
 # Req: F315——v4 四版本族（重放统一折叠；kind 即对象头 kind）
 _V4_FAMILIES = ((_RE_V4_PRINCIPAL, "v4_principal", _v4_principal_from_data),
@@ -817,7 +884,7 @@ def _empty_state():
             "v4_bindings": {}, "v4_credentials": {}, "v4_operations": {},
             "v4_tasks": {}, "v4_messages": {}, "v4_cursors": {},
             "v4_msg_tombs": {}, "v4_workflow_runs": {}, "v4_reviews": {},
-            "v4_timers": {}}
+            "v4_timers": {}, "v4_approvals": {}}
 
 
 class GitStore:
@@ -1067,6 +1134,7 @@ class GitStore:
         v4_wfruns = {}
         v4_reviews = {}
         v4_timers = {}
+        v4_approvals = {}
         metas, bodies, events, txs = {}, {}, {}, {}
         obj_seqs = []
         for path, sha in entries.items():
@@ -1275,6 +1343,20 @@ class GitStore:
                     bad(path, "v4_timer data id/version 与路径不符")
                 v4_timers.setdefault(m["id"], {})[int(m["v"])] = ent
                 continue
+            m = _RE_V4_APPROVAL.match(path)
+            if m:  # Req: F363 v4 approval 全版本族（同 v4_task 款，data
+                # id/version 与路径一致性 fail-closed）
+                obj = checked(obj_of(sha, path), path, "v4_approval",
+                              m["id"], int(m["v"]), m.group(1))
+                obj_seqs.append(obj["seq"])
+                try:
+                    ent = _v4_approval_from_data(obj["data"])
+                except (TypeError, KeyError, ValueError) as exc:
+                    bad(path, f"v4_approval 实体还原失败: {exc}")
+                if ent["id"] != m["id"] or ent["version"] != int(m["v"]):
+                    bad(path, "v4_approval data id/version 与路径不符")
+                v4_approvals.setdefault(m["id"], {})[int(m["v"])] = ent
+                continue
             v4m = next(((kind, m, parse)
                         for rex, kind, parse in _V4_FAMILIES
                         if (m := rex.match(path))), None)
@@ -1388,7 +1470,8 @@ class GitStore:
                       "v4_messages": v4_msgs, "v4_cursors": v4_cursors,
                       "v4_msg_tombs": v4_msg_tombs,
                       "v4_workflow_runs": v4_wfruns,
-                      "v4_reviews": v4_reviews, "v4_timers": v4_timers}
+                      "v4_reviews": v4_reviews, "v4_timers": v4_timers,
+                      "v4_approvals": v4_approvals}
         for key, top in (("message", max(messages, default=0)),
                          ("event", max(events, default=0)),
                          ("artifact", max(artifacts, default=0)),
@@ -1419,6 +1502,9 @@ class GitStore:
         for tid, vers in v4_timers.items():  # Req: F361 全版本驻留高水位
             k = ("v4_timer", str(tid))
             self._vhwm[k] = max(self._vhwm.get(k, 0), max(vers))
+        for aid, vers in v4_approvals.items():  # Req: F363 全版本驻留高水位
+            k = ("v4_approval", str(aid))
+            self._vhwm[k] = max(self._vhwm.get(k, 0), max(vers))
 
     # ---- UoW（单一写者＋守卫＋overlay）----
 
@@ -1439,7 +1525,8 @@ class GitStore:
                         "v4_operations": {}, "v4_tasks": {},
                         "v4_messages": {}, "v4_cursors": {},
                         "v4_msg_tombs": {}, "v4_workflow_runs": {},
-                        "v4_reviews": {}, "v4_timers": {}}
+                        "v4_reviews": {}, "v4_timers": {},
+                        "v4_approvals": {}}
             self._owner = threading.get_ident()
             try:
                 self._install_guard()
@@ -1546,6 +1633,9 @@ class GitStore:
                     f"{_safe(ident)}/{_v(version)}.json")
         if kind == "v4_timer":
             return (f"objects/v4-timers/{_bucket(_safe(ident))}/"
+                    f"{_safe(ident)}/{_v(version)}.json")
+        if kind == "v4_approval":
+            return (f"objects/v4-approvals/{_bucket(_safe(ident))}/"
                     f"{_safe(ident)}/{_v(version)}.json")
         if kind == "artifact":
             return f"objects/artifacts/{_bucket(ident)}/{_v(ident)}.json"
@@ -1667,6 +1757,13 @@ class GitStore:
                     **s["v4_timers"].get(tid, {}), **vers}
         else:
             ns["v4_timers"] = s["v4_timers"]
+        if ov["v4_approvals"]:  # Req: F363 同 v4_task 款按 approval id 合并
+            ns["v4_approvals"] = dict(s["v4_approvals"])
+            for aid, vers in ov["v4_approvals"].items():
+                ns["v4_approvals"][aid] = {
+                    **s["v4_approvals"].get(aid, {}), **vers}
+        else:
+            ns["v4_approvals"] = s["v4_approvals"]
         self._snap = ns
 
     # ---- 标识符/版本分配（高水位只升不降）----
@@ -2567,6 +2664,61 @@ class GitStore:
         if self._in_uow():
             for tid, vers in self._ov["v4_timers"].items():
                 merged[tid] = {**merged.get(tid, {}), **vers}
+        return [copy.deepcopy(vers[max(vers)])
+                for _, vers in sorted(merged.items())]
+
+    # ---- Req: F363——v4 approval 全版本快照面（同 v4_task 款）----
+
+    def _v4_approval_versions_view(self, aid):
+        """committed∪overlay 按 store_version 合并（overlay 同版本优先）。"""
+        merged = dict(self._snap["v4_approvals"].get(aid, {}))
+        if self._in_uow():
+            merged.update(self._ov["v4_approvals"].get(aid, {}))
+        return merged
+
+    def put_approval_v4(self, data) -> dict:
+        """v4 approval 快照入账：id 由 application 生成（ap-<hex> 前缀校验
+        归 application；store 侧 _v4_seg 禁 ':'）、version=0＝待分配（非 0/
+        错型拒），store 派正 int 版本覆盖输出；契约内联校验（写入/重放
+        同闸 fail-closed），历史不可变追加，弃单/CAS 跳号可接受、同
+        approval 不重号。"""
+        self._require_uow()
+        if (not isinstance(data, dict) or type(data.get("version")) is not int
+                or data["version"] != 0):
+            raise StorageError("data 须完整 dict 且 version=0"
+                               "（版本由 store 分配，非 0 拒）")
+        try:  # 深拷贝与契约同闸＋JSON 往返不变（同 put_task_v4 口径）
+            stored = copy.deepcopy(data)
+            _v4_approval_from_data(stored)
+            raw = json.dumps(stored, ensure_ascii=False,
+                             sort_keys=True).encode("utf-8")  # 同 _obj_bytes
+            if json.loads(raw) != stored:
+                raise ValueError("v4 approval data 须 JSON 往返不变")
+        except (TypeError, ValueError) as exc:
+            raise StorageError(str(exc))
+        aid = _v4_seg(stored["id"])
+        cur = self._v4_approval_versions_view(aid)
+        fv = max(cur, default=0)
+        v = self._alloc_version("v4_approval", aid, fv)
+        stored["version"] = v
+        self._ov["v4_approvals"].setdefault(aid, {})[v] = stored
+        self._ov["writes"].append(_Write("put_approval_v4", "v4_approval",
+                                         aid, v, stored, from_version=fv))
+        return copy.deepcopy(stored)
+
+    def get_approval_v4(self, approval_id):
+        """最新版本快照（max(version)，深拷贝）；缺席 None。"""
+        vers = self._v4_approval_versions_view(approval_id)
+        if not vers:
+            return None
+        return copy.deepcopy(vers[max(vers)])
+
+    def approvals_v4_all(self):
+        """每 approval 最新版本投影（id 排序，深拷贝）。"""
+        merged = dict(self._snap["v4_approvals"])
+        if self._in_uow():
+            for aid, vers in self._ov["v4_approvals"].items():
+                merged[aid] = {**merged.get(aid, {}), **vers}
         return [copy.deepcopy(vers[max(vers)])
                 for _, vers in sorted(merged.items())]
 
