@@ -2,7 +2,8 @@
 
 结构化 review 资源＋verify_only 默认＋opencode/command/attestation 三
 执行模式。公开写全走 OperationService（run principal＝缺省
-system-agorad、transport 传 actor 时透传该 actor（Req: F359）、
+system-agorad、opencode/command transport 传 actor 时透传该 actor
+（Req: F359）、verify_only 授权通过后恒 system-agorad（Req: F360）、
 attest principal=actor；expected_version＝显式调用方 task.version 做
 CAS）。幂等键＝task_id+head+base+mode+policy_version+规范化 command
 （不含 session id）：同组合异 operation_id 重放返回当前 review，新
@@ -261,6 +262,7 @@ class ReviewService:
             # Req: F359——transport 恒传 authenticate actor；仅 root 或
             # 任务 owner dispatcher（worker/非 owner 拒），canonical
             # payload 不变、operation principal 透传该 actor
+            # （verify_only 例外——Req: F360 恒 system-agorad）
             principal = self._seg(actor_principal_id)
             role = self._role(actor_role)
             if role is Role.WORKER:
@@ -273,7 +275,9 @@ class ReviewService:
                                message=f"task {tid} 非 {principal} 所有")
         pv = self._policy(task, mode)
         if mode == "verify_only":
-            return self._run_verify_only(tid, principal)
+            # Req: F360——授权（root/owner gate）与记账 principal 分离：
+            # 稳定键只认 system-agorad，调用方 actor 不分账
+            return self._run_verify_only(tid)
         if mode not in _RUN_MODES:  # attestation 走 attest 专面（人审闸＋
             # 组合键隔离——机器 run 不得产 attestation review，评审环 C1/F2）
             raise ApiError(code="invalid_argument",
@@ -328,16 +332,19 @@ class ReviewService:
                 return
             self._execute_and_finish(cur, task, command_norm)
 
-    def _run_verify_only(self, tid, principal=_SYSTEM) -> dict:
+    def _run_verify_only(self, tid) -> dict:
         """稳定 operation_id＋expected_version=None：换 operation_id/
-        任务版本变化均重放，重复调用只记一次（Req: F345 规则 1）。"""
+        任务版本变化/调用方 principal 变化均重放，重复调用只记一次
+        （Req: F345 规则 1；Req: F360——principal 恒 system-agorad，
+        授权在 run 入口做，actor 不进幂等键）。"""
         def mutate():
             return {"status": "review_not_required", "task_id": tid,
                     "mode": "verify_only"}
         self._operations.execute(
-            action="review_not_required", principal_id=principal,
-            # ':' 禁入 store ident 段——落键 '_' 派生（principal/action
-            # 固定，无碰撞面；同 task.assign_for_dispatch 口径）
+            action="review_not_required", principal_id=_SYSTEM,
+            # ':' 禁入 store ident 段——落键 '_' 派生（Req: F360 前按
+            # actor 分账三条；今 principal 固定，跨 operation_id/
+            # task.version/调用方 principal 均恰一条）
             operation_id=f"review-not-required_{tid}",
             payload={"task_id": tid, "mode": "verify_only"},
             expected_version=None, current_version=lambda: None,
