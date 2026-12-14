@@ -608,7 +608,7 @@ class TestTimerGetList(_Base):
         self.assertEqual(len(set(seen)), 7)  # 不饥饿不重复
         page = self.timer.list("pr-root", "root", limit=3)
         self.assertRegex(page["next_page_token"],
-                         r"^\d+:tm-[0-9a-f]{12}$")  # 二元组串
+                         r"^\d+:tm-[0-9a-f]{12}:\d+$")  # 三段组串
         self.timer.cancel("pr-root", "root", made[0]["id"], 1, "pgx")
         seen, token = [], None
         while True:  # 过滤后分页（state=pending 6 条，limit 2）
@@ -625,15 +625,45 @@ class TestTimerGetList(_Base):
         self.make(op="pgpos", after_ms=1000)
         page = self.timer.list("pr-root", "root", limit=1)
         self.assertEqual(page["items"][0]["id"], "tm-neg")
-        self.assertEqual(page["next_page_token"], "-5000:tm-neg")
+        self.assertEqual(page["next_page_token"],
+                         f"-5000:tm-neg:{self.now}")  # 三段（含采样钟）
         page2 = self.timer.list("pr-root", "root", limit=3,
                                 page_token=page["next_page_token"])
         self.assertNotIn("tm-neg", [r["id"] for r in page2["items"]])
-        for bad in ("x", "1:2:3", ":tm-1", "5:", True, 5, "²:tm-1",
-                    "9" * 5000 + ":tm-1", "--5:tm-1", "1_0:tm-1"):
+        for bad in ("x", ":tm-1", "5:", True, 5, "²:tm-1",
+                    "9" * 5000 + ":tm-1", "--5:tm-1", "1_0:tm-1",
+                    "1:2:3:4", "1:tm-1:-5", "1::5", "1:tm-1:"):  # Req: F362
+            # 三段化后 "1:2:3" 合法（id 无 ':' 即收）；四段/负采样/空段拒
             self._code(lambda b=bad: self.timer.list("pr-root", "root",
                                                      page_token=b),
                        "invalid_argument")  # isdigit 过而 int 拒形态亦拒
+
+    def test_pagination_token_samples_clock(self):  # Req: F362
+        """token 在手 overdue 谓词用采样钟：跨页移钟一致不漏不混。"""
+        a = self.make(op="sa", after_ms=None, due_at_ms=NOW - 2000)
+        b = self.make(op="sb", after_ms=None, due_at_ms=NOW - 1000)
+        c = self.make(op="sc", after_ms=None, due_at_ms=NOW + 1000)
+        page1 = self.timer.list("pr-root", "root", overdue=True, limit=1)
+        self.assertEqual([r["id"] for r in page1["items"]], [a["id"]])
+        token = page1["next_page_token"]
+        self.assertEqual(token, f"{NOW - 2000}:{a['id']}:{self.now}")
+        self.now += 5000  # 跨页移钟：c 新晋 overdue（due 早于游标）
+        page2 = self.timer.list("pr-root", "root", overdue=True, limit=10,
+                                page_token=token)
+        self.assertEqual([r["id"] for r in page2["items"]],
+                         [b["id"]])  # 采样钟下 c 不混入本轮
+        self.assertEqual(page2["next_page_token"], None)
+        page1b = self.timer.list("pr-root", "root", overdue=True, limit=1)
+        token_b = page1b["next_page_token"]  # 新采样 NOW+5000
+        self.now -= 6000  # 回拨：采样钟防跨页丢已过游标行
+        page2b = self.timer.list("pr-root", "root", overdue=True, limit=10,
+                                 page_token=token_b)
+        self.assertEqual(sorted(r["id"] for r in page2b["items"]),
+                         sorted([b["id"], c["id"]]))  # 采样集完整不漏
+        self.assertEqual(  # 严格三段（id 段无 ':'）宽松收：keyset 后全量
+            [r["id"] for r in self.timer.list("pr-root", "root",
+                                              page_token="1:2:3")["items"]],
+            [a["id"], b["id"], c["id"]])
 
 
 class TestTimerCancel(_Base):

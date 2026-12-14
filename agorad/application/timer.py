@@ -1,13 +1,15 @@
 """agorad.application.timer — v4 TimerService（Req: F361，P2C-1 Task1）。
 
-create/get/list/cancel 与 pending 计数上限/幂等重放/二元 keyset 分页；
-firing 边只定义不执行（firing workflow 与 auto-cancel 归 Task2）；scope
-经 TaskService.visible_task_ids 复用（root 全量哨兵/dispatcher own＋
+create/get/list/cancel 与 pending 计数上限/幂等重放/keyset 分页；firing
+边只定义不执行（firing workflow 与 auto-cancel 归 Task2）；scope 经
+TaskService.visible_task_ids 复用（root 全量哨兵/dispatcher own＋
 parent/after 闭包/worker assignee 或直接 own），不复制闭包算法；公开写
 全走 OperationService（幂等 canonical＋版本 CAS）；due_at_ms 仅首次
 mutate 计算一次（重放不重算、不因时钟推进失效）；overdue 为派生过滤
-（state∈pending/firing 且 due_at_ms<=now），不改 state。规则全录
-docs/reqs/entries/F361.md。
+（state∈pending/firing 且 due_at_ms<=now），不改 state；page_token 三段
+"<due_at_ms>:<id>:<sampled_at_ms>"（Req: F362——token 在手 overdue 谓词
+用采样钟，跨页一致不漏项；其余过滤恒 live）。规则全录
+docs/reqs/entries/F361.md、F362.md。
 """
 import dataclasses
 import re
@@ -233,8 +235,10 @@ class TimerService:
     def list(self, actor_principal_id, actor_role, *, task_id=None,
              state=None, overdue=None, page_token=None, limit=20) -> dict:
         """scope 过滤→task_id/state/overdue 过滤→(due,id) 升序→keyset
-        分页（page_token/next 同形 "<due_at_ms>:<id>"，过滤后分页不
-        饥饿）；默认含全部历史，本单不设 recent。"""
+        分页（page_token/next 同形三段 "<due_at_ms>:<id>:<sampled_at_ms>"
+        ，keyset 仍比较 (due,id) 二元；token 在手 overdue 谓词用采样钟
+        ——跨页一致，修复 F361 移钟漏项；其余过滤恒 live，live list 非
+        快照），过滤后分页不饥饿；默认含全部历史，本单不设 recent。"""
         actor = self._seg(actor_principal_id)
         role = self._role(actor_role)
         if task_id is not None and (not isinstance(task_id, str)
@@ -250,32 +254,39 @@ class TimerService:
         vis = self._tasks.visible_task_ids(actor, role)
         if vis is not None and task_id is not None and task_id not in vis:
             return {"items": [], "next_page_token": None}  # foreign 空页
-        now = self._clock()
+        # 采样钟：首调用取当前钟；token 在手沿 token 第三段（跨页一致）
+        now = start[2] if start is not None else self._clock()
         rows = [r for r in self._store.timers_v4_all()
                 if (vis is None or r["task_id"] in vis)
                 and (task_id is None or r["task_id"] == task_id)
                 and (state is None or r["state"] == state)
                 and (overdue is None or _is_overdue(r, now) == overdue)]
         rows.sort(key=lambda r: (r["due_at_ms"], r["id"]))
-        if start is not None:  # keyset：严格排在 token 之后
-            rows = [r for r in rows if (r["due_at_ms"], r["id"]) > start]
+        if start is not None:  # keyset：严格排在 token (due,id) 之后
+            rows = [r for r in rows if (r["due_at_ms"], r["id"]) > start[:2]]
         page = rows[:limit]
         return {"items": page,
-                "next_page_token": (f"{page[-1]['due_at_ms']}:{page[-1]['id']}"
+                "next_page_token": (f"{page[-1]['due_at_ms']}:"
+                                    f"{page[-1]['id']}:{now}"
                                     if len(rows) > limit else None)}
 
     @staticmethod
     def _parse_token(page_token):
         if page_token is None:
             return None
-        if not isinstance(page_token, str) or page_token.count(":") != 1:
-            raise _invalid('page_token 须 "<due_at_ms>:<id>" 二元组串')
-        due, _, tid = page_token.partition(":")
+        if not isinstance(page_token, str):
+            raise _invalid('page_token 须 "<due_at_ms>:<id>:<sampled_at_ms>"'
+                           " 三段组串")
+        due, sep, rest = page_token.partition(":")
+        tid, sep2, sampled = rest.rpartition(":")
         # 自家产 token 宽松收（负 due 可在册）；长度上界免依赖 CPython
         # int 位限（版本可变），非 ASCII/超长数字串一律拒
-        if not re.fullmatch(r"-?[0-9]{1,18}", due) or not tid:
-            raise _invalid('page_token 须 "<due_at_ms>:<id>" 二元组串')
-        return (int(due), tid)
+        if (not sep or not sep2 or not tid or ":" in tid
+                or not re.fullmatch(r"-?[0-9]{1,18}", due)
+                or not re.fullmatch(r"[0-9]{1,18}", sampled)):
+            raise _invalid('page_token 须 "<due_at_ms>:<id>:<sampled_at_ms>"'
+                           " 三段组串")
+        return (int(due), tid, int(sampled))
 
     # ---- 取消（Req: F361 cancel 三分支与幂等/conflict 面）----
 
