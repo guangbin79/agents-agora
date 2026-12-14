@@ -253,6 +253,29 @@ class TestResponseTrigger(_P2BHttpBase):
         self.assertEqual(len(self.response_runs(mid)), 1)
         self.assertEqual(self.op_paths(), paths1)  # 零重复 outbox/零新账
 
+    def test_concurrent_same_op_single_run(self):  # Req: F359 并发去重窗
+        import threading
+        raw = {"request_id": "rq-cc", "operation_id": "op-conc",
+               "params": {"channel": "direct", "kind": "note",
+                          "body": "race", "to_principal_id": self.d_pid}}
+        barrier = threading.Barrier(2)
+        results = []
+
+        def go():
+            barrier.wait()
+            results.append(self.app.handle("message", "create", dict(raw),
+                                           token=self.root_token))
+
+        ts = [threading.Thread(target=go) for _ in range(2)]
+        for t in ts:
+            t.start()
+        for t in ts:
+            t.join()
+        self.assertEqual([st for st, _ in results], [200, 200])
+        mids = {env["result"]["id"] for _, env in results}
+        self.assertEqual(len(mids), 1)  # mailbox 去重同 id
+        self.assertEqual(len(self.response_runs(mids.pop())), 1)  # 恰一 run
+
 
 class TestP2BTaskFace(_P2BHttpBase):
     def test_complete_wire_and_internal_system_call(self):  # Req: F359

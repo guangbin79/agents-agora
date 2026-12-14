@@ -13,6 +13,8 @@ message.create 落账后触发 ResponseWorkflow（UoW 外、稳定 op 去重）�
 import dataclasses
 import http.server
 import json
+import threading
+import weakref
 
 from agorad.api import (API_VERSION, ActionSpec, ApiCatalog, ApiError,
                         failure, parse_request, success)
@@ -231,6 +233,24 @@ def _run_wire(r):
     d["name"] = r.name.value
     d["state"] = r.state.value
     return d
+
+
+# per-message 触发互斥（进程内；同 task.py _TASK_LOCKS 口径）——并发同 op
+# message.create 经 mailbox 去重返回同 id 后，双 respond 会各自 new_run
+# 产生双 outbox（终闸 B 册 F1）：锁内串行使后到者命中既有 run 去重回放。
+_RESPONSE_LOCKS_GUARD = threading.Lock()
+_RESPONSE_LOCKS = weakref.WeakValueDictionary()
+
+
+def _response_lock(message_id):
+    if not isinstance(message_id, str) or not message_id:
+        raise ApiError(code="invalid_argument",
+                       message="message_id 须非空 str")
+    with _RESPONSE_LOCKS_GUARD:
+        lock = _RESPONSE_LOCKS.get(message_id)
+        if lock is None:
+            lock = _RESPONSE_LOCKS[message_id] = threading.Lock()
+        return lock
 
 
 def _default_status():
@@ -636,8 +656,9 @@ class P2BHttpV4(MessageHttpV4):
                                    req.params, req.operation_id)
         if self._response is not None:  # Mailbox operation/UoW 已结束
             try:
-                self._response.respond(result["id"],
-                                       f"response-{result['id']}")
+                with _response_lock(result["id"]):  # 并发同 op 去重窗（F359）
+                    self._response.respond(result["id"],
+                                           f"response-{result['id']}")
             except (RecoverableEffectError,
                     UnrecoverableEffectError):  # outbox 状态经 workflow 面
                 pass
