@@ -517,8 +517,9 @@ class PlanService:
             raise _Fail(ApiError(code="not_found",
                                  message=f"plan 不存在: {plan_id}")) from None
         self._recheck(actor, role, cur, expected_version)
-        merged = validate_plan_content({**cur["content"], **patch})
-        try:  # 模型不变量复核（store 播种异形 id 等）：壳化防穿 CM
+        try:  # UoW 内重跑拒绝亦壳化（frozen ApiError 禁穿 CM，同 create；
+            # 漂移注入面下 mutate 权威读 content 可异于预读——Round 2 ocr）
+            merged = validate_plan_content({**cur["content"], **patch})
             p = Plan(id=plan_id, type="plan", version=0,
                      state=PlanState.DRAFT, content=merged,
                      created_by_principal_id=cur["created_by_principal_id"],
