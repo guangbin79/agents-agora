@@ -200,7 +200,8 @@ def _put_message(store, aid, task_id, to_principal, body, now) -> str:
     mid = "msg-" + secrets.token_hex(8)
     if store.get_message_v4(mid) is not None:  # 撞既有 fail-closed
         raise _Fail(ApiError(code="conflict",
-                             message=f"message id 撞既有: {mid}"))
+                             message=f"approval {aid} message id 撞既有: "
+                                     f"{mid}"))
     store.put_message_v4({
         "id": mid, "sequence": 0, "channel": "task", "kind": "approval",
         "task_id": task_id, "repo": None, "from_principal_id": _SYSTEM,
@@ -615,13 +616,16 @@ class ApprovalService:
             return {"approval_id": approval_id, "state": attempted,
                     "resumed": True, "replayed": out.replayed}
         if attempted is None:
-            out = self._operations.execute(
-                action="approval_requeue", principal_id=_SYSTEM,
-                operation_id=f"approval-requeue-{approval_id}"
-                             f"-v{row['version']}",
-                payload={"approval_id": approval_id},
-                expected_version=None, current_version=lambda: None,
-                mutate=lambda: self._requeue_mutate(approval_id))
+            try:
+                out = self._operations.execute(
+                    action="approval_requeue", principal_id=_SYSTEM,
+                    operation_id=f"approval-requeue-{approval_id}"
+                                 f"-v{row['version']}",
+                    payload={"approval_id": approval_id},
+                    expected_version=None, current_version=lambda: None,
+                    mutate=lambda: self._requeue_mutate(approval_id))
+            except _Fail as f:  # 窗内漂移：壳转真 ApiError（同 settle）
+                raise f.err from None
             return {"approval_id": approval_id, "state": "pending",
                     "requeued": True, "replayed": out.replayed}
         return {"approval_id": approval_id, "manual_review": True,

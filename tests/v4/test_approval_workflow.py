@@ -317,6 +317,29 @@ class TestReplyRecovery(_Base):
                                      None, "rp-x"), "state_conflict")
         self._no_op(SYSTEM, "approval_settle", f"approval-settle-{poison}")
 
+    def test_requeue_drift_raises_api_error(self):  # Req: F364
+        # mutate 权威读漂移（窗内已被裁决）：壳转真 ApiError 而非内部
+        # _Fail 泄漏——sweep 逐行隔离依赖此契约
+        aid = self.put_ap(AID, state="resolving")["id"]
+        orig = self.store.get_approval_v4
+        calls = {"n": 0}
+
+        def flaky(aid_):
+            row = orig(aid_)
+            calls["n"] += 1
+            if aid_ == aid and calls["n"] == 2 and row is not None:
+                return {**row, "state": "pending"}  # mutate 读窗内漂移
+            return row
+
+        self.store.get_approval_v4 = flaky
+        try:
+            self._code(lambda: self.appr.resume_reply(aid),
+                       "state_conflict")
+        finally:
+            self.store.get_approval_v4 = orig
+        self.assertEqual(self.store.get_approval_v4(aid)["state"],
+                         "resolving")  # 零写回滚
+
 
 class TestSiblingCascade(_Base):
     def _sibling_garden(self, count, prefix):
