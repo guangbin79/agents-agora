@@ -1,7 +1,8 @@
 """agorad.application.review — v4 ReviewService（Req: F345）。
 
 结构化 review 资源＋verify_only 默认＋opencode/command/attestation 三
-执行模式。公开写全走 OperationService（run principal=system-agorad、
+执行模式。公开写全走 OperationService（run principal＝缺省
+system-agorad、transport 传 actor 时透传该 actor（Req: F359）、
 attest principal=actor；expected_version＝显式调用方 task.version 做
 CAS）。幂等键＝task_id+head+base+mode+policy_version+规范化 command
 （不含 session id）：同组合异 operation_id 重放返回当前 review，新
@@ -244,7 +245,8 @@ class ReviewService:
     # ---- run（Req: F345 规则 1-6） ----
 
     def run(self, task_id, head_sha, base_sha, expected_version, mode,
-            operation_id, command=None) -> dict:
+            operation_id, command=None, *, actor_principal_id=None,
+            actor_role=None) -> dict:
         tid = self._seg(task_id, "task_id")
         head, base = self._sha(head_sha, "head_sha"), self._sha(base_sha,
                                                                 "base_sha")
@@ -254,9 +256,24 @@ class ReviewService:
         task = self._store.get_task_v4(tid)
         if task is None:
             raise ApiError(code="not_found", message=f"task 不存在: {tid}")
+        principal = _SYSTEM  # 缺省＝Completion 内部 system 调用（F345 不变）
+        if actor_principal_id is not None or actor_role is not None:
+            # Req: F359——transport 恒传 authenticate actor；仅 root 或
+            # 任务 owner dispatcher（worker/非 owner 拒），canonical
+            # payload 不变、operation principal 透传该 actor
+            principal = self._seg(actor_principal_id)
+            role = self._role(actor_role)
+            if role is Role.WORKER:
+                raise ApiError(code="unauthorized",
+                               message="review.run 仅 root 或任务 owner "
+                                       "dispatcher")
+            if role is Role.DISPATCHER \
+                    and task["owner_principal_id"] != principal:
+                raise ApiError(code="unauthorized",
+                               message=f"task {tid} 非 {principal} 所有")
         pv = self._policy(task, mode)
         if mode == "verify_only":
-            return self._run_verify_only(tid)
+            return self._run_verify_only(tid, principal)
         if mode not in _RUN_MODES:  # attestation 走 attest 专面（人审闸＋
             # 组合键隔离——机器 run 不得产 attestation review，评审环 C1/F2）
             raise ApiError(code="invalid_argument",
@@ -292,7 +309,7 @@ class ReviewService:
                    "mode": mode, "policy_version": pv,
                    "command": command_norm}
         out = self._operations.execute(
-            action="review_run", principal_id=_SYSTEM, operation_id=op_id,
+            action="review_run", principal_id=principal, operation_id=op_id,
             payload=payload, expected_version=expected_version,
             current_version=lambda: self._store.get_task_v4(tid)["version"],
             mutate=lambda: self._start_mutate(combo, mode, command_norm))
@@ -311,14 +328,14 @@ class ReviewService:
                 return
             self._execute_and_finish(cur, task, command_norm)
 
-    def _run_verify_only(self, tid) -> dict:
+    def _run_verify_only(self, tid, principal=_SYSTEM) -> dict:
         """稳定 operation_id＋expected_version=None：换 operation_id/
         任务版本变化均重放，重复调用只记一次（Req: F345 规则 1）。"""
         def mutate():
             return {"status": "review_not_required", "task_id": tid,
                     "mode": "verify_only"}
         self._operations.execute(
-            action="review_not_required", principal_id=_SYSTEM,
+            action="review_not_required", principal_id=principal,
             # ':' 禁入 store ident 段——落键 '_' 派生（principal/action
             # 固定，无碰撞面；同 task.assign_for_dispatch 口径）
             operation_id=f"review-not-required_{tid}",

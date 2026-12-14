@@ -5,10 +5,12 @@ frozen ActionSpec＋去重注册；document 携 api_version=4、单调 catalog_v
 （Req: F324）＝身份面文档渲染器（仅 credential/session/system），
 render_task_markdown（Req: F332）＝task 面渲染器（仅 task），
 render_message_markdown（Req: F337）＝mailbox 面渲染器（仅 message），
-render_workflow_markdown（Req: F343）＝workflow 面渲染器（仅 workflow）：
+render_workflow_markdown（Req: F343）＝workflow 面渲染器（仅 workflow），
+render_response_review_completion_markdown（Req: F359）＝review 全吸收＋
+task 完成/交付 6 动作白名单渲染器：
 动作表/参数/schema/roles/scope/versioned＋ERROR_HTTP/ERROR_MCP 节由
 catalog_document 单源生成；版本/hash 按资源子集重导（分流文档在全目录
-下逐字节稳定）。
+下逐字节稳定；task 资源动作级白名单防新增动作吸入旧文档）。
 """
 import hashlib
 import json
@@ -77,11 +79,17 @@ def _hash_actions(actions):
         separators=(",", ":")).encode("utf-8")).hexdigest()
 
 
-def _subset_document(doc, resources):
-    """资源子集投影（Req: F332 文档分流）：动作表按资源过滤，version/hash
-    按子集重导（注册即 +1，子集内单调）——同一子集在全目录下逐字节稳定。"""
+def _subset_document(doc, resources, allow=None, deny=None):
+    """资源子集投影（Req: F332 文档分流）：动作表按资源过滤——
+    allow/deny＝{resource: frozenset(action)} 动作级白/黑名单（Req:
+    F359，资源不在表内＝全吸收），version/hash 按子集重导（注册即 +1，
+    子集内单调）——同一子集在全目录下逐字节稳定。"""
     actions = [a for a in doc.get("actions", [])
-               if a.get("resource") in resources]
+               if a.get("resource") in resources
+               and (allow is None or a.get("resource") not in allow
+                    or a.get("action") in allow[a.get("resource")])
+               and (deny is None or a.get("resource") not in deny
+                    or a.get("action") not in deny[a.get("resource")])]
     return {"api_version": doc.get("api_version", API_VERSION),
             "catalog_version": len(actions),
             "content_hash": _hash_actions(actions), "actions": actions}
@@ -182,12 +190,19 @@ _TASK_STATES = """- 状态机：todo→dispatched→running→done→verify_fail
 - history/diff 只读快照面：无需 operation_id、零版本写入；history＝真实版本族（cursor/limit 1..50 分页＋next_page_token），diff＝两快照 canonical JSON unified diff；响应一律递归脱敏（零 token 明文）。
 - dispatch 不入 HTTP/MCP 面：task 派发仅服务层 assign_for_dispatch（本目录无 task.dispatch 路由，start 前置由门内流程完成）。"""
 
+# Req: F359——P2B task6 动作级黑名单：task 面文档恰保留原 task8（负向
+# probe 仍归 task 面），task6 不被吸入旧 v4-task.md
+_P2B_TASK_ACTIONS = frozenset(("complete", "deliver", "escalate", "nudge",
+                               "reverify", "wait"))
+
 
 def render_task_markdown(catalog_document: dict) -> str:
-    """task 面文档渲染器（Req: F332）：仅 task 资源（子集投影）；版本头、
-    动作表与错误映射节由 catalog_document 单源生成；「信封」「task 状态
-    与 after」为静态规范段。输入形同 catalog_document()，输出可 diff。"""
-    doc = _subset_document(catalog_document, _TASK_RESOURCES)
+    """task 面文档渲染器（Req: F332）：仅 task 资源＋P2B task6 动作黑
+    名单（Req: F359——恰保留原 task8）；版本头、动作表与错误映射节由
+    catalog_document 单源生成；「信封」「task 状态与 after」为静态规范
+    段。输入形同 catalog_document()，输出可 diff。"""
+    doc = _subset_document(catalog_document, _TASK_RESOURCES,
+                           deny={"task": _P2B_TASK_ACTIONS})
     lines = [
         "# Agora API v4 task 面（生成文档）",
         "",
@@ -253,4 +268,34 @@ def render_workflow_markdown(catalog_document: dict) -> str:
     lines += _action_table(doc) + [""] + _error_section()
     lines += ["", "## workflow run 可观测语义（静态规范）", ""] + \
         _WORKFLOW_SEMANTICS.splitlines()
+    return "\n".join(lines) + "\n"
+
+
+_P2B_SEMANTICS = """- response 触发与 outbox 恢复：message.create 落账（Mailbox operation/UoW 已结束）后由宿主以稳定 operation_id=response-<message_id> 驱动 ResponseWorkflow——本面 message.create 响应形状不变；peer/staff 及不可处理 kind skipped 零 run 零 operation；唤醒 RecoverableEffectError（目标 session 不 alive，outbox pending 可重试，run waiting）与 UnrecoverableEffectError（永久失败，response_fail 收口 run failed）吞为成功——inbox 已提交是成功真源，outbox/run 状态经 workflow.get/list 观察；同 message.create operation 重放经 mailbox 探针＋response 去重零重复 outbox。
+- review.run 三执行模式：verify_only（稳定 operation_id review-not-required_<task_id>、expected_version 服务内派生——传输仍必传 int）；opencode/command（真实评审 checkout，协议 rc∈{0,1} findings 为准——blocker/high→failed 否则 passed；rc≥2 恒 error；true/空输出/坏 JSON/错 head/base/超时均 error 不变绿；执行恒在 operation/UoW 外）；同组合幂等重放，新 HEAD/base/policy 创建新 run 并令旧 review superseded（历史全保留）。
+- review.attestation：仅 root 或任务 owner dispatcher（worker/非 owner 拒），须完整 head/base/findings/reviewer/evidence 五键——机器任务真实人工恢复，受理 review_policy.mode∈{opencode,command,attestation}，verify_only（含缺省）409。
+- findings/evidence 与 secret 卫生：findings 每项含 severity/code/message/path/line/rule_id（blocker/high 阻断）；evidence 携 command/rc/session_id/error 证据；评审执行环境与任何响应、journal blob 零 token 明文、零摘要键、零 secret。
+- task.complete result 判别联合：{kind: "commit", sha: 完整 40hex}（managed/external 交付，accept 前校验 current_head 与 env_base）或 {kind: "out_of_band", reference: 非空 str, summary?: str}（仅 verify_only）；accept 后 completion_result 持久不可变——同 result 重入恢复，异 result 409。
+- 六 delivery actions 权限（服务为权威，transport 不复制 owner 判断）：complete＝root/assignee worker；deliver/reverify/wait/nudge/escalate＝root/任务 owner dispatcher；除 nudge/escalate 外 expected_version 必填 int（乐观 CAS）；wait_on 可选 null（清除登记）；deliver 的 base/reason 可选（non_ff 须携带 base 40hex）。
+- stale review/handoff：交付前当前 head/base 的 passed 证明被外部新组合 run superseded→409 state_conflict fail-closed 零外发（attest pinned 后重入恢复）；deliver 的 commit 与在案 handoff 不符→409 state_conflict 零状态改写（stale 确认拒绝）；complete result 与持久 completion_result 不符→409。"""
+
+
+def render_response_review_completion_markdown(catalog_document: dict) -> str:
+    """response/review/completion 出口面渲染器（Req: F359）：review 资源
+    全吸收（负向 probe 面）＋task 资源恰 complete/deliver/reverify/wait/
+    nudge/escalate 六动作（动作级白名单——task8 不混入）；版本/hash 按
+    子集重导（分流文档在全目录下逐字节稳定）。输入形同
+    catalog_document()，输出可 diff。"""
+    doc = _subset_document(catalog_document, ("review", "task"),
+                           allow={"task": _P2B_TASK_ACTIONS})
+    lines = [
+        "# Agora API v4 response/review/completion 出口面（生成文档）",
+        "",
+        "> 由 `agorad.api.catalog.render_response_review_completion_markdown(catalog_document)` 生成：版本、动作表（roles/scope/versioned/必填参数/schema）与错误映射节为目录单源投影，勿手改；「信封」与「response/review/交付出口语义」为静态规范段（非目录生成）。",
+        "",
+    ]
+    lines += _version_section(doc) + [""] + _ENVELOPE + [""]
+    lines += _action_table(doc) + [""] + _error_section()
+    lines += ["", "## response/review/交付出口语义（静态规范）", ""] + \
+        _P2B_SEMANTICS.splitlines()
     return "\n".join(lines) + "\n"

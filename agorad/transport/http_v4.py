@@ -5,7 +5,10 @@
 IdentityHttpV4＝身份面；TaskHttpV4（Req: F332）＝身份面＋task 8 动作
 （dispatch 不入 HTTP/MCP 面）；MessageHttpV4（Req: F336）＝叠加 message 5
 动作；WorkflowHttpV4（Req: F343）＝TaskHttpV4 子类叠加 workflow 2 只读
-动作。仅测试装配面（make_test_server）：不接生产入口、零第三方依赖。
+动作；P2BHttpV4（Req: F359）＝MessageHttpV4 子类叠加 review 4＋task 完成/
+交付 6＋workflow 2（终态目录恰 35 动作），可选注入 response 于
+message.create 落账后触发 ResponseWorkflow（UoW 外、稳定 op 去重）。
+仅测试装配面（make_test_server）：不接生产入口、零第三方依赖。
 """
 import dataclasses
 import http.server
@@ -14,6 +17,8 @@ import json
 from agorad.api import (API_VERSION, ActionSpec, ApiCatalog, ApiError,
                         failure, parse_request, success)
 from agorad.access.credential_files_v4 import SecretFileError
+from agorad.access.effect_runner import (RecoverableEffectError,
+                                         UnrecoverableEffectError)
 from agorad.model import TaskCreateSpec
 
 _S = {"type": "string"}
@@ -158,12 +163,73 @@ _WORKFLOW_ACTION_TABLE = tuple(
                 roles=roles, scope=s, request_schema=sch), h)
     for r, a, m, t, roles, s, sch, h in _WORKFLOW_SPECS)
 
+# P2B 出口面 12 动作（Req: F359）：roles＝真实服务闸投影（owner 判断归
+# 服务层，transport 不复制）——review.run/attest 与 deliver/reverify/
+# wait/nudge/escalate＝root/任务 owner dispatcher；complete＝root/
+# assignee worker；review/workflow get/list＝三角色 scope。
+_ROOT_OWNER = ("root", "dispatcher")
+_ROOT_WORKER = ("root", "worker")
+_SCHEMA_REVIEW_RUN = _schema("task_id", "head_sha", "base_sha",
+                             "expected_version", "mode", task_id=_S,
+                             head_sha=_S, base_sha=_S, expected_version=_I,
+                             mode=_S, command=_S)  # verify_only 亦须 ev int
+_SCHEMA_REVIEW_GET = _schema("review_id", review_id=_S)
+_SCHEMA_REVIEW_LIST = _schema("task_id", task_id=_S, mode=_S, state=_S,
+                              page_token=_S, limit=_I)
+_SCHEMA_REVIEW_ATTEST = _schema("task_id", "attestation",
+                                "expected_version", task_id=_S,
+                                attestation=_O, expected_version=_I)
+_SCHEMA_TASK_COMPLETE = _schema("task_id", "expected_version", "result",
+                                task_id=_S, expected_version=_I, result=_O)
+_SCHEMA_TASK_DELIVER = _schema("task_id", "expected_version", "outcome",
+                               "commit", task_id=_S, expected_version=_I,
+                               outcome=_S, commit=_S, base=_S, reason=_S)
+_SCHEMA_TASK_REVERIFY = _schema("task_id", "expected_version",
+                                task_id=_S, expected_version=_I)
+_SCHEMA_TASK_WAIT = _schema("task_id", "expected_version", task_id=_S,
+                            expected_version=_I, wait_on=_SN)
+_SCHEMA_TASK_NOTIFY = _schema("task_id", task_id=_S)  # nudge/escalate
+_P2B_SPECS = (
+    ("review", "attest", True, False, _ROOT_OWNER, "own",
+     _SCHEMA_REVIEW_ATTEST, "_h_review_attest"),
+    ("review", "get", False, False, _ANY, "own",
+     _SCHEMA_REVIEW_GET, "_h_review_get"),
+    ("review", "list", False, False, _ANY, "own",
+     _SCHEMA_REVIEW_LIST, "_h_review_list"),
+    ("review", "run", True, False, _ROOT_OWNER, "own",
+     _SCHEMA_REVIEW_RUN, "_h_review_run"),
+    ("task", "complete", True, False, _ROOT_WORKER, "own",
+     _SCHEMA_TASK_COMPLETE, "_h_task_complete"),
+    ("task", "deliver", True, False, _ROOT_OWNER, "own",
+     _SCHEMA_TASK_DELIVER, "_h_task_deliver"),
+    ("task", "escalate", True, False, _ROOT_OWNER, "own",
+     _SCHEMA_TASK_NOTIFY, "_h_task_escalate"),
+    ("task", "nudge", True, False, _ROOT_OWNER, "own",
+     _SCHEMA_TASK_NOTIFY, "_h_task_nudge"),
+    ("task", "reverify", True, False, _ROOT_OWNER, "own",
+     _SCHEMA_TASK_REVERIFY, "_h_task_reverify"),
+    ("task", "wait", True, False, _ROOT_OWNER, "own",
+     _SCHEMA_TASK_WAIT, "_h_task_wait"),
+)
+_P2B_ACTION_TABLE = tuple(
+    (ActionSpec(resource=r, action=a, entry=r, mutation=m, telemetry=t,
+                roles=roles, scope=s, request_schema=sch), h)
+    for r, a, m, t, roles, s, sch, h in _P2B_SPECS)
+
 
 def _task_wire(t):
     """TaskResource → wire dict（state 枚举转值、after 元组转列）。"""
     d = dataclasses.asdict(t)
     d["state"] = t.state.value
     d["after"] = list(t.after)
+    return d
+
+
+def _run_wire(r):
+    """WorkflowRun → wire dict（name/state 枚举转值）。"""
+    d = dataclasses.asdict(r)
+    d["name"] = r.name.value
+    d["state"] = r.state.value
     return d
 
 
@@ -537,6 +603,137 @@ class WorkflowHttpV4(TaskHttpV4):
                              name=p.get("name"), state=p.get("state"),
                              page_token=p.get("page_token"),
                              limit=p.get("limit", 20))
+
+
+class P2BHttpV4(MessageHttpV4):
+    """API v4 P2B 出口面（Req: F359）：MessageHttpV4 子类叠加 review 4＋
+    task 完成/交付 6＋workflow 2 同 catalog 注册（终态目录恰 35 动作）；
+    owner 闸归服务层，transport 恒透传 authenticate actor。可选注入
+    response：message.create 先完成 MailboxService.create（其 operation/
+    UoW 已结束），再以稳定 operation_id=response-<message_id> 驱动
+    ResponseWorkflow——仅捕 Recoverable/Unrecoverable 吞为成功（inbox
+    已提交是成功真源，outbox/run 经 workflow 面观察），稳定 op＋既有 run
+    去重零重复 outbox；未注入 response 行为不变。"""
+
+    def __init__(self, service, task_service, mailbox, review, completion,
+                 workflow_service, *, store, home, status_provider=None,
+                 response=None):
+        super().__init__(service, task_service, mailbox, store=store,
+                         home=home, status_provider=status_provider)
+        self._review = review
+        self._completion = completion
+        self._wfs = workflow_service
+        self._response = response
+        for spec, handler in _P2B_ACTION_TABLE + _WORKFLOW_ACTION_TABLE:
+            self.catalog.register(spec)
+            self._specs[(spec.resource, spec.action)] = spec
+            self._handlers[(spec.resource, spec.action)] = getattr(self,
+                                                                   handler)
+
+    def _h_message_create(self, spec, auth, req, token, session_id):
+        actor = self._actor(spec, req, auth)
+        result = self._mbox.create(actor["principal_id"], actor["role"],
+                                   req.params, req.operation_id)
+        if self._response is not None:  # Mailbox operation/UoW 已结束
+            try:
+                self._response.respond(result["id"],
+                                       f"response-{result['id']}")
+            except (RecoverableEffectError,
+                    UnrecoverableEffectError):  # outbox 状态经 workflow 面
+                pass
+        return result
+
+    def _h_review_run(self, spec, auth, req, token, session_id):
+        actor = self._actor(spec, req, auth)
+        p = req.params
+        return self._review.run(
+            p["task_id"], p["head_sha"], p["base_sha"],
+            p["expected_version"], p["mode"], req.operation_id,
+            command=p.get("command"),
+            actor_principal_id=actor["principal_id"],
+            actor_role=actor["role"])
+
+    def _h_review_get(self, spec, auth, req, token, session_id):
+        actor = self._actor(spec, req, auth)
+        return self._review.get(actor["principal_id"], actor["role"],
+                                req.params["review_id"])
+
+    def _h_review_list(self, spec, auth, req, token, session_id):
+        actor = self._actor(spec, req, auth)
+        p = req.params
+        return self._review.list(actor["principal_id"], actor["role"],
+                                 p["task_id"], mode=p.get("mode"),
+                                 state=p.get("state"),
+                                 page_token=p.get("page_token"),
+                                 limit=p.get("limit", 20))
+
+    def _h_review_attest(self, spec, auth, req, token, session_id):
+        actor = self._actor(spec, req, auth)
+        p = req.params
+        return self._review.attest(actor["principal_id"], actor["role"],
+                                   p["task_id"], p["attestation"],
+                                   p["expected_version"], req.operation_id)
+
+    def _h_task_complete(self, spec, auth, req, token, session_id):
+        actor = self._actor(spec, req, auth)
+        p = req.params
+        out = self._completion.complete(
+            actor["principal_id"], actor["role"], p["task_id"],
+            p["expected_version"], p["result"], req.operation_id)
+        return {"task": _task_wire(out["task"]),
+                "run": _run_wire(out["run"]),
+                "outcome": out["outcome"]}
+
+    def _h_task_deliver(self, spec, auth, req, token, session_id):
+        actor = self._actor(spec, req, auth)
+        p = req.params
+        return _task_wire(self._task.deliver(
+            actor["principal_id"], actor["role"], p["task_id"],
+            p["expected_version"], p["outcome"], commit=p["commit"],
+            base=p.get("base"), reason=p.get("reason"),
+            operation_id=req.operation_id))
+
+    def _h_task_reverify(self, spec, auth, req, token, session_id):
+        actor = self._actor(spec, req, auth)
+        p = req.params
+        out = self._task.reverify(actor["principal_id"], actor["role"],
+                                  p["task_id"], p["expected_version"],
+                                  req.operation_id)
+        return {"task": _task_wire(out["task"]),
+                "run": _run_wire(out["run"]),
+                "outcome": out["outcome"]}
+
+    def _h_task_wait(self, spec, auth, req, token, session_id):
+        actor = self._actor(spec, req, auth)
+        p = req.params
+        out = self._task.wait(actor["principal_id"], actor["role"],
+                              p["task_id"], p["expected_version"],
+                              p.get("wait_on"), req.operation_id)
+        return {"task": _task_wire(out["task"]),
+                "resolved": out["resolved"]}
+
+    def _h_task_nudge(self, spec, auth, req, token, session_id):
+        actor = self._actor(spec, req, auth)
+        return self._task.nudge(actor["principal_id"], actor["role"],
+                                req.params["task_id"], req.operation_id)
+
+    def _h_task_escalate(self, spec, auth, req, token, session_id):
+        actor = self._actor(spec, req, auth)
+        return self._task.escalate(actor["principal_id"], actor["role"],
+                                   req.params["task_id"], req.operation_id)
+
+    def _h_workflow_get(self, spec, auth, req, token, session_id):
+        actor = self._actor(spec, req, auth)
+        return self._wfs.get(actor["principal_id"], actor["role"],
+                             req.params["run_id"])
+
+    def _h_workflow_list(self, spec, auth, req, token, session_id):
+        actor = self._actor(spec, req, auth)
+        p = req.params
+        return self._wfs.list(actor["principal_id"], actor["role"],
+                              name=p.get("name"), state=p.get("state"),
+                              page_token=p.get("page_token"),
+                              limit=p.get("limit", 20))
 
 
 _MAX_BODY_BYTES = 4 * 1024 * 1024  # B 册 F1：畸形/超长 Content-Length 先闸
