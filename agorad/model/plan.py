@@ -21,6 +21,17 @@ class PlanState(Enum):
     ARCHIVED = "archived"
 
 
+def derive_plan_state(task_labels, mapped_keys) -> PlanState:
+    """读态派生纯 helper（Req: F367）：按已映射 task label 并集对照
+    content task label 集合——0 映射 draft、非空真子集 partially_applied、
+    全覆盖 applied；archived 短路归服务面（存储态仅 draft/archived）。"""
+    if not mapped_keys:
+        return PlanState.DRAFT
+    if mapped_keys >= set(task_labels):
+        return PlanState.APPLIED
+    return PlanState.PARTIALLY_APPLIED
+
+
 _RE_PLAN_ID = re.compile(r"pl-[0-9a-f]{16}\Z")
 _RE_APP_ID = re.compile(r"pa-[0-9a-f]{16}\Z")
 _RE_HASH = re.compile(r"[0-9a-f]{64}\Z")

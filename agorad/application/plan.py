@@ -1,15 +1,69 @@
-"""agorad.application.plan — Plan/PlanApplication 转换纯函数（Req:
-F366）。仅 plan_to_data/data_to_plan/application_to_data/data_to_
-application 四个转换；PlanService validation/apply 归后续任务（P3
-Task2/3），不在本模块占位，也不在 model/application __init__ 登记。
+"""agorad.application.plan — Plan 转换/校验/服务（Req: F366/F367）。
+
+F366 四转换纯函数不变；F367 增三公开纯 helper（validate_plan_content
+＝schema/DAG/normalize 唯一单源、validate_only、plan_content_hash）与
+PlanService create/get/list/update/archive（apply 归 Task3，tasks 即
+收；公开写全走 OperationService：幂等 canonical＋版本 CAS＋UoW 内
+_Fail 壳复核权限/state/version，漂移回滚零账）。store/tasks Protocol
+注入禁具体类。规则全录 docs/reqs/entries/F367.md。
 """
+import copy
 import dataclasses
+import hashlib
+import json
+import re
+import secrets
+import time
+from typing import Protocol, runtime_checkable
 
 from agorad.api import ApiError
-from agorad.model.plan import Plan, PlanApplication, PlanState
+from agorad.application.operation import OperationService
+from agorad.model import Role
+from agorad.model.plan import Plan, PlanApplication, PlanState, derive_plan_state
 
-__all__ = ["application_to_data", "data_to_application", "data_to_plan",
-           "plan_to_data"]
+__all__ = ["PlanService", "PlanStore", "application_to_data",
+           "data_to_application", "data_to_plan", "plan_content_hash",
+           "plan_to_data", "validate_only", "validate_plan_content"]
+
+_TOP_KEYS = ("tasks", "goals", "relations", "regress", "notes")
+_TASK_KEYS = frozenset(("label", "goal", "title", "execution", "verify",
+                        "delivery", "group"))
+_REL_KEYS = {"after": frozenset(("type", "from", "to")),
+             "serial": frozenset(("type", "tasks")),
+             "independent": frozenset(("type", "tasks"))}
+_RE_LABEL = re.compile(r"[A-Za-z0-9_-]+\Z")
+_RE_PLAN_TOKEN = re.compile(r"pl-[0-9a-f]{16}\Z")  # 分页 token＝末 id
+
+
+def _invalid(message: str) -> ApiError:
+    return ApiError(code="invalid_argument", message=message)
+
+
+class _Fail(Exception):
+    """mutate 内拒绝壳：frozen ApiError 不可穿 contextlib CM（同 task）。"""
+
+    def __init__(self, err: ApiError):
+        super().__init__(err.message)
+        self.err = err
+
+
+@runtime_checkable
+class PlanStore(Protocol):
+    """plan 持久化最小面（真实存储同形子集，实例注入）。"""
+
+    def uow(self): ...
+    def get_plan_v4(self, plan_id): ...
+    def plans_v4_all(self): ...
+    def put_plan_v4(self, data) -> dict: ...
+    def plan_applications_v4_all(self): ...
+
+
+@runtime_checkable
+class PlanTasks(Protocol):
+    """task 面注入：Task3 apply 首行断言非 None；本单只收不调。"""
+
+
+# ---- F366 转换纯函数（原样保留）----
 
 
 def plan_to_data(p: Plan) -> dict:
@@ -21,8 +75,7 @@ def plan_to_data(p: Plan) -> dict:
 
 
 def data_to_plan(d: dict) -> Plan:
-    """store dict → Plan（缺键/错型/未知 state 值一律折 ApiError——
-    错误单源，Task2/3 服务面按 ApiError 映射 4xx）。"""
+    """store dict → Plan（缺键/错型/未知 state 值一律折 ApiError）。"""
     try:
         return Plan(
             id=d["id"], type=d["type"], version=d["version"],
@@ -37,8 +90,7 @@ def data_to_plan(d: dict) -> Plan:
 
 
 def application_to_data(a: PlanApplication) -> dict:
-    """PlanApplication → store dict（对象头 version 恒 1 归 store，data
-    无 version 键）。"""
+    """PlanApplication → store dict（对象头 version 恒 1 归 store）。"""
     return dataclasses.asdict(a)
 
 
@@ -56,3 +108,448 @@ def data_to_application(d: dict) -> PlanApplication:
         raise ApiError(code="invalid_argument",
                        message=f"plan application data 形状不符: "
                                f"{exc}") from exc
+
+
+# ---- F367 纯 helper：content schema/DAG/normalize/only/hash ----
+
+
+def _label(value, seen, ns):
+    """label 闸：[A-Za-z0-9_-]+ 且 ns 命名空间内唯一。"""
+    if not isinstance(value, str) or not _RE_LABEL.fullmatch(value):
+        raise _invalid(f"{ns} label 非法: {value!r}")
+    if value in seen:
+        raise _invalid(f"{ns} label 重复: {value}")
+    seen.add(value)
+
+
+def _str_key(it, key):
+    if not isinstance(it[key], str):
+        raise _invalid(f"{key} 须 str: {it[key]!r}")
+
+
+def _tasks(items):
+    seen = set()
+    out = []
+    for it in items:
+        if not isinstance(it, dict) or set(it) != _TASK_KEYS:
+            raise _invalid("tasks item 恰七键 label/goal/title/execution/"
+                           "verify/delivery/group")
+        _label(it["label"], seen, "task")
+        for key in ("goal", "title", "group"):
+            _str_key(it, key)  # 自由 str，不与 goals label 交叉解析
+        for key in ("execution", "verify", "delivery"):
+            if not isinstance(it[key], dict):
+                raise _invalid(f"tasks.{it['label']}.{key} 须 dict"
+                               "（逐任务深校验归 apply）")
+        out.append(copy.deepcopy(it))
+    return out
+
+
+def _goals(items):
+    seen = set()
+    out = []
+    for it in items:
+        if not isinstance(it, dict) or set(it) != {"label", "text"}:
+            raise _invalid("goals item 恰两键 label/text")
+        _label(it["label"], seen, "goal")
+        _str_key(it, "text")
+        out.append(copy.deepcopy(it))
+    return out
+
+
+def _acyclic(edges):
+    """after 边环检测（Kahn）；serial/independent 不建边不参与环。"""
+    indeg, adj = {}, {}
+    for f, t in edges:
+        adj.setdefault(f, []).append(t)
+        indeg[t] = indeg.get(t, 0) + 1
+        indeg.setdefault(f, indeg.get(f, 0))
+    stack = [n for n, d in indeg.items() if d == 0]
+    seen = 0
+    while stack:
+        n = stack.pop()
+        seen += 1
+        for m in adj.get(n, ()):
+            indeg[m] -= 1
+            if indeg[m] == 0:
+                stack.append(m)
+    if seen != len(indeg):
+        raise _invalid("after 边成环")
+
+
+def _relations(items, labels):
+    edges, out = [], []
+    for it in items:
+        if not isinstance(it, dict):
+            raise _invalid("relations item 须 dict")
+        rtype = it.get("type")
+        if rtype not in _REL_KEYS:
+            raise _invalid(f"relation type 非法: {rtype!r}")
+        if set(it) != _REL_KEYS[rtype]:
+            raise _invalid(f"{rtype} 恰键 {sorted(_REL_KEYS[rtype])}")
+        if rtype == "after":
+            for ref in (it["from"], it["to"]):
+                if not isinstance(ref, str) or ref not in labels:
+                    raise _invalid(f"after 引用未知 task: {ref!r}")
+            if it["from"] == it["to"]:
+                raise _invalid("after from/to 须互异")
+            edge = (it["from"], it["to"])
+            if edge in edges:
+                raise _invalid(f"after 重复边: {edge[0]}->{edge[1]}")
+            edges.append(edge)
+        else:  # serial/independent：至少 2 互异已知 label，与 after
+            # 矛盾不额外拒；序列内次序保留（次序语义）
+            seq = it["tasks"]
+            if (not isinstance(seq, list)
+                    or not all(isinstance(x, str) for x in seq)):
+                raise _invalid(f"{rtype}.tasks 须 list[str]")
+            if len(set(seq)) != len(seq) or len(seq) < 2:
+                raise _invalid(f"{rtype}.tasks 须至少 2 个互异 label")
+            for ref in seq:
+                if ref not in labels:
+                    raise _invalid(f"{rtype} 引用未知 task: {ref!r}")
+        out.append({k: (list(v) if isinstance(v, list) else v)
+                    for k, v in it.items()})
+    _acyclic(edges)
+    return out
+
+
+def _regress(items, labels):
+    seen, out = set(), []
+    for it in items:
+        if not isinstance(it, dict) or set(it) != {"label", "task"}:
+            raise _invalid("regress item 恰两键 label/task")
+        _label(it["label"], seen, "regress")
+        if not isinstance(it["task"], str) or it["task"] not in labels:
+            raise _invalid(f"regress.task 引用未知 task: {it['task']!r}")
+        out.append(copy.deepcopy(it))
+    return out
+
+
+def _notes(items):
+    out = []
+    for it in items:
+        if not isinstance(it, dict) or set(it) != {"type", "text"}:
+            raise _invalid("notes item 恰两键 type/text")
+        if not isinstance(it["type"], str) or not it["type"]:
+            raise _invalid(f"notes.type 须非空 str: {it['type']!r}")
+        _str_key(it, "text")
+        out.append(copy.deepcopy(it))
+    return out
+
+
+def validate_plan_content(content) -> dict:
+    """content 校验＋normalize（Req: F367 唯一单源：hash/apply 共用）。
+    恰五键且均 list；label 三命名空间各自唯一且 [A-Za-z0-9_-]+；引用
+    全解析到 task label；after 自环/重复边/环拒；返回 normalized（顶
+    层五列表规范化排序，深拷贝与输入隔离）。"""
+    if not isinstance(content, dict):
+        raise _invalid("content 须 dict")
+    if set(content) != set(_TOP_KEYS):
+        raise _invalid("content 恰五键 tasks/goals/relations/regress/notes")
+    for key in _TOP_KEYS:
+        if not isinstance(content[key], list):
+            raise _invalid(f"content.{key} 须 list")
+    tasks = _tasks(content["tasks"])
+    labels = {t["label"] for t in tasks}
+    normalized = {
+        "tasks": sorted(tasks, key=lambda t: t["label"]),
+        "goals": sorted(_goals(content["goals"]), key=lambda g: g["label"]),
+        "relations": sorted(_relations(content["relations"], labels),
+                            key=lambda r: json.dumps(r, sort_keys=True,
+                                                     ensure_ascii=False)),
+        "regress": sorted(_regress(content["regress"], labels),
+                          key=lambda r: r["label"]),
+        "notes": sorted(_notes(content["notes"]),
+                        key=lambda n: (n["type"], n["text"])),
+    }
+    try:  # JSON 往返预闸（store 同闸前置）：dumps 容 tuple 折 array，
+        # 故加 loads 比对；set/NaN 直接拒
+        raw = json.dumps(normalized, ensure_ascii=False, allow_nan=False)
+        if json.loads(raw) != normalized:
+            raise ValueError("content 须 JSON 往返不变")
+    except (TypeError, ValueError) as exc:
+        raise _invalid(f"content 含非 JSON 值: {exc}") from exc
+    return normalized
+
+
+def validate_only(content, only) -> list:
+    """only 校验：规范化排序去重、非空、label 均存在，返回 sorted
+    labels；依赖闭包/已 apply 豁免判断归 Task3。"""
+    labels = {t["label"] for t in validate_plan_content(content)["tasks"]}
+    if not isinstance(only, list) or not only:
+        raise _invalid("only 须非空 list[str]")
+    for ref in only:
+        if not isinstance(ref, str):
+            raise _invalid(f"only 须 list[str]: {ref!r}")
+        if ref not in labels:
+            raise _invalid(f"only 引用未知 task: {ref!r}")
+    return sorted(set(only))
+
+
+def plan_content_hash(content, scope) -> str:
+    """content hash（单源）：normalize＋sorted scope canonical 序列化
+    取 sha256，小写 64 hex。"""
+    if (not isinstance(scope, list)
+            or not all(isinstance(x, str) for x in scope)):
+        raise _invalid("scope 须 list[str]")
+    payload = json.dumps({"content": validate_plan_content(content),
+                          "scope": sorted(scope)},
+                         sort_keys=True, separators=(",", ":"),
+                         ensure_ascii=False, allow_nan=False)
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+# ---- F367 PlanService：create/get/list/update/archive ----
+
+
+class PlanService:
+    """plan 入口（公开写经 OperationService；apply 归 Task3）。存储
+    state 仅 draft/archived：create/update 写 draft、archive 写
+    archived；读态派生（0 映射 draft/非空真子集 partially_applied/
+    全覆盖 applied，archived 短路）。"""
+
+    def __init__(self, store: PlanStore, operations: OperationService, *,
+                 tasks: PlanTasks = None, clock=None):
+        self._store = store
+        self._operations = operations
+        self._tasks = tasks  # Task3 apply 首行断言非 None；本单只收不调
+        self._clock = clock or (lambda: int(time.time() * 1000))
+
+    @staticmethod
+    def _role(role):
+        if isinstance(role, Role):
+            return role
+        try:
+            return Role(role)
+        except ValueError:
+            raise _invalid(f"未知 role: {role!r}") from None
+
+    @staticmethod
+    def _seg(principal_id, name="principal_id"):
+        if not isinstance(principal_id, str) or not principal_id:
+            raise _invalid(f"{name} 须非空 str")
+        return principal_id
+
+    @staticmethod
+    def _op_id(operation_id):
+        if not isinstance(operation_id, str) or not operation_id \
+                or ":" in operation_id:
+            # ':' 禁入——store operation ident 段保留分隔符（单射不变量）
+            raise _invalid("operation_id 须非空 str 且不含 ':'")
+        return operation_id
+
+    @staticmethod
+    def _int_version(expected_version):
+        if type(expected_version) is not int:
+            raise _invalid("expected_version 须 int（bool 拒）")
+        return expected_version
+
+    def _execute(self, action, actor, operation_id, payload,
+                 expected_version, current_version, mutate) -> dict:
+        """公开写统一管道：同 op 重放返首结果；mutate 内拒绝壳转真
+        ApiError（事务已回滚）。"""
+        try:
+            out = self._operations.execute(
+                action=action, principal_id=actor,
+                operation_id=operation_id, payload=payload,
+                expected_version=expected_version,
+                current_version=current_version, mutate=mutate)
+        except _Fail as f:  # 窗内漂移（CAS 失守面）
+            raise f.err from None
+        return out.result
+
+    @staticmethod
+    def _new_plan_id():
+        return "pl-" + secrets.token_hex(8)
+
+    def _write_perm(self, actor, role, row):
+        """写权限：root／owner dispatcher（create 传 row=None——creator
+        即 actor）；worker/foreign dispatcher 拒。"""
+        if role is Role.ROOT:
+            return
+        if role is Role.DISPATCHER and (
+                row is None or row["created_by_principal_id"] == actor):
+            return
+        raise ApiError(code="unauthorized",
+                       message="plan 仅 root/owner dispatcher 可操作")
+
+    def _derived(self, row):
+        """读态派生：archived 短路；否则当前 version 的 application
+        task_map 键并集对照 task label 集。"""
+        if row["state"] == PlanState.ARCHIVED.value:
+            return {**row, "state": PlanState.ARCHIVED.value}
+        labels = {t["label"] for t in row["content"]["tasks"]}
+        mapped = set()
+        for a in self._store.plan_applications_v4_all():
+            if a["plan_id"] == row["id"] \
+                    and a["plan_version"] == row["version"]:
+                mapped.update(a["task_map"])
+        return {**row, "state": derive_plan_state(labels, mapped).value}
+
+    def create(self, actor_principal_id, actor_role, content,
+               operation_id) -> dict:
+        """建 draft plan：id 服务生成 pl-<16hex> 撞既有 fail-closed。"""
+        actor = self._seg(actor_principal_id)
+        role = self._role(actor_role)
+        self._op_id(operation_id)
+        validate_plan_content(content)  # 预读全量校验（零 operation）
+        self._write_perm(actor, role, None)
+        return self._execute(
+            "plan_create", actor, operation_id, {"content": content},
+            None, lambda: None,
+            lambda: self._create_mutate(actor, role, content))
+
+    def _create_mutate(self, actor, role, content):
+        self._write_perm(actor, role, None)  # UoW 内权限重跑
+        normalized = validate_plan_content(content)  # UoW 内重跑 lint/DAG
+        new_id = self._new_plan_id()
+        if self._store.get_plan_v4(new_id) is not None:  # 撞既有 fail-closed
+            raise _Fail(ApiError(code="conflict",
+                                 message=f"plan id 撞既有: {new_id}"))
+        now = self._clock()
+        p = Plan(id=new_id, type="plan", version=0, state=PlanState.DRAFT,
+                 content=normalized, created_by_principal_id=actor,
+                 created_at_ms=now, updated_at_ms=now, archived_at_ms=None)
+        return self._store.put_plan_v4(plan_to_data(p))
+
+    def get(self, actor_principal_id, actor_role, plan_id) -> dict | None:
+        """缺席/foreign dispatcher/worker 同形 null；owner/root 返派生。"""
+        actor = self._seg(actor_principal_id)
+        role = self._role(actor_role)
+        self._seg(plan_id, "plan_id")
+        row = self._store.get_plan_v4(plan_id)
+        if row is None or not self._can_read(actor, role, row):
+            return None
+        return self._derived(row)
+
+    def _can_read(self, actor, role, row):
+        if role is Role.ROOT:
+            return True
+        return role is Role.DISPATCHER \
+            and row["created_by_principal_id"] == actor
+
+    def list(self, actor_principal_id, actor_role, page_token=None,
+             limit=20) -> dict:
+        """root 全量/dispatcher 仅 own/worker 空页；id 升序 keyset 分页
+        （page_token＝末 id，limit 1..50）；items state 为派生态。"""
+        actor = self._seg(actor_principal_id)
+        role = self._role(actor_role)
+        if type(limit) is not int or not 1 <= limit <= 50:
+            raise _invalid("limit 须 int 1..50（bool 拒）")
+        if page_token is not None and (
+                not isinstance(page_token, str)
+                or not _RE_PLAN_TOKEN.fullmatch(page_token)):
+            raise _invalid("page_token 须 pl-<16hex> 形末 id 串")
+        if role is Role.WORKER:
+            return {"items": [], "next_page_token": None}
+        rows = self._store.plans_v4_all()
+        if role is Role.DISPATCHER:
+            rows = [r for r in rows
+                    if r["created_by_principal_id"] == actor]
+        if page_token is not None:  # keyset：严格排在 token id 之后
+            rows = [r for r in rows if r["id"] > page_token]
+        page = rows[:limit]
+        return {"items": [self._derived(r) for r in page],
+                "next_page_token":
+                    page[-1]["id"] if len(rows) > limit else None}
+
+    def update(self, actor_principal_id, actor_role, plan_id, patch,
+               expected_version, operation_id) -> dict:
+        """sparse merge 逐键整体替换→全量校验预读＋UoW 重跑；内容变
+        化新 version 存 draft；逻辑无变化零 operation 零写零 bump；
+        archived 拒；stale 走 OperationService version_conflict。"""
+        actor = self._seg(actor_principal_id)
+        role = self._role(actor_role)
+        self._op_id(operation_id)
+        self._int_version(expected_version)
+        self._seg(plan_id, "plan_id")
+        if not isinstance(patch, dict) or not patch:
+            raise _invalid("patch 须非空 dict")
+        unknown = set(patch) - set(_TOP_KEYS)
+        if unknown:
+            raise _invalid(f"patch 未知顶层键: {sorted(unknown)}")
+        row = self._store.get_plan_v4(plan_id)
+        if row is None:
+            raise ApiError(code="not_found",
+                           message=f"plan 不存在: {plan_id}")
+        self._write_perm(actor, role, row)
+        if row["state"] == PlanState.ARCHIVED.value:
+            raise ApiError(code="state_conflict",
+                           message=f"plan {plan_id} 已 archived——update 拒")
+        merged = validate_plan_content({**row["content"], **patch})
+        if merged == row["content"]:  # 逻辑无变化：零 operation 零写
+            return self._derived(row)
+        return self._execute(
+            "plan_update", actor, operation_id,
+            {"plan_id": plan_id, "patch": patch}, expected_version,
+            lambda: self._store.get_plan_v4(plan_id)["version"],
+            lambda: self._update_mutate(actor, role, plan_id, patch,
+                                        expected_version))
+
+    def _update_mutate(self, actor, role, plan_id, patch, expected_version):
+        cur = self._store.get_plan_v4(plan_id)  # mutate 权威读
+        if cur is None:
+            raise _Fail(ApiError(code="not_found",
+                                 message=f"plan 不存在: {plan_id}")) from None
+        self._recheck(actor, role, cur, expected_version)
+        merged = validate_plan_content({**cur["content"], **patch})
+        p = Plan(id=plan_id, type="plan", version=0, state=PlanState.DRAFT,
+                 content=merged,
+                 created_by_principal_id=cur["created_by_principal_id"],
+                 created_at_ms=cur["created_at_ms"],
+                 updated_at_ms=self._clock(), archived_at_ms=None)
+        return self._store.put_plan_v4(plan_to_data(p))
+
+    def _recheck(self, actor, role, cur, expected_version):
+        """UoW 内复核 version/权限/state：漂移 fail-closed 回滚零账。"""
+        if cur["version"] != expected_version:  # 版本复核漂移零账
+            raise _Fail(ApiError(
+                code="version_conflict",
+                message=f"版本漂移: expected={expected_version} "
+                        f"current={cur['version']}")) from None
+        try:
+            self._write_perm(actor, role, cur)
+            if cur["state"] == PlanState.ARCHIVED.value:
+                raise ApiError(code="state_conflict",
+                               message=f"plan {cur['id']} 窗内漂移 "
+                                       "archived——回滚零账")
+        except ApiError as err:
+            raise _Fail(err) from None
+
+    def archive(self, actor_principal_id, actor_role, plan_id,
+                expected_version, operation_id) -> dict:
+        """已 archived 幂等返当前资源（零 operation 零写零 bump，版本
+        不校验）；draft→plan_archive bump 写 archived+archived_at_ms。"""
+        actor = self._seg(actor_principal_id)
+        role = self._role(actor_role)
+        self._op_id(operation_id)
+        self._int_version(expected_version)
+        self._seg(plan_id, "plan_id")
+        row = self._store.get_plan_v4(plan_id)
+        if row is None:
+            raise ApiError(code="not_found",
+                           message=f"plan 不存在: {plan_id}")
+        self._write_perm(actor, role, row)
+        if row["state"] == PlanState.ARCHIVED.value:  # 幂等：零 operation 零写
+            return self._derived(row)
+        return self._execute(
+            "plan_archive", actor, operation_id, {"plan_id": plan_id},
+            expected_version,
+            lambda: self._store.get_plan_v4(plan_id)["version"],
+            lambda: self._archive_mutate(actor, role, plan_id,
+                                         expected_version))
+
+    def _archive_mutate(self, actor, role, plan_id, expected_version):
+        cur = self._store.get_plan_v4(plan_id)  # mutate 权威读
+        if cur is None:
+            raise _Fail(ApiError(code="not_found",
+                                 message=f"plan 不存在: {plan_id}")) from None
+        self._recheck(actor, role, cur, expected_version)
+        now = self._clock()
+        p = Plan(id=plan_id, type="plan", version=0,
+                 state=PlanState.ARCHIVED, content=cur["content"],
+                 created_by_principal_id=cur["created_by_principal_id"],
+                 created_at_ms=cur["created_at_ms"], updated_at_ms=now,
+                 archived_at_ms=now)
+        return self._store.put_plan_v4(plan_to_data(p))

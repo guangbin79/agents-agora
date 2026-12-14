@@ -14,16 +14,15 @@ import re
 import types
 import unittest
 
+from agorad.api import ApiError
 from agorad.application.plan import (
     application_to_data,
     data_to_application,
     data_to_plan,
     plan_to_data,
 )
-from agorad.model.plan import Plan, PlanApplication, PlanState
-
-from agorad.api import ApiError
 from agorad.gitstore import GitStore, NoActiveUnitOfWork, StorageError
+from agorad.model.plan import Plan, PlanApplication, PlanState
 from tests import v3_harness as harness
 
 STATES = ("draft", "partially_applied", "applied", "archived")
@@ -537,16 +536,21 @@ class TestConverters(unittest.TestCase):
         self.assertEqual(data_to_application(d).task_map, a.task_map)
         self.assertEqual(data_to_application(d).scope, a.scope)
 
-    def test_module_surface_four_functions_only(self):  # Req: F366
+    def test_module_surface_four_functions_only(self):  # Req: F366/F367
         import agorad.application.plan as m
         funcs = {n for n, v in vars(m).items()
                  if isinstance(v, types.FunctionType)
-                 and getattr(v, "__module__", None) == m.__name__}
+                 and getattr(v, "__module__", None) == m.__name__
+                 and not n.startswith("_")}  # 公开面（F367 私有 helper 不计）
         self.assertEqual(
             funcs, {"plan_to_data", "data_to_plan", "application_to_data",
-                    "data_to_application"})  # 恰 4 个转换纯函数
-        for n in vars(m):  # 无 PlanService 占位
-            self.assertNotIn("Service", n)
+                    "data_to_application", "validate_plan_content",
+                    "validate_only", "plan_content_hash"})
+        # 4 转换＋3 helper（F367 surface 更新）
+        services = {n for n, v in vars(m).items()
+                    if isinstance(v, type) and n.endswith("Service")
+                    and getattr(v, "__module__", None) == m.__name__}
+        self.assertEqual(services, {"PlanService"})  # 服务恰 PlanService
 
     def test_not_registered_in_inits(self):  # Req: F366
         import agorad.application
