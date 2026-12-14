@@ -908,6 +908,44 @@ def _v4_wiki_from_data(d) -> dict:
     return d
 
 
+# ---- Req: F372——v4 repo 注册全版本快照族（内联契约校验，禁 import
+# agorad.model；id→{store_version:data} 全版本驻留；独立族
+# objects/v4-repos，无 tombstone/delete 面——历史不可变追加）----
+
+_V4_REPO_KEYS = ("id", "type", "path", "dormant", "version",
+                 "created_at_ms", "updated_at_ms")
+
+
+def _v4_repo_from_data(d) -> dict:
+    """canonical v4 repo data → 记录 dict（写入/重放/读侧同闸
+    fail-closed；七键恰一、未知键拒；type 恒 repo、id rp-<16hex> 且＝
+    sha256(path)[:16]、path 须 canonical 绝对路径（isabs＋normpath 恒
+    等——canonical 即词法折叠形）、dormant 严格 bool、version/时间戳
+    int bool 拒）。"""
+    if not isinstance(d, dict) or set(d) != set(_V4_REPO_KEYS):
+        raise ValueError("v4 repo 字段不符（必填缺席或未知键）")
+    if d["type"] != "repo":
+        raise ValueError(f"v4 repo type 恒 'repo': {d['type']!r}")
+    if not isinstance(d["id"], str) \
+            or not re.fullmatch(r"rp-[0-9a-f]{16}", d["id"]):
+        raise ValueError("v4 repo id 须形如 rp-<16hex>")
+    path = d["path"]
+    if (not isinstance(path, str) or not path or not os.path.isabs(path)
+            or os.path.normpath(path) != path):
+        raise ValueError("v4 repo path 须 canonical 绝对路径")
+    if d["id"] != "rp-" + hashlib.sha256(
+            path.encode("utf-8")).hexdigest()[:16]:
+        raise ValueError("v4 repo id 与 path 摘要不符")
+    if type(d["dormant"]) is not bool:
+        raise ValueError("v4 repo dormant 须严格 bool")
+    for k in ("version", "created_at_ms", "updated_at_ms"):
+        if type(d[k]) is not int:
+            raise ValueError(f"v4 repo {k} 须 int（bool 拒）")
+    if d["version"] < 0:
+        raise ValueError("v4 repo version 须非负 int")
+    return d
+
+
 def _cred_reg_from_data(d) -> dict | None:
     """canonical 凭据 data → 注册面 dict（tombstone→None）；错型/坏摘要
     形态抛错（重放面 fail-closed，Req: F151）。"""
@@ -982,6 +1020,8 @@ _RE_V4_PLANAPP = re.compile(
     rf"^objects/v4-plan-applications/{_H}/(?P<id>.+)\.json$")
 _RE_V4_WIKI = re.compile(
     rf"^objects/v4-wiki-pages/{_H}/(?P<id>.+)/(?P<v>[0-9]{{20}})\.json$")
+_RE_V4_REPO = re.compile(
+    rf"^objects/v4-repos/{_H}/(?P<id>.+)/(?P<v>[0-9]{{20}})\.json$")
 
 # Req: F315——v4 四版本族（重放统一折叠；kind 即对象头 kind）
 _V4_FAMILIES = ((_RE_V4_PRINCIPAL, "v4_principal", _v4_principal_from_data),
@@ -1022,7 +1062,7 @@ def _empty_state():
             "v4_msg_tombs": {}, "v4_workflow_runs": {}, "v4_reviews": {},
             "v4_timers": {}, "v4_approvals": {},
             "v4_plans": {}, "v4_plan_applications": {},
-            "v4_wiki_pages": {}}
+            "v4_wiki_pages": {}, "v4_repos": {}}
 
 
 class GitStore:
@@ -1276,6 +1316,7 @@ class GitStore:
         v4_plans = {}
         v4_plan_apps = {}
         v4_wiki = {}
+        v4_repos = {}
         metas, bodies, events, txs = {}, {}, {}, {}
         obj_seqs = []
         for path, sha in entries.items():
@@ -1543,6 +1584,20 @@ class GitStore:
                     bad(path, "v4_wiki_page data id/version 与路径不符")
                 v4_wiki.setdefault(m["id"], {})[int(m["v"])] = ent
                 continue
+            m = _RE_V4_REPO.match(path)
+            if m:  # Req: F372 v4 repo 注册全版本族（同 v4_task 款，data
+                # id/version 与路径一致性 fail-closed；无 tombstone 面）
+                obj = checked(obj_of(sha, path), path, "v4_repo",
+                              m["id"], int(m["v"]), m.group(1))
+                obj_seqs.append(obj["seq"])
+                try:
+                    ent = _v4_repo_from_data(obj["data"])
+                except (TypeError, KeyError, ValueError) as exc:
+                    bad(path, f"v4_repo 实体还原失败: {exc}")
+                if ent["id"] != m["id"] or ent["version"] != int(m["v"]):
+                    bad(path, "v4_repo data id/version 与路径不符")
+                v4_repos.setdefault(m["id"], {})[int(m["v"])] = ent
+                continue
             v4m = next(((kind, m, parse)
                         for rex, kind, parse in _V4_FAMILIES
                         if (m := rex.match(path))), None)
@@ -1660,7 +1715,7 @@ class GitStore:
                       "v4_approvals": v4_approvals,
                       "v4_plans": v4_plans,
                       "v4_plan_applications": v4_plan_apps,
-                      "v4_wiki_pages": v4_wiki}
+                      "v4_wiki_pages": v4_wiki, "v4_repos": v4_repos}
         for key, top in (("message", max(messages, default=0)),
                          ("event", max(events, default=0)),
                          ("artifact", max(artifacts, default=0)),
@@ -1700,6 +1755,9 @@ class GitStore:
         for wid, vers in v4_wiki.items():  # Req: F371 全版本驻留高水位
             k = ("v4_wiki_page", str(wid))
             self._vhwm[k] = max(self._vhwm.get(k, 0), max(vers))
+        for rid, vers in v4_repos.items():  # Req: F372 全版本驻留高水位
+            k = ("v4_repo", str(rid))
+            self._vhwm[k] = max(self._vhwm.get(k, 0), max(vers))
         # plan application 无版本族：无 vhwm（幂等按载荷判定，不派号）
 
     # ---- UoW（单一写者＋守卫＋overlay）----
@@ -1723,7 +1781,8 @@ class GitStore:
                         "v4_msg_tombs": {}, "v4_workflow_runs": {},
                         "v4_reviews": {}, "v4_timers": {},
                         "v4_approvals": {}, "v4_plans": {},
-                        "v4_plan_applications": {}, "v4_wiki_pages": {}}
+                        "v4_plan_applications": {}, "v4_wiki_pages": {},
+                        "v4_repos": {}}
             self._owner = threading.get_ident()
             try:
                 self._install_guard()
@@ -1842,6 +1901,9 @@ class GitStore:
                     f"{_safe(ident)}.json")
         if kind == "v4_wiki_page":
             return (f"objects/v4-wiki-pages/{_bucket(_safe(ident))}/"
+                    f"{_safe(ident)}/{_v(version)}.json")
+        if kind == "v4_repo":
+            return (f"objects/v4-repos/{_bucket(_safe(ident))}/"
                     f"{_safe(ident)}/{_v(version)}.json")
         if kind == "artifact":
             return f"objects/artifacts/{_bucket(ident)}/{_v(ident)}.json"
@@ -1985,6 +2047,12 @@ class GitStore:
                     **s["v4_wiki_pages"].get(wid, {}), **vers}
         else:
             ns["v4_wiki_pages"] = s["v4_wiki_pages"]
+        if ov["v4_repos"]:  # Req: F372 同 v4_task 款按 repo id 逐版本合并
+            ns["v4_repos"] = dict(s["v4_repos"])
+            for rid, vers in ov["v4_repos"].items():
+                ns["v4_repos"][rid] = {**s["v4_repos"].get(rid, {}), **vers}
+        else:
+            ns["v4_repos"] = s["v4_repos"]
         self._snap = ns
 
     # ---- 标识符/版本分配（高水位只升不降）----
@@ -3137,6 +3205,86 @@ class GitStore:
             return None
         ent = self._v4_wiki_versions_view(page_id).get(version)
         return self._v4_wiki_checked(ent) if ent is not None else None
+
+    # ---- Req: F372——v4 repo 注册全版本快照面（同 v4_wiki 款；无
+    # tombstone/delete 面——历史不可变追加；读侧同闸 fail-closed：
+    # 契约复验不符 StorageError——put 闸单源 _v4_repo_from_data）----
+
+    def _v4_repo_versions_view(self, rid):
+        """committed∪overlay 按 store_version 合并（overlay 同版本优先）。"""
+        merged = dict(self._snap["v4_repos"].get(rid, {}))
+        if self._in_uow():
+            merged.update(self._ov["v4_repos"].get(rid, {}))
+        return merged
+
+    def _v4_repo_checked(self, ent) -> dict:
+        """读侧同闸：契约复验不符抛 StorageError（播种毒行 fail-closed），
+        过闸深拷贝。"""
+        try:
+            _v4_repo_from_data(ent)
+        except ValueError as exc:
+            raise StorageError(f"v4 repo 读侧校验不符: {exc}") from None
+        return copy.deepcopy(ent)
+
+    def put_repo_v4(self, data) -> dict:
+        """v4 repo 快照入账：id 由 application 派生（rp-<16hex> 与 path
+        摘要绑定校验在契约内联）、version=0＝待分配（非 0/错型拒），store
+        派正 int 版本覆盖输出；契约内联校验（写入/重放同闸 fail-closed），
+        历史不可变追加，弃单/CAS 跳号可接受、同 repo 不重号。"""
+        self._require_uow()
+        if (not isinstance(data, dict) or type(data.get("version")) is not int
+                or data["version"] != 0):
+            raise StorageError("data 须完整 dict 且 version=0"
+                               "（版本由 store 分配，非 0 拒）")
+        try:  # 深拷贝与契约同闸＋JSON 往返不变（同 put_wiki_page_v4 口径）
+            stored = copy.deepcopy(data)
+            _v4_repo_from_data(stored)
+            raw = json.dumps(stored, ensure_ascii=False,
+                             sort_keys=True).encode("utf-8")  # 同 _obj_bytes
+            if json.loads(raw) != stored:
+                raise ValueError("v4 repo data 须 JSON 往返不变")
+        except (TypeError, ValueError) as exc:
+            raise StorageError(str(exc))
+        rid = _v4_seg(stored["id"])
+        cur = self._v4_repo_versions_view(rid)
+        fv = max(cur, default=0)
+        v = self._alloc_version("v4_repo", rid, fv)
+        stored["version"] = v
+        self._ov["v4_repos"].setdefault(rid, {})[v] = stored
+        self._ov["writes"].append(_Write("put_repo_v4", "v4_repo",
+                                         rid, v, stored, from_version=fv))
+        return copy.deepcopy(stored)
+
+    def get_repo_v4(self, repo_id):
+        """最新版本快照（max(version)，读侧同闸＋深拷贝）；缺席 None。"""
+        vers = self._v4_repo_versions_view(repo_id)
+        if not vers:
+            return None
+        return self._v4_repo_checked(vers[max(vers)])
+
+    def repos_v4_all(self):
+        """每 repo 最新版本投影（id 排序，读侧同闸＋深拷贝）。"""
+        merged = dict(self._snap["v4_repos"])
+        if self._in_uow():
+            for rid, vers in self._ov["v4_repos"].items():
+                merged[rid] = {**merged.get(rid, {}), **vers}
+        return [self._v4_repo_checked(merged[rid][max(merged[rid])])
+                for rid in sorted(merged)]
+
+    def repo_v4_versions(self, repo_id):
+        """历史索引投影（version/dormant/updated_at_ms 升序）。"""
+        vers = self._v4_repo_versions_view(repo_id)
+        return [{"version": v, "dormant": vers[v]["dormant"],
+                 "updated_at_ms": vers[v]["updated_at_ms"]}
+                for v in sorted(vers)]
+
+    def repo_v4_at_version(self, repo_id, version):
+        """精确历史快照（读侧同闸＋深拷贝）；缺席/非 int 版本（bool 拒）
+        None。"""
+        if type(version) is not int:
+            return None
+        ent = self._v4_repo_versions_view(repo_id).get(version)
+        return self._v4_repo_checked(ent) if ent is not None else None
 
     # ---- Req: F333——v4 message/inbox cursor 仓库面（sequence 高水位
     # 独立键 "v4_message"；对象路径 objects/v4-messages、
