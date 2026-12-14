@@ -360,10 +360,11 @@ class MailboxService:
         return first if ("/" in first or "." in first) else None
 
     def _collision_outcome(self, row, repo):
-        """落账后只读扫描（可选面）：同仓 peer/claim、他人 task、作者
-        task 非终态且当前 assignee==from、path 逐字相等——多命中取
-        sequence 最新（messages_v4_all 升序，末命中即最新）。任一异常
-        仅省略 outcome（advisory 不得拒写）。"""
+        """落账后只读扫描（可选面）：同仓 peer/claim、他人 task（同
+        principal 自斥——含同 worker 跨 task 自撞）、作者 task 非终态
+        且当前 assignee==from、path 逐字相等——多命中取 sequence 最新
+        （messages_v4_all 升序，末命中即最新）。任一异常仅省略 outcome
+        （advisory 不得拒写）。"""
         try:
             path = self._claim_path(row["body"])
             if path is None:  # no-path 不撞
@@ -372,6 +373,7 @@ class MailboxService:
             for m in self._store.messages_v4_all():
                 if (m["channel"] != "peer" or m["tag"] != "claim"
                         or m["task_id"] == row["task_id"]
+                        or m["from_principal_id"] == row["from_principal_id"]
                         or m.get("repo") != repo
                         or self._claim_path(m["body"]) != path):
                     continue

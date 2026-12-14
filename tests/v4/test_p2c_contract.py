@@ -128,6 +128,13 @@ class TestCollisionMatrix(_Base):
         _, m2 = self.claim("pr-w2", op="m-s2")
         self.assertNotIn("outcome", m2)  # self 不撞
 
+    def test_same_principal_other_task_no_hit(self):  # Req: F365
+        # 同 worker 同仓先后两 task 认领同 path＝他人 task 语义自斥
+        _, _ = self.claim("pr-w2", op="m-p1")
+        self.task("/ra", "pr-w2")  # w2 更新在任 task（_peer_repo 取最新）
+        _, m2 = self.claim("pr-w2", op="m-p2")
+        self.assertNotIn("outcome", m2)  # 自己旧 task 的 claim 不撞
+
     def test_terminal_author_no_hit(self):  # Req: F365
         self.seed_env(self.t2.id)
         _, _ = self.claim("pr-w2", op="m-t1")
