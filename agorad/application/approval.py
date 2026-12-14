@@ -29,6 +29,7 @@ _MAX_TIMEOUT_MS = 86_400_000       # timeout_ms 上限＝24h
 _SPEC_MAX_CHARS = 2000             # spec 序列化上限（命令面防膨胀）
 _SPEC_MAX_DEPTH = 64               # spec 嵌套深度上限（防 RecursionError）
 _SPEC_ENV = "AGORA_APPROVAL"       # bash 命令前缀形态的批准引用
+_CASCADE_BATCH = 32                # cascade 首批/续扫单批上限（F364）
 _APPROVAL_STATES = ("pending", "resolving", "approved", "rejected",
                     "rejected_sibling", "expired", "expired_sibling",
                     "orphaned", "cancelled", "executed")
@@ -183,6 +184,61 @@ def _outcome_body(aid, line, reason):
     return body
 
 
+def _transition_row(store, row, to, now, attempted=None):
+    """模型迁移＋put 落账（模块级——workflow/cascade 复用）；非法迁移壳
+    转 _Fail 回滚零账。"""
+    try:
+        a = transition_approval(data_to_approval(row), to, now,
+                                attempted_decision=attempted)
+    except ApiError as err:
+        raise _Fail(err) from None
+    return store.put_approval_v4(approval_to_data(a))
+
+
+def _put_message(store, aid, task_id, to_principal, body, now) -> str:
+    """同 mutate 直写 task channel/APPROVAL 消息（模块级复用面）。"""
+    mid = "msg-" + secrets.token_hex(8)
+    if store.get_message_v4(mid) is not None:  # 撞既有 fail-closed
+        raise _Fail(ApiError(code="conflict",
+                             message=f"message id 撞既有: {mid}"))
+    store.put_message_v4({
+        "id": mid, "sequence": 0, "channel": "task", "kind": "approval",
+        "task_id": task_id, "repo": None, "from_principal_id": _SYSTEM,
+        "to_principal_id": to_principal, "body": body, "tag": None,
+        "created_at_ms": now, "wake": True})
+    return mid
+
+
+def fold_cascade_first_batch(store, a, now):
+    """F364 sibling 级联折叠：primary 终态（rejected/expired）同一次 put
+    折叠 cascade metadata＋首批 ≤_CASCADE_BATCH 兄弟迁移＋兄弟消息（同
+    mutate 同事务）。成员集＝当时全部同 requester_principal pending 兄弟
+    id 排序列表——从此冻结，终态后新建请求绝不入列；冻结时 resolving/
+    后续 requeue 者不追加（F364 明示边界）。返回折叠后的 primary 模型
+    （调用方单次 put）。"""
+    sib = (ApprovalState.REJECTED_SIBLING
+           if a.state is ApprovalState.REJECTED
+           else ApprovalState.EXPIRED_SIBLING)
+    members = sorted(r["id"] for r in store.approvals_v4_all()
+                     if r["id"] != a.id
+                     and r["requester_principal_id"]
+                     == a.requester_principal_id
+                     and r["state"] == "pending")
+    batch = members[:_CASCADE_BATCH]
+    for sid in batch:
+        srow = store.get_approval_v4(sid)
+        if srow is None or srow["state"] != "pending":
+            continue  # 窗内漂移防御（同 UoW 读一致，理论不可达）
+        _transition_row(store, srow, sib, now)
+        _put_message(store, sid, srow["task_id"],
+                     srow["requester_principal_id"],
+                     _outcome_body(sid, sib.value, None), now)
+    return dataclasses.replace(a, metadata={
+        **a.metadata, "cascade_member_ids": members,
+        "cascade_cursor": batch[-1] if batch else None,
+        "cascade_pending": len(members) > len(batch)})
+
+
 class ApprovalService:
     """approval 创建/裁决/取消/绑定判定/执行入口（公开写经
     OperationService；check/get/list 只读零 operation）。"""
@@ -250,26 +306,13 @@ class ApprovalService:
 
     def _transition_row(self, row, to, now, attempted=None):
         """模型迁移＋put 落账；非法迁移壳转真 ApiError 回滚零账。"""
-        try:
-            a = transition_approval(data_to_approval(row), to, now,
-                                    attempted_decision=attempted)
-        except ApiError as err:
-            raise _Fail(err) from None
-        return self._store.put_approval_v4(approval_to_data(a))
+        return _transition_row(self._store, row, to, now, attempted)
 
     def _put_message(self, aid, task_id, to_principal, body, now) -> str:
-        """同 mutate 直写 task channel/APPROVAL 消息（仅持久化——Task3
-        零 inject/outbox，统一通知归 Task4 ApprovalWorkflow）。"""
-        mid = "msg-" + secrets.token_hex(8)
-        if self._store.get_message_v4(mid) is not None:  # 撞既有 fail-closed
-            raise _Fail(ApiError(code="conflict",
-                                 message=f"message id 撞既有: {mid}"))
-        self._store.put_message_v4({
-            "id": mid, "sequence": 0, "channel": "task", "kind": "approval",
-            "task_id": task_id, "repo": None, "from_principal_id": _SYSTEM,
-            "to_principal_id": to_principal, "body": body, "tag": None,
-            "created_at_ms": now, "wake": True})
-        return mid
+        """同 mutate 直写 task channel/APPROVAL 消息（仅持久化；
+        inject/outbox 统一归 Task4 ApprovalWorkflow）。"""
+        return _put_message(self._store, aid, task_id, to_principal, body,
+                            now)
 
     # ---- request（Req: F363 创建规则）----
 
@@ -431,9 +474,11 @@ class ApprovalService:
               expected_version, decision, reason, operation_id) -> dict:
         """入口预读：terminal 同 decision 返当前（零 operation 零写）、异
         decision 或其余终态 state_conflict；resolving 且 attempted==本次
-        decision 跳过 UoW1 直续 UoW2（崩溃恢复）、异/缺 attempted
-        state_conflict（缺 decision 对账归 Task4）；pending 才两段 UoW。
-        UoW2 派生 op id——同 op 重放无第二消息。"""
+        decision 跳过 UoW1 直续 settle（崩溃恢复，与 resume_reply 单源），
+        异/缺 attempted state_conflict（缺 attempted 对账归 resume/
+        Task4 requeue）；pending 才两段 UoW。UoW2 settle 派生 op id、
+        canonical 仅 approval_id/decision（去 reason——异 reason 恢复
+        重放首结果不冲突），reason 从 metadata 首写者取。"""
         actor = self._seg(actor_principal_id)
         role = self._role(actor_role)
         self._op_id(operation_id)
@@ -480,19 +525,26 @@ class ApprovalService:
                     current_version=lambda: self._store.get_approval_v4(
                         approval_id)["version"],
                     mutate=lambda: self._reply_uow1_mutate(
-                        actor, role, approval_id, outcome))
-            # UoW2：settle 派生 op id——恰一消息、同 op 重放零重复
-            out = self._operations.execute(
-                action="approval_settle", principal_id=_SYSTEM,
-                operation_id=f"approval-settle-{approval_id}",
-                payload={"approval_id": approval_id, "decision": decision,
-                         "reason": reason},
-                expected_version=None, current_version=lambda: None,
-                mutate=lambda: self._settle_mutate(approval_id, outcome,
-                                                   reason))
+                        actor, role, approval_id, outcome, reason))
         except _Fail as f:  # 窗内漂移（CAS 失守面）：壳转真 ApiError
             raise f.err from None
-        return out.result
+        return self._settle_execute(approval_id, decision).result
+
+    def _settle_execute(self, approval_id, decision):
+        """UoW2 单源（reply/resume 共用）：settle 派生 op id——恰一消息、
+        同 op 重放零重复；canonical 仅 approval_id/decision（approve|
+        reject 词汇）、不含 reason/expected_version=None。"""
+        try:
+            return self._operations.execute(
+                action="approval_settle", principal_id=_SYSTEM,
+                operation_id=f"approval-settle-{approval_id}",
+                payload={"approval_id": approval_id, "decision": decision},
+                expected_version=None, current_version=lambda: None,
+                mutate=lambda: self._settle_mutate(
+                    approval_id,
+                    "approved" if decision == "approve" else "rejected"))
+        except _Fail as f:
+            raise f.err from None
 
     def _reply_perm(self, actor, role, row):
         """仅 root 或 task 当前 owner dispatcher（can_reply_approval 单源
@@ -506,27 +558,86 @@ class ApprovalService:
             message=f"approval {row['id']} 仅 root/task 当前 owner "
                     f"dispatcher 可裁决")
 
-    def _reply_uow1_mutate(self, actor, role, approval_id, outcome):
+    def _reply_uow1_mutate(self, actor, role, approval_id, outcome, reason):
         row = self._store.get_approval_v4(approval_id)
         if row["state"] != "pending":
             self._drift_fail(approval_id, row)
         self._recheck(lambda: self._reply_perm(actor, role, row))
-        return self._transition_row(row, ApprovalState.RESOLVING,
-                                    self._clock(), outcome)
+        now = self._clock()
+        a = data_to_approval(row)
+        a = dataclasses.replace(  # attempted_decision 与 reason 同账（F364）
+            a, metadata={**a.metadata, "attempted_reason": reason})
+        a = transition_approval(a, ApprovalState.RESOLVING, now,
+                                attempted_decision=outcome)
+        return self._store.put_approval_v4(approval_to_data(a))
 
-    def _settle_mutate(self, approval_id, outcome, reason):
+    def _settle_mutate(self, approval_id, outcome):
         row = self._store.get_approval_v4(approval_id)
         if row["state"] != "resolving" \
                 or row.get("attempted_decision") != outcome:
             self._drift_fail(approval_id, row,
                              f" attempted={row.get('attempted_decision')!r}")
         now = self._clock()
-        stored = self._transition_row(row, ApprovalState(outcome), now,
-                                      outcome)
+        a = data_to_approval(row)
+        a = transition_approval(a, ApprovalState(outcome), now,
+                                attempted_decision=outcome)
+        if outcome == "rejected":  # sibling 首批 ≤32 同 UoW（F364）
+            a = fold_cascade_first_batch(self._store, a, now)
+        stored = self._store.put_approval_v4(approval_to_data(a))
+        reason = (row.get("metadata") or {}).get("attempted_reason")
         self._put_message(  # 同事务写 requester 回流消息
             approval_id, row["task_id"], row["requester_principal_id"],
             _outcome_body(approval_id, outcome, reason), now)
         return stored
+
+    # ---- resume_reply（内部系统面——F364 恢复单源/sweep 对账入口）----
+
+    def resume_reply(self, approval_id) -> dict:
+        """resolving 恢复单源：attempted∈approved/rejected 续同一 settle
+        （重放首结果）；attempted 缺席→requeue 回 pending（显式清
+        attempted，op id 带 version）；其余 attempted 值＝毒行
+        manual_review 不自动决；非 resolving skipped。返回分桶形供
+        sweep 计数。"""
+        if not isinstance(approval_id, str) or not approval_id:
+            raise _invalid("approval_id 须非空 str")
+        row = self._store.get_approval_v4(approval_id)
+        if row is None:
+            raise ApiError(code="not_found",
+                           message=f"approval 不存在: {approval_id}")
+        if row["state"] != "resolving":
+            return {"approval_id": approval_id, "skipped": True,
+                    "reason": f"state:{row['state']}"}
+        attempted = row.get("attempted_decision")
+        if attempted in ("approved", "rejected"):
+            out = self._settle_execute(
+                approval_id,
+                "approve" if attempted == "approved" else "reject")
+            return {"approval_id": approval_id, "state": attempted,
+                    "resumed": True, "replayed": out.replayed}
+        if attempted is None:
+            out = self._operations.execute(
+                action="approval_requeue", principal_id=_SYSTEM,
+                operation_id=f"approval-requeue-{approval_id}"
+                             f"-v{row['version']}",
+                payload={"approval_id": approval_id},
+                expected_version=None, current_version=lambda: None,
+                mutate=lambda: self._requeue_mutate(approval_id))
+            return {"approval_id": approval_id, "state": "pending",
+                    "requeued": True, "replayed": out.replayed}
+        return {"approval_id": approval_id, "manual_review": True,
+                "detail": f"attempted={attempted!r}"}  # 毒行不自动决
+
+    def _requeue_mutate(self, approval_id):
+        row = self._store.get_approval_v4(approval_id)
+        if row["state"] != "resolving" \
+                or row.get("attempted_decision") is not None:
+            self._drift_fail(approval_id, row)
+        now = self._clock()
+        a = transition_approval(data_to_approval(row),
+                                ApprovalState.PENDING, now)
+        # transition 的 attempted=None＝保持原值——须显式 replace 清空
+        a = dataclasses.replace(a, attempted_decision=None)
+        return self._store.put_approval_v4(approval_to_data(a))
 
     # ---- cancel（pending CAS；cancelled 幂等）----
 
