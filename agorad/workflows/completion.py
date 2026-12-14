@@ -523,10 +523,11 @@ class CompletionWorkflow:
     def reverify(self, actor_principal_id, task_id, expected_version,
                  operation_id) -> dict:
         """done 驻留重排回验证门（Req: F357；权限闸归 TaskService）：入口
-        task_lock 横跨①task_reverify operation（CAS、done/version+1 直构）
-        ②ensure/new run（registry.new_run 自带 UoW，严禁放进①mutate）；
-        ②前重读 state==DONE 防 cancel 插孤儿 run；drive 锁外。同 op 重放
-        零第二个 run、响应稳定。"""
+        task_lock 横跨①task_reverify operation（CAS、done/version+1 直构、
+        锁内采 baseline_run_ids 入 result，Req: F358）②ensure/new run
+        （registry.new_run 自带 UoW，严禁放进①mutate）；②前重读
+        state==DONE 防 cancel 插孤儿 run；drive 锁外。同 op 重放零第二个
+        run、响应稳定；①在案恢复按基线差分（零第三 run）。"""
         actor = self._seg(actor_principal_id)
         if not isinstance(operation_id, str) or not operation_id \
                 or ":" in operation_id:
@@ -550,7 +551,8 @@ class CompletionWorkflow:
                                                  operation_id, payload,
                                                  expected_version)
             if bump_probe is not None:  # ①已在案＝恢复面（同 op 重试/crash）
-                run_id = self._reverify_recover(task_id)
+                run_id = self._reverify_recover(
+                    task_id, bump_probe.result.get("baseline_run_ids"))
             else:  # ①未在案：全闸后 bump
                 self._reverify_gates(task_id)
                 self._op("task_reverify", operation_id, payload,
@@ -575,21 +577,32 @@ class CompletionWorkflow:
                          principal=actor)
         return self._response(final.result)
 
-    def _reverify_recover(self, task_id) -> str:
-        """①在案的恢复面：done＝in-flight 复用／crash ①②新建；drive 已
-        结算的其余态（closed/awaiting/verify_failed/…）＝重放终态 run
-        （probe-first 零新效果零新 run）；cancelled＝cancel 已收口拒。"""
+    def _reverify_recover(self, task_id, baseline) -> str:
+        """①在案的恢复面（Req: F358 基线差分）：CANCELLED 先收口拒；
+        baseline 缺失/非 list/含非 str 一律 state_conflict fail-closed
+        （禁默认空集）；当前 completion run 集减 baseline＝本次重验面——
+        有新 run（不区分 in-flight/终态）重放/续跑恰该 run，无新 run 才
+        新建恰一个；旧终态 run 在基线内永不当本次重验（settle→final 窗
+        零第三 run 零重复 verify/notify）。diff>1 锁下不可达，出现按
+        (created_at_ms, id) 确定性取一。"""
         state = TaskState(self._store.get_task_v4(task_id)["state"])
         if state is TaskState.CANCELLED:
             raise _err("state_conflict", "reverify 窗内 cancel 已收口")
-        if state is TaskState.DONE:
-            return self._ensure_run(task_id).id
+        if not isinstance(baseline, list) \
+                or not all(isinstance(r, str) for r in baseline):
+            raise _err("state_conflict", "reverify baseline 缺失/非法"
+                                        "——fail-closed（禁默认空集）")
+        base = set(baseline)
         runs = [r for r in self._store.workflow_runs_all()
                 if r["task_id"] == task_id
-                and r["name"] == WorkflowName.COMPLETION.value]
+                and r["name"] == WorkflowName.COMPLETION.value
+                and r["id"] not in base]
         if not runs:
-            raise _err("state_conflict", "reverify 恢复面缺 completion run")
-        return max(runs, key=lambda r: (r["updated_at_ms"], r["id"]))["id"]
+            return self._ensure_run(task_id).id
+        if len(runs) > 1:  # 锁下不可达；防御性确定性收敛
+            return max(runs, key=lambda r: (r["created_at_ms"],
+                                            r["id"]))["id"]
+        return runs[0]["id"]
 
     def _reverify_gates(self, task_id):
         row = self._store.get_task_v4(task_id)
@@ -610,16 +623,22 @@ class CompletionWorkflow:
                        "门内任务不可 reverify（等在飞 run 收口）")
 
     def _reverify_bump(self, task_id, expected_version):
-        """①task_reverify mutate：CAS 后 done/version+1 直构（不走
-        transition_task——done 无 done 出边）。"""
+        """①task_reverify mutate：锁内＋UoW 内先采调用前该 task 全部
+        completion run id 为 baseline_run_ids 入本 operation result
+        （Req: F358——恢复按差分判定，禁锁外预读/恢复重算）；CAS 后
+        done/version+1 直构（不走 transition_task——done 无 done 出边）。"""
+        baseline = sorted(r["id"] for r in self._store.workflow_runs_all()
+                          if r["task_id"] == task_id
+                          and r["name"] == WorkflowName.COMPLETION.value)
         task = data_to_resource(self._store.get_task_v4(task_id))
         if task.state is not TaskState.DONE \
                 or task.cancel_state == "queued" \
                 or (task.delivery or {}).get("status") == "awaiting_external":
             raise _Shell(_err("state_conflict", "reverify 窗内漂移零账"))
-        return self._store.put_task_v4(resource_to_data(
+        saved = self._store.put_task_v4(resource_to_data(
             dataclasses.replace(task, version=task.version + 1,
                                 updated_at_ms=self._clock())))
+        return {"task": saved, "baseline_run_ids": baseline}
 
     def _check_kind(self, row, result):
         deliverable = (row.get("delivery") or {}).get("deliverable",

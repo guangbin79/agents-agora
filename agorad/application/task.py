@@ -1213,15 +1213,29 @@ class TaskService:
         if task.state in (TaskState.MERGED, TaskState.CLOSED,
                           TaskState.CANCELLED):
             return {"nudged": False, "reason": f"terminal_{task.state.value}"}
-        out = self._operations.execute(
-            action="task_nudge", principal_id=actor,
-            operation_id=operation_id, payload={"task_id": task_id},
-            expected_version=None, current_version=lambda: None,
-            mutate=lambda: self._nudge_mutate(actor, task_id,
-                                              task.assignee_principal_id))
+        try:
+            out = self._operations.execute(
+                action="task_nudge", principal_id=actor,
+                operation_id=operation_id, payload={"task_id": task_id},
+                expected_version=None, current_version=lambda: None,
+                mutate=lambda: self._nudge_mutate(actor, task_id,
+                                                  task.assignee_principal_id))
+        except _Fail as f:  # 窗内漂移零消息零账（Req: F358），同 op 可重试
+            raise f.err from None
         return out.result
 
     def _nudge_mutate(self, actor, task_id, to):
+        """UoW 内重读权威复核（Req: F358）：冻结态/无 assignee/收件人
+        漂移一律 _Fail 回滚——零消息零 operation，同 op 可干净重试。"""
+        task = data_to_resource(self._store.get_task_v4(task_id))
+        if (task.state in (TaskState.MERGED, TaskState.CLOSED,
+                           TaskState.CANCELLED)
+                or not task.assignee_principal_id
+                or task.assignee_principal_id != to):
+            raise _Fail(ApiError(
+                code="state_conflict",
+                message=f"nudge 窗内漂移：{task_id} 收件人/状态已变——"
+                        "零消息零账，可重试"))
         self._store.put_message_v4({
             "id": "msg-" + secrets.token_hex(6), "sequence": 0,
             "channel": "task", "kind": "note", "task_id": task_id,
@@ -1242,14 +1256,30 @@ class TaskService:
             if task.owner_principal_id else None
         if owner is not None and owner.get("role") != "worker":
             to = task.owner_principal_id
-        out = self._operations.execute(
-            action="task_escalate", principal_id=actor,
-            operation_id=operation_id, payload={"task_id": task_id},
-            expected_version=None, current_version=lambda: None,
-            mutate=lambda: self._escalate_mutate(task_id, to))
+        try:
+            out = self._operations.execute(
+                action="task_escalate", principal_id=actor,
+                operation_id=operation_id, payload={"task_id": task_id},
+                expected_version=None, current_version=lambda: None,
+                mutate=lambda: self._escalate_mutate(task_id, to))
+        except _Fail as f:  # 窗内漂移零消息零账（Req: F358），同 op 可重试
+            raise f.err from None
         return out.result
 
     def _escalate_mutate(self, task_id, to):
+        """UoW 内重读 task＋owner principal 重算收件人（Req: F358）：
+        owner/root 漂移（重算 ≠ 调用前预读）_Fail 回滚零消息零账。"""
+        task = data_to_resource(self._store.get_task_v4(task_id))
+        fresh = self._root_principal_id
+        owner = self._store.get_principal(task.owner_principal_id) \
+            if task.owner_principal_id else None
+        if owner is not None and owner.get("role") != "worker":
+            fresh = task.owner_principal_id
+        if fresh != to:
+            raise _Fail(ApiError(
+                code="state_conflict",
+                message=f"escalate 窗内漂移：{task_id} owner/root 收件人"
+                        "已变——零消息零账，可重试"))
         self._store.put_message_v4({
             "id": "msg-" + secrets.token_hex(6), "sequence": 0,
             "channel": "system", "kind": "escalate", "task_id": task_id,

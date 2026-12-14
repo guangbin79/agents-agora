@@ -485,10 +485,11 @@ class TestWait(_Base):
             self.assertEqual(m["channel"], "task")
             self.assertEqual(m["kind"], "note")
             self.assertTrue(m["wake"])
-        # 重放零重复消息
+        # 重放零重复消息（重放后重查 store——禁对旧列表引用做无效断言）
         self.tasks.wait("pr-root", "root", "ag-w4", 1, "ag-dep4",
                         operation_id="op-i1")
-        self.assertEqual(len(msgs), 2)
+        self.assertEqual(len([m for m in self.msg_rows()
+                              if m["task_id"] == "ag-w4"]), 2)  # Req: F358
 
 
 class TestResolveWaitersWiring(_Base):
