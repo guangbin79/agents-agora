@@ -31,6 +31,7 @@ from agorad.access.effect_runner import (
     wake_session,
 )
 from agorad.api import ApiError
+from agorad.domain import FROZEN_TASK_STATES
 from agorad.application.approval import (
     _outcome_body,
     _put_message,
@@ -47,7 +48,7 @@ __all__ = ["SYSTEM", "ApprovalIdentity", "ApprovalWorkflow"]
 SYSTEM = SYSTEM_PRINCIPAL
 _BATCH = 32                            # cascade/outbox 单批上限
 _STALE_MS = 180_000                    # stale nag 龄阈（3 分钟）
-_TASK_TERMINAL = frozenset(("merged", "closed", "cancelled"))
+_TASK_TERMINAL = FROZEN_TASK_STATES  # 门端追认收编（既有字面量，Req: F365）
 _CASCADE_PRIMARY = frozenset(("rejected", "expired"))
 
 

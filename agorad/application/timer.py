@@ -19,6 +19,7 @@ from typing import Protocol, runtime_checkable
 
 from agorad.api import ApiError
 from agorad.application.operation import OperationService
+from agorad.domain import FROZEN_TASK_STATES
 from agorad.model import Role
 from agorad.model.timer import Timer, TimerState, transition_timer
 
@@ -185,7 +186,7 @@ class TimerService:
     def _create_mutate(self, actor, role, task_id, target, after_ms,
                        due_at_ms, body, operation_id):
         task = self._store.get_task_v4(task_id)
-        if task is None or task["state"] in ("merged", "closed", "cancelled"):
+        if task is None or task["state"] in FROZEN_TASK_STATES:
             raise _Fail(ApiError(
                 code="state_conflict",
                 message=f"task {task_id} 终态/缺席——不可建 timer"))

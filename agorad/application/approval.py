@@ -18,6 +18,7 @@ from typing import Protocol, runtime_checkable
 
 from agorad.api import ApiError
 from agorad.application.operation import OperationService
+from agorad.domain import FROZEN_TASK_STATES
 from agorad.model import Role, can_reply_approval
 from agorad.model.approval import Approval, ApprovalState, transition_approval
 
@@ -33,7 +34,7 @@ _CASCADE_BATCH = 32                # cascade 首批/续扫单批上限（F364）
 _APPROVAL_STATES = ("pending", "resolving", "approved", "rejected",
                     "rejected_sibling", "expired", "expired_sibling",
                     "orphaned", "cancelled", "executed")
-_TASK_TERMINAL = ("merged", "closed", "cancelled")
+_TASK_TERMINAL = FROZEN_TASK_STATES  # 门端追认收编（F362/F364 既有字面量，Req: F365）
 
 
 def _invalid(message: str) -> ApiError:

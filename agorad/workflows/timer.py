@@ -36,6 +36,7 @@ from agorad.access.effect_runner import (
 )
 from agorad.api import ApiError
 from agorad.application.timer import data_to_timer, timer_to_data
+from agorad.domain import FROZEN_TASK_STATES
 from agorad.model import Channel, MessageKind
 from agorad.model.timer import TimerState, transition_timer
 from agorad.workflows.registry import SYSTEM_PRINCIPAL
@@ -46,7 +47,7 @@ _BATCH = 32                            # scan 单批上限
 _MAX_ROUNDS = 8                        # catch_up 防御轮数上限
 _WORKER_STATES = frozenset(("dispatched", "running", "verify_failed",
                             "reopened"))
-_TERMINAL_TASK = frozenset(("merged", "closed", "cancelled"))
+_TERMINAL_TASK = FROZEN_TASK_STATES  # 门端追认收编（既有字面量，Req: F365）
 
 
 def _invalid(message: str) -> ApiError:
