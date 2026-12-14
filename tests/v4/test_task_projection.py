@@ -267,12 +267,12 @@ class TestHistoryAndClassificationF331(_Svc):
         self._put_raw("ag-closed", state="closed",
                       assignee_principal_id="pr-w1")
         m = self.svc.list("pr-root", "root", view="marks")
-        self.assertEqual([i["id"] for i in m["tasks"]],
+        self.assertEqual([i["id"] for i in m["items"]],
                          sorted([a.id, "ag-run"]))
-        for i in m["tasks"]:
+        for i in m["items"]:
             self.assertEqual(tuple(i), ("id", "state", "owner_principal_id"))
         m = self.svc.list("pr-root", "root", view="marks", fields=["id"])
-        self.assertEqual([tuple(i) for i in m["tasks"]], [("id",), ("id",)])
+        self.assertEqual([tuple(i) for i in m["items"]], [("id",), ("id",)])
         self._code(lambda: self.svc.list("pr-root", "root", view="nope"),
                    "invalid_argument")
 
@@ -281,9 +281,9 @@ class TestHistoryAndClassificationF331(_Svc):
         c = self.create(op="op-c", execution={"parent_task_id": p.id})
         x = self.create(op="op-x", execution={"after": [p.id]})  # 非森林边
         b = self.svc.list("pr-root", "root", view="board", fields=["id"])
-        self.assertEqual([tuple(i) for i in b["tasks"]],
+        self.assertEqual([tuple(i) for i in b["items"]],
                          [("id",), ("id",), ("id",)])
-        summ = b["result"]["summary"]  # fields 不裁剪 board result
+        summ = b["summary"]  # fields 不裁剪 board summary
         self.assertEqual(set(summ), {"buckets", "forest", "counts"})
         self.assertEqual(summ["counts"], {"todo": 3})
         roots = {n["id"]: n for n in summ["forest"]}
@@ -294,7 +294,7 @@ class TestHistoryAndClassificationF331(_Svc):
         a = self.create(op="op-a")
         x = self.create(op="op-x", execution={"after": [a.id]})
         summ = self.svc.list("pr-root", "root",
-                             view="board")["result"]["summary"]
+                             view="board")["summary"]
         roots = {n["id"]: n for n in summ["forest"]}
         self.assertEqual(set(roots), {a.id, x.id})  # after 不成边→两个根
         self.assertEqual(roots[a.id]["children"], [])
@@ -311,7 +311,7 @@ class TestHistoryAndClassificationF331(_Svc):
                           worker_busy=lambda t: t["id"] == o.id,
                           gate_state=lambda tid: tid == o.id)
         items = {x["id"]: x for x in
-                 svc.list("pr-root", "root", view="diagnostic")["tasks"]}
+                 svc.list("pr-root", "root", view="diagnostic")["items"]}
         self.assertEqual(items[d.id]["classification"], "queued")
         self.assertEqual(items[o.id]["classification"], "busy_round")
 

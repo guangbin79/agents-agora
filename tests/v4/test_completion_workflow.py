@@ -266,7 +266,7 @@ class TestGreenPaths(_Base):
         self.assertEqual(states[-1], "closed")
         # completion_result 持久可读：task.get＋projection detail
         detail = self.tasks.list("pr-root", "root", view="detail")
-        row = next(x for x in detail["tasks"] if x["id"] == "ag-c1")
+        row = next(x for x in detail["items"] if x["id"] == "ag-c1")
         self.assertEqual(row["completion_result"], COMMIT)
         self.assertEqual(self.tasks.get("pr-root", "root",
                                         "ag-c1").completion_result, COMMIT)

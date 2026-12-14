@@ -273,7 +273,7 @@ class TestVisibility(_Base):
 
     def test_list_scopes(self):  # Req: F328
         ids = lambda actor, role: {i["id"] for i in
-                                   self.svc.list(actor, role)["tasks"]}
+                                   self.svc.list(actor, role)["items"]}
         self.assertEqual(ids("pr-root", "root"),
                          {self.a.id, self.b.id, self.x.id, self.foreign.id,
                           "ag-y"})
@@ -308,18 +308,18 @@ class TestListViews(_Base):
     def test_four_views_shapes(self):  # Req: F328
         root = "pr-root"
         s = self.svc.list(root, "root")
-        self.assertEqual(set(s), {"tasks"})
-        for i in s["tasks"]:
+        self.assertEqual(set(s), {"items", "next_page_token"})
+        for i in s["items"]:
             self.assertEqual(tuple(i), SUMMARY_KEYS)
         d = self.svc.list(root, "root", view="detail")
-        i = next(x for x in d["tasks"] if x["id"] == self.a.id)
+        i = next(x for x in d["items"] if x["id"] == self.a.id)
         self.assertEqual(tuple(i), DETAIL_KEYS)
         self.assertIsNone(i["completion_result"])
         self.assertEqual(i["state"], "todo")
         self.assertEqual(i["after"], [])
         b = self.svc.list(root, "root", view="board")
-        self.assertEqual(set(b), {"tasks", "result"})
-        summ = b["result"]["summary"]
+        self.assertEqual(set(b), {"items", "next_page_token", "summary"})
+        summ = b["summary"]
         self.assertEqual(set(summ), {"buckets", "forest", "counts"})
         self.assertEqual(summ["counts"], {"todo": 2, "done": 1, "blocked": 1,
                                           "running": 2})
@@ -333,7 +333,7 @@ class TestListViews(_Base):
                     for i in flat]
         self.assertEqual(summ["forest"], expected)
         g = self.svc.list(root, "root", view="diagnostic")
-        i = next(x for x in g["tasks"] if x["id"] == self.a.id)
+        i = next(x for x in g["items"] if x["id"] == self.a.id)
         self.assertEqual(set(i), set(SUMMARY_KEYS) | {
             "classification", "age_seconds", "env_active_seconds_ago"})
         # F331 词汇：无 assignee→None（旧 ready 口径 dropped）
@@ -341,7 +341,7 @@ class TestListViews(_Base):
                           i["env_active_seconds_ago"]), (None, 0, None))
         self.now += 1_800_000  # +30min：running 超 20min→stale_candidate
         i = next(x for x in self.svc.list(root, "root",
-                                          view="diagnostic")["tasks"]
+                                          view="diagnostic")["items"]
                  if x["id"] == "ag-stale")
         self.assertEqual(i["classification"], "stale_candidate")
 
@@ -353,7 +353,7 @@ class TestListViews(_Base):
         self._put_raw("ag-d", state="done", owner="pr-root",
                       assignee_principal_id="pr-w1")
         items = {i["id"]: i["classification"] for i in
-                 self.svc.list("pr-root", "root", view="diagnostic")["tasks"]}
+                 self.svc.list("pr-root", "root", view="diagnostic")["items"]}
         self.assertIsNone(items["ag-m"])  # 终态无分类
         self.assertIsNone(items["ag-q"])
         self.assertEqual(items["ag-d"], "fresh")  # done 无门内他任务→按龄
@@ -362,16 +362,16 @@ class TestListViews(_Base):
 
     def test_fields_and_repo_filters(self):  # Req: F328
         s = self.svc.list("pr-root", "root", fields=["id", "state"])
-        for i in s["tasks"]:
+        for i in s["items"]:
             self.assertEqual(tuple(i), ("id", "state"))
         s = self.svc.list("pr-root", "root", fields=["id", "classification"],
                           view="diagnostic")
-        i = next(x for x in s["tasks"] if x["id"] == self.a.id)
+        i = next(x for x in s["items"] if x["id"] == self.a.id)
         self.assertEqual(tuple(i), ("id", "classification"))
         s = self.svc.list("pr-root", "root", repo="/repo-a")
-        self.assertEqual(self._ids(s["tasks"]), sorted([self.a.id, self.b.id]))
+        self.assertEqual(self._ids(s["items"]), sorted([self.a.id, self.b.id]))
         b = self.svc.list("pr-root", "root", view="board", repo="/repo-a")
-        self.assertEqual(len(b["result"]["summary"]["forest"]), 1)
+        self.assertEqual(len(b["summary"]["forest"]), 1)
         self._code(lambda: self.svc.list("pr-root", "root", view="nope"),
                    "invalid_argument")
         self._code(lambda: self.svc.list("pr-root", "boss"), "invalid_argument")
@@ -563,7 +563,7 @@ class TestUpdateExecutionContractF329(_Base):
                       assignee_principal_id="pr-w1")
         items = lambda: {x["id"]: x for x in
                          self.svc.list("pr-root", "root",
-                                       view="detail")["tasks"]}
+                                       view="detail")["items"]}
         self.assertEqual(items()["ag-run"]["classification"], "fresh")
         self.now += 1_800_000  # +30min：running 超 20min→detail 亦陈旧
         self.assertEqual(items()["ag-run"]["classification"],
@@ -613,7 +613,8 @@ class TestLayeringAst(unittest.TestCase):
                     name.split(".")[0] in sys.stdlib_module_names
                     or name in ("agorad", "agorad.api", "agorad.model",
                                 "agorad.application.operation",
-                                "agorad.application.task_projection"),
+                                "agorad.application.task_projection",
+                                "agorad.application.read_model"),
                     f"非法 import {name}")
 
     def test_projection_module_never_imports_storage(self):  # Req: F331

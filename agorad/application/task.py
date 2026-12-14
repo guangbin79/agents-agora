@@ -30,6 +30,10 @@ from typing import Protocol, runtime_checkable
 
 from agorad.api import ApiError
 from agorad.application.operation import OperationService
+from agorad.application.read_model import (IN_FLIGHT, keyset_slice,
+                                           page_token_for, parse_page_token,
+                                           parse_sort, peer_row, sort_rows,
+                                           view_keys, worker_env_map)
 from agorad.application.task_projection import (DEFAULT_REVIEW,
                                                 TaskProjection, redact)
 from agorad.model import (Role, TaskCreateSpec, TaskResource, TaskState,
@@ -178,6 +182,10 @@ class TaskStore(Protocol):
     def get_principal(self, principal_id): ...  # assign worker 存在闸
     def task_v4_versions(self, task_id): ...  # Req: F331 历史索引只读
     def task_v4_at_version(self, task_id, version): ...  # Req: F331 精确快照
+    # Req: F369 worker_env 只读派生面（worker_env_map 消费；
+    # fake 缺席两法→peer worker_env=None 宽容降级）
+    def workflow_runs_all(self): ...
+    def get_operation(self, principal_id, action, operation_id): ...
 
 
 @runtime_checkable
@@ -589,11 +597,53 @@ class TaskService:
         return data_to_resource(row)
 
     def list(self, actor_principal_id, actor_role, *, view="summary",
-             fields=None, repo=None) -> dict:
+             fields=None, repo=None, state=None, owner=None,
+             updated_since=None, sort="id", page_token=None,
+             limit=20) -> dict:
+        """统一读模型（Req: F369）：五 view 恒 {items,next_page_token,
+        summary?}——board 附 summary 且分页前对全过滤集计算，token 只基于
+        items；过滤→排序→分页→投影（read_model 单源：排序恒
+        (sort_key,id)、主键降序 id 兜底仍升序；page_token opaque
+        "<sort_key>:<id>"）。worker 仅 view=summary 且显式 repo 时扩同仓
+        他人 in-flight 协作摘要恰五键（不受 fields 裁剪；repo 不在成员集
+        空页，禁枚举他仓）。全只读零 operation。"""
         role = self._role(actor_role)
         actor = self._seg(actor_principal_id)
         if view not in ("summary", "detail", "board", "diagnostic", "marks"):
             raise _invalid(f"未知 view: {view!r}")
+        field, desc = parse_sort(sort)
+        if type(limit) is not int or not 1 <= limit <= 50:
+            raise _invalid("limit 须 int 1..50（bool 拒）")
+        if state is not None:  # str 值或 TaskState 实例；非法即拒
+            try:
+                state = TaskState(state).value
+            except ValueError:
+                raise _invalid(f"state 非法 TaskState: {state!r}") from None
+        if owner is not None and (not isinstance(owner, str) or not owner):
+            raise _invalid("owner 须非空 str 或缺省")
+        if repo is not None and (not isinstance(repo, str) or not repo):
+            raise _invalid("repo 须非空 str 或缺省")
+        if updated_since is not None and (type(updated_since) is not int
+                                          or updated_since < 0):
+            raise _invalid("updated_since 须非负 int（bool 拒）或缺省")
+        start = parse_page_token(page_token, field)
+        keys = view_keys(view)
+        if fields is not None:
+            if not isinstance(fields, (list, tuple)) \
+                    or not all(isinstance(f, str) for f in fields):
+                raise _invalid("fields 须 str 序列")
+            unknown = sorted(set(fields) - keys)
+            if unknown:
+                raise _invalid(f"fields 须为 {view} 投影键集，越界: {unknown}")
+        # worker 同仓成员闸（Req: F369）：成员集＝自己 assignee 任务的非空
+        # project_dir 集；repo 不在集内空页——禁枚举他仓
+        peer = role is Role.WORKER and view == "summary" \
+            and repo is not None
+        if peer and repo not in {r["project_dir"]
+                                 for r in self._store.tasks_v4_all()
+                                 if r.get("assignee_principal_id") == actor
+                                 and r.get("project_dir")}:
+            return {"items": [], "next_page_token": None}
         if role is Role.ROOT:
             rows = self._store.tasks_v4_all()
         elif role is Role.DISPATCHER:
@@ -603,34 +653,62 @@ class TaskService:
             rows = [r for r in self._store.tasks_v4_all()
                     if r.get("assignee_principal_id") == actor
                     or r["owner_principal_id"] == actor]
+        ext_ids = frozenset()
+        if peer:  # 扩域追加同仓他人 in-flight（自有/直接 own 行保持原全键）
+            own_ids = {r["id"] for r in rows}
+            ext = [r for r in self._store.tasks_v4_all()
+                   if r["id"] not in own_ids
+                   and r.get("project_dir") == repo
+                   and r["state"] in IN_FLIGHT]
+            rows = rows + ext
+            ext_ids = frozenset(r["id"] for r in ext)
         if repo is not None:
-            if not isinstance(repo, str):
-                raise _invalid("repo 须 str")
             rows = [r for r in rows if r.get("project_dir") == repo]
-        rows = sorted(rows, key=lambda r: r["id"])
+        if state is not None:
+            rows = [r for r in rows if r["state"] == state]
+        if owner is not None:
+            rows = [r for r in rows if r["owner_principal_id"] == owner]
+        if updated_since is not None:
+            rows = [r for r in rows
+                    if (r.get("updated_at_ms") or 0) >= updated_since]
+        rows = sort_rows(list(rows), field, desc)  # 拷贝——fake 存储行集防变异
+        full = rows  # 全过滤集（board summary 计算面，分页前）
+        rows = keyset_slice(rows, field, desc, start)
+        page = rows[:limit]
         now = self._clock()
         # classify 单源注入（Req: F331）：五视图同实现，detail/diagnostic
-        # 同 now 同分类
-        kw = dict(tasks_map={r["id"]: r for r in rows},
+        # 同 now 同分类；池＝分页前全过滤集（跨页分类稳定）
+        kw = dict(tasks_map={r["id"]: r for r in full},
                   worker_busy=self._worker_busy, gate_state=self._gate_state)
-        if view == "detail":
-            items = [TaskProjection.detail(r, now, **kw) for r in rows]
-        elif view == "diagnostic":
-            items = [TaskProjection.diagnostic(r, now, **kw) for r in rows]
-        elif view == "marks":  # 第五视图（Req: F331）：仅非终态恰三键
-            items = TaskProjection.marks(rows)
-        else:  # summary/board 同为 per-row summary
-            items = [TaskProjection.summary(r) for r in rows]
-        if fields is not None:
-            if not isinstance(fields, (list, tuple)) \
-                    or not all(isinstance(f, str) for f in fields):
-                raise _invalid("fields 须 str 序列")
-            items = [{k: v for k, v in item.items() if k in fields}
-                     for item in items]
+        # 扩域投影在分页后 row 层（Req: F369）：worker_env 一次派生仅覆盖
+        # 本页 peer 行；peer 行恒五键不受 fields 裁剪
+        envs = worker_env_map(
+            self._store, [r["id"] for r in page if r["id"] in ext_ids])
+        if view == "marks":
+            items = TaskProjection.marks(page)
+        else:
+            items = []
+            for r in page:
+                if r["id"] in ext_ids:  # peer 行恒五键，fields 不裁
+                    items.append(peer_row(r, envs.get(r["id"])))
+                    continue
+                if view == "detail":
+                    item = TaskProjection.detail(r, now, **kw)
+                elif view == "diagnostic":
+                    item = TaskProjection.diagnostic(r, now, **kw)
+                else:  # summary/board 同为 per-row summary
+                    item = TaskProjection.summary(r)
+                items.append({k: v for k, v in item.items() if k in fields}
+                             if fields is not None else item)
+        if view == "marks" and fields is not None:
+            items = [{k: v for k, v in i.items() if k in fields}
+                     for i in items]
+        out = {"items": items,
+               "next_page_token": page_token_for(field, page[-1])
+               if len(rows) > limit else None}
         if view == "board":
-            return {"tasks": items, "result": {"summary":
-                    TaskProjection.board_summary(rows, now)}}
-        return {"tasks": items}
+            out["summary"] = TaskProjection.board_summary(full, now)
+        return out
 
     # ---- 历史与版本 diff（Req: F331，只读零 operation） ----
 

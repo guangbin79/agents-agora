@@ -630,7 +630,7 @@ class TestWaitingOnPersistence(_Base):
         self.make_task("ag-p1", state="running", waiting_on="ag-dep9")
         self.assertEqual(self.tasks.get("pr-root", "root",
                                         "ag-p1").waiting_on, "ag-dep9")
-        items = self.tasks.list("pr-root", "root", view="summary")["tasks"]
+        items = self.tasks.list("pr-root", "root", view="summary")["items"]
         self.assertEqual(next(x for x in items
                               if x["id"] == "ag-p1")["waiting_on"],
                          "ag-dep9")  # summary 从 row 读
@@ -638,7 +638,7 @@ class TestWaitingOnPersistence(_Base):
         self.make_task("ag-p2", state="running")
         self.assertIsNone(self.tasks.get("pr-root", "root",
                                          "ag-p2").waiting_on)
-        items = self.tasks.list("pr-root", "root", view="summary")["tasks"]
+        items = self.tasks.list("pr-root", "root", view="summary")["items"]
         self.assertIsNone(next(x for x in items
                                if x["id"] == "ag-p2")["waiting_on"])
 

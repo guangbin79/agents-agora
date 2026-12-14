@@ -330,32 +330,32 @@ class TestListViews(_Base):
         tok, sid = self._cred("root")
         lst = self._action("task", "list", {}, token=tok, session=sid)
         self.assertEqual(lst[0], 200)
-        self.assertTrue(lst[1]["result"]["tasks"])
-        self.assertIn("state", lst[1]["result"]["tasks"][0])
+        self.assertTrue(lst[1]["result"]["items"])
+        self.assertIn("state", lst[1]["result"]["items"][0])
         st, env = self._action("task", "list", {"view": "detail"},
                                token=tok, session=sid)
-        item = env["result"]["tasks"][0]
+        item = env["result"]["items"][0]
         for k in ("goal", "verify", "delivery", "classification",
                   "completion_result"):
             self.assertIn(k, item)
         st, env = self._action("task", "list", {"view": "diagnostic"},
                                token=tok, session=sid)
-        self.assertIn("age_seconds", env["result"]["tasks"][0])
+        self.assertIn("age_seconds", env["result"]["items"][0])
         st, env = self._action("task", "list", {"view": "marks"},
                                token=tok, session=sid)
-        for item in env["result"]["tasks"]:  # 仅非终态恰三键
+        for item in env["result"]["items"]:  # 仅非终态恰三键
             self.assertEqual(set(item),
                              {"id", "state", "owner_principal_id"})
         st, env = self._action("task", "list",
                                {"view": "board", "fields": ["id", "state"]},
                                token=tok, session=sid)
         out = env["result"]
-        self.assertIn("buckets", out["result"]["summary"])  # board 不被裁剪
-        for item in out["tasks"]:
+        self.assertIn("buckets", out["summary"])  # board 不被裁剪
+        for item in out["items"]:
             self.assertEqual(set(item), {"id", "state"})
         st, env = self._action("task", "list", {"repo": str(self.home.path)},
                                token=tok, session=sid)
-        ids = {t["id"] for t in env["result"]["tasks"]}
+        ids = {t["id"] for t in env["result"]["items"]}
         self.assertTrue({self.parent["id"], self.nested["id"]} <= ids)
         st, env = self._action("task", "list", {"view": "nope"},
                                token=tok, session=sid)
@@ -381,14 +381,14 @@ class TestVisibility(_Base):
         self.assertEqual((st, env["error"]["code"]), (404, "not_found"))
         st, env = self._action("task", "list", {}, token=self.w_token,
                                session="ses-tw")
-        self.assertEqual({t["id"] for t in env["result"]["tasks"]},
+        self.assertEqual({t["id"] for t in env["result"]["items"]},
                          {self.nested["id"]})  # worker 仅自见
         st, env = self._action("task", "list", {}, token=self.d_token,
                                session="ses-td")
-        self.assertEqual({t["id"] for t in env["result"]["tasks"]},
+        self.assertEqual({t["id"] for t in env["result"]["items"]},
                          {self.d_task["id"], self.nested["id"]})  # 闭包
         st, env = self._action("task", "list", {}, token=self.root_token)
-        ids = {t["id"] for t in env["result"]["tasks"]}
+        ids = {t["id"] for t in env["result"]["items"]}
         self.assertTrue({self.d_task["id"], self.nested["id"]} <= ids)
 
 
