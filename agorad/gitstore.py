@@ -859,6 +859,55 @@ def _v4_plan_app_from_data(d) -> dict:
     return d
 
 
+# ---- Req: F371——v4 wiki page 全版本快照族（内联契约校验，禁 import
+# agorad.model；id→{store_version:data} 全版本驻留、tombstone 同族全驻
+# 留不折叠；独立族 objects/v4-wiki-pages，严禁撞盘面 wiki/ 命名）----
+
+_V4_WIKI_KEYS = ("id", "type", "path", "content", "version",
+                 "content_sha256", "created_by_principal_id",
+                 "created_at_ms", "updated_at_ms", "deleted")
+
+
+def _v4_wiki_from_data(d) -> dict:
+    """canonical v4 wiki page data → 记录 dict（写入/重放/读侧同闸
+    fail-closed；十键恰一、未知键拒；type 恒 wiki_page、id wp-<16hex>
+    且＝sha256(path)[:16]、path 禁空段/穿越段、hash＝sha256(content)、
+    version/时间戳 int bool 拒、deleted 严格 bool）。"""
+    if not isinstance(d, dict) or set(d) != set(_V4_WIKI_KEYS):
+        raise ValueError("v4 wiki page 字段不符（必填缺席或未知键）")
+    if d["type"] != "wiki_page":
+        raise ValueError(f"v4 wiki page type 恒 'wiki_page': {d['type']!r}")
+    if not isinstance(d["id"], str) \
+            or not re.fullmatch(r"wp-[0-9a-f]{16}", d["id"]):
+        raise ValueError("v4 wiki page id 须形如 wp-<16hex>")
+    path = d["path"]
+    if not isinstance(path, str) or not path \
+            or any(seg in ("", "..") for seg in path.split("/")):
+        raise ValueError("v4 wiki page path 禁空/空段/穿越段")
+    if d["id"] != "wp-" + hashlib.sha256(
+            path.encode("utf-8")).hexdigest()[:16]:
+        raise ValueError("v4 wiki page id 与 path 摘要不符")
+    if not isinstance(d["content"], str):
+        raise ValueError("v4 wiki page content 须 str")
+    if (not isinstance(d["content_sha256"], str)
+            or not _RE_SHA256.fullmatch(d["content_sha256"])):
+        raise ValueError("v4 wiki page content_sha256 须小写 64 hex")
+    if d["content_sha256"] != hashlib.sha256(
+            d["content"].encode("utf-8")).hexdigest():
+        raise ValueError("v4 wiki page content_sha256 与 content 不符")
+    for k in ("version", "created_at_ms", "updated_at_ms"):
+        if type(d[k]) is not int:
+            raise ValueError(f"v4 wiki page {k} 须 int（bool 拒）")
+    if d["version"] < 0:
+        raise ValueError("v4 wiki page version 须非负 int")
+    if not isinstance(d["created_by_principal_id"], str) \
+            or not d["created_by_principal_id"]:
+        raise ValueError("v4 wiki page created_by_principal_id 须非空 str")
+    if type(d["deleted"]) is not bool:
+        raise ValueError("v4 wiki page deleted 须严格 bool")
+    return d
+
+
 def _cred_reg_from_data(d) -> dict | None:
     """canonical 凭据 data → 注册面 dict（tombstone→None）；错型/坏摘要
     形态抛错（重放面 fail-closed，Req: F151）。"""
@@ -931,6 +980,8 @@ _RE_V4_PLAN = re.compile(
     rf"^objects/v4-plans/{_H}/(?P<id>.+)/(?P<v>[0-9]{{20}})\.json$")
 _RE_V4_PLANAPP = re.compile(
     rf"^objects/v4-plan-applications/{_H}/(?P<id>.+)\.json$")
+_RE_V4_WIKI = re.compile(
+    rf"^objects/v4-wiki-pages/{_H}/(?P<id>.+)/(?P<v>[0-9]{{20}})\.json$")
 
 # Req: F315——v4 四版本族（重放统一折叠；kind 即对象头 kind）
 _V4_FAMILIES = ((_RE_V4_PRINCIPAL, "v4_principal", _v4_principal_from_data),
@@ -970,7 +1021,8 @@ def _empty_state():
             "v4_tasks": {}, "v4_messages": {}, "v4_cursors": {},
             "v4_msg_tombs": {}, "v4_workflow_runs": {}, "v4_reviews": {},
             "v4_timers": {}, "v4_approvals": {},
-            "v4_plans": {}, "v4_plan_applications": {}}
+            "v4_plans": {}, "v4_plan_applications": {},
+            "v4_wiki_pages": {}}
 
 
 class GitStore:
@@ -1223,6 +1275,7 @@ class GitStore:
         v4_approvals = {}
         v4_plans = {}
         v4_plan_apps = {}
+        v4_wiki = {}
         metas, bodies, events, txs = {}, {}, {}, {}
         obj_seqs = []
         for path, sha in entries.items():
@@ -1475,6 +1528,21 @@ class GitStore:
                     bad(path, "v4_plan_application data id 与路径不符")
                 v4_plan_apps[m["id"]] = ent
                 continue
+            m = _RE_V4_WIKI.match(path)
+            if m:  # Req: F371 v4 wiki page 全版本族（同 v4_task 款，data
+                # id/version 与路径一致性 fail-closed；tombstone 同族全
+                # 驻留不折叠——无最新胜出、无废弃回收）
+                obj = checked(obj_of(sha, path), path, "v4_wiki_page",
+                              m["id"], int(m["v"]), m.group(1))
+                obj_seqs.append(obj["seq"])
+                try:
+                    ent = _v4_wiki_from_data(obj["data"])
+                except (TypeError, KeyError, ValueError) as exc:
+                    bad(path, f"v4_wiki_page 实体还原失败: {exc}")
+                if ent["id"] != m["id"] or ent["version"] != int(m["v"]):
+                    bad(path, "v4_wiki_page data id/version 与路径不符")
+                v4_wiki.setdefault(m["id"], {})[int(m["v"])] = ent
+                continue
             v4m = next(((kind, m, parse)
                         for rex, kind, parse in _V4_FAMILIES
                         if (m := rex.match(path))), None)
@@ -1591,7 +1659,8 @@ class GitStore:
                       "v4_reviews": v4_reviews, "v4_timers": v4_timers,
                       "v4_approvals": v4_approvals,
                       "v4_plans": v4_plans,
-                      "v4_plan_applications": v4_plan_apps}
+                      "v4_plan_applications": v4_plan_apps,
+                      "v4_wiki_pages": v4_wiki}
         for key, top in (("message", max(messages, default=0)),
                          ("event", max(events, default=0)),
                          ("artifact", max(artifacts, default=0)),
@@ -1628,6 +1697,9 @@ class GitStore:
         for pid, vers in v4_plans.items():  # Req: F366 全版本驻留高水位
             k = ("v4_plan", str(pid))
             self._vhwm[k] = max(self._vhwm.get(k, 0), max(vers))
+        for wid, vers in v4_wiki.items():  # Req: F371 全版本驻留高水位
+            k = ("v4_wiki_page", str(wid))
+            self._vhwm[k] = max(self._vhwm.get(k, 0), max(vers))
         # plan application 无版本族：无 vhwm（幂等按载荷判定，不派号）
 
     # ---- UoW（单一写者＋守卫＋overlay）----
@@ -1651,7 +1723,7 @@ class GitStore:
                         "v4_msg_tombs": {}, "v4_workflow_runs": {},
                         "v4_reviews": {}, "v4_timers": {},
                         "v4_approvals": {}, "v4_plans": {},
-                        "v4_plan_applications": {}}
+                        "v4_plan_applications": {}, "v4_wiki_pages": {}}
             self._owner = threading.get_ident()
             try:
                 self._install_guard()
@@ -1768,6 +1840,9 @@ class GitStore:
         if kind == "v4_plan_application":
             return (f"objects/v4-plan-applications/{_bucket(_safe(ident))}/"
                     f"{_safe(ident)}.json")
+        if kind == "v4_wiki_page":
+            return (f"objects/v4-wiki-pages/{_bucket(_safe(ident))}/"
+                    f"{_safe(ident)}/{_v(version)}.json")
         if kind == "artifact":
             return f"objects/artifacts/{_bucket(ident)}/{_v(ident)}.json"
         return f"objects/events/{_bucket(ident)}/{_v(ident)}.json"  # event
@@ -1902,6 +1977,14 @@ class GitStore:
                     **s["v4_plans"].get(pid, {}), **vers}
         else:
             ns["v4_plans"] = s["v4_plans"]
+        if ov["v4_wiki_pages"]:  # Req: F371 同 v4_task 款按 page id 逐
+            # 版本合并（tombstone 版本亦驻留，禁最新胜出替换丢历史）
+            ns["v4_wiki_pages"] = dict(s["v4_wiki_pages"])
+            for wid, vers in ov["v4_wiki_pages"].items():
+                ns["v4_wiki_pages"][wid] = {
+                    **s["v4_wiki_pages"].get(wid, {}), **vers}
+        else:
+            ns["v4_wiki_pages"] = s["v4_wiki_pages"]
         self._snap = ns
 
     # ---- 标识符/版本分配（高水位只升不降）----
@@ -2970,6 +3053,90 @@ class GitStore:
         apps = self._v4_plan_apps_view()
         return [copy.deepcopy(apps[k]) for k in
                 sorted(apps, key=lambda k: (apps[k]["created_at_ms"], k))]
+
+    # ---- Req: F371——v4 wiki page 全版本快照面（同 v4_task 款；tombstone
+    # 同族全驻留不折叠；读侧同闸 fail-closed：hash/id/digest 复验不符
+    # StorageError——put 闸单源 _v4_wiki_from_data）----
+
+    def _v4_wiki_versions_view(self, wid):
+        """committed∪overlay 按 store_version 合并（overlay 同版本优先）。"""
+        merged = dict(self._snap["v4_wiki_pages"].get(wid, {}))
+        if self._in_uow():
+            merged.update(self._ov["v4_wiki_pages"].get(wid, {}))
+        return merged
+
+    def _v4_wiki_checked(self, ent) -> dict:
+        """读侧同闸：契约复验（含 content_sha256＝sha256(content)）不符
+        抛 StorageError（播种毒行 fail-closed），过闸深拷贝。"""
+        try:
+            _v4_wiki_from_data(ent)
+        except ValueError as exc:
+            raise StorageError(f"v4 wiki page 读侧校验不符: {exc}") from None
+        return copy.deepcopy(ent)
+
+    def put_wiki_page_v4(self, data) -> dict:
+        """v4 wiki page 快照入账：id 由 application 派生（wp-<16hex> 与
+        path 摘要绑定校验在契约内联）、version=0＝待分配（非 0/错型拒），
+        store 派正 int 版本覆盖输出；契约内联校验（写入/重放同闸
+        fail-closed），历史不可变追加（tombstone 亦驻留），弃单/CAS 跳
+        号可接受、同 page 不重号。"""
+        self._require_uow()
+        if (not isinstance(data, dict) or type(data.get("version")) is not int
+                or data["version"] != 0):
+            raise StorageError("data 须完整 dict 且 version=0"
+                               "（版本由 store 分配，非 0 拒）")
+        try:  # 深拷贝与契约同闸＋JSON 往返不变（同 put_task_v4 口径）
+            stored = copy.deepcopy(data)
+            _v4_wiki_from_data(stored)
+            raw = json.dumps(stored, ensure_ascii=False,
+                             sort_keys=True).encode("utf-8")  # 同 _obj_bytes
+            if json.loads(raw) != stored:
+                raise ValueError("v4 wiki page data 须 JSON 往返不变")
+        except (TypeError, ValueError) as exc:
+            raise StorageError(str(exc))
+        wid = _v4_seg(stored["id"])
+        cur = self._v4_wiki_versions_view(wid)
+        fv = max(cur, default=0)
+        v = self._alloc_version("v4_wiki_page", wid, fv)
+        stored["version"] = v
+        self._ov["v4_wiki_pages"].setdefault(wid, {})[v] = stored
+        self._ov["writes"].append(_Write("put_wiki_page_v4", "v4_wiki_page",
+                                         wid, v, stored, from_version=fv))
+        return copy.deepcopy(stored)
+
+    def get_wiki_page_v4(self, page_id):
+        """最新版本快照（max(version) 含 tombstone，读侧同闸＋深拷贝）；
+        缺席 None。"""
+        vers = self._v4_wiki_versions_view(page_id)
+        if not vers:
+            return None
+        return self._v4_wiki_checked(vers[max(vers)])
+
+    def wiki_pages_v4_all(self):
+        """每 page 最新版本投影（含 tombstone 供 service 过滤，id 排序，
+        读侧同闸＋深拷贝）。"""
+        merged = dict(self._snap["v4_wiki_pages"])
+        if self._in_uow():
+            for wid, vers in self._ov["v4_wiki_pages"].items():
+                merged[wid] = {**merged.get(wid, {}), **vers}
+        return [self._v4_wiki_checked(merged[wid][max(merged[wid])])
+                for wid in sorted(merged)]
+
+    def wiki_page_v4_versions(self, page_id):
+        """历史索引投影（version/deleted/updated_at_ms 升序；tombstone
+        版本在列——全驻留不折叠）。"""
+        vers = self._v4_wiki_versions_view(page_id)
+        return [{"version": v, "deleted": vers[v]["deleted"],
+                 "updated_at_ms": vers[v]["updated_at_ms"]}
+                for v in sorted(vers)]
+
+    def wiki_page_v4_at_version(self, page_id, version):
+        """精确历史快照（读侧同闸＋深拷贝）；缺席/非 int 版本（bool 拒）
+        None。"""
+        if type(version) is not int:
+            return None
+        ent = self._v4_wiki_versions_view(page_id).get(version)
+        return self._v4_wiki_checked(ent) if ent is not None else None
 
     # ---- Req: F333——v4 message/inbox cursor 仓库面（sequence 高水位
     # 独立键 "v4_message"；对象路径 objects/v4-messages、
