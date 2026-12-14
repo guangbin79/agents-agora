@@ -28,6 +28,10 @@ Req: F345 — v4 review 全版本快照族：objects/v4-reviews/<bucket>/<id>/
 <v>.json（同 v4_task 款全版本驻留）；内联契约校验（十三键恰一、
 state/mode/severity 枚举、head/base 40 位小写 hex、findings 六键
 定形），写入/重放同闸 fail-closed。
+Req: F361 — v4 timer 全版本快照族：objects/v4-timers/<bucket>/<id>/
+<v>.json（同 v4_task 款，独立族严禁撞 v3 objects/timers）；内联契约
+校验（十三键恰一、state/target_role 枚举、毫秒 int bool 拒、body
+1..2000 可打印、时点可 None），put_timer_v4/get_timer_v4/timers_v4_all。
 
 裸仓 state/journal.git（HEAD 符号指向 refs/agora/journal）作不可变文本账本：
 canonical 对象（tasks/messages/receipts/mail-cursors＋credentials/events/
@@ -670,6 +674,45 @@ def _v4_review_from_data(d) -> dict:
     return d
 
 
+# ---- Req: F361——v4 timer 全版本快照族（内联契约校验，禁 import
+# agorad.model；id→{store_version:data} 全版本驻留、历史不可变追加；
+# 独立族 objects/v4-timers，严禁撞 v3 objects/timers/timer_ents）----
+
+_V4_TIMER_STATES = frozenset(("pending", "firing", "fired", "cancelled"))
+_V4_TIMER_KEYS = ("id", "task_id", "target_role", "due_at_ms", "state",
+                  "version", "create_operation_id",
+                  "created_by_principal_id", "body", "created_at_ms",
+                  "updated_at_ms", "fired_at_ms", "cancelled_at_ms")
+
+
+def _v4_timer_from_data(d) -> dict:
+    """canonical v4 timer data → 记录 dict（写入/重放同闸 fail-closed；
+    十三键恰一、未知键拒；target_role/state 枚举、毫秒/版本 int 且
+    bool 拒、时点可 None、body 1..2000 可打印非空）。"""
+    if not isinstance(d, dict) or set(d) != set(_V4_TIMER_KEYS):
+        raise ValueError("v4 timer 字段不符（必填缺席或未知键）")
+    for k in ("id", "task_id", "create_operation_id",
+              "created_by_principal_id"):
+        if not isinstance(d[k], str) or not d[k]:
+            raise ValueError(f"v4 timer {k} 须非空 str")
+    if d["target_role"] not in ("worker", "dispatcher"):
+        raise ValueError(f"v4 timer target_role 非法: {d['target_role']!r}")
+    if d["state"] not in _V4_TIMER_STATES:
+        raise ValueError(f"v4 timer state 非法: {d['state']!r}")
+    for k in ("due_at_ms", "version", "created_at_ms", "updated_at_ms"):
+        if type(d[k]) is not int:
+            raise ValueError(f"v4 timer {k} 须 int（bool 拒）")
+    if d["version"] < 0:
+        raise ValueError("v4 timer version 须非负 int")
+    if not isinstance(d["body"], str) or not 1 <= len(d["body"]) <= 2000 \
+            or not d["body"].isprintable():
+        raise ValueError("v4 timer body 须 1..2000 可打印非空 str")
+    for k in ("fired_at_ms", "cancelled_at_ms"):
+        if not (d[k] is None or type(d[k]) is int):
+            raise ValueError(f"v4 timer {k} 须 int|None（bool 拒）")
+    return d
+
+
 def _cred_reg_from_data(d) -> dict | None:
     """canonical 凭据 data → 注册面 dict（tombstone→None）；错型/坏摘要
     形态抛错（重放面 fail-closed，Req: F151）。"""
@@ -734,6 +777,8 @@ _RE_V4_WFRUN = re.compile(
     rf"^objects/v4-workflow-runs/{_H}/(?P<id>.+)/(?P<v>[0-9]{{20}})\.json$")
 _RE_V4_REVIEW = re.compile(
     rf"^objects/v4-reviews/{_H}/(?P<id>.+)/(?P<v>[0-9]{{20}})\.json$")
+_RE_TIMER_V4 = re.compile(
+    rf"^objects/v4-timers/{_H}/(?P<id>.+)/(?P<v>[0-9]{{20}})\.json$")
 
 # Req: F315——v4 四版本族（重放统一折叠；kind 即对象头 kind）
 _V4_FAMILIES = ((_RE_V4_PRINCIPAL, "v4_principal", _v4_principal_from_data),
@@ -771,7 +816,8 @@ def _empty_state():
             "artifacts": {}, "approvals": {}, "v4_principals": {},
             "v4_bindings": {}, "v4_credentials": {}, "v4_operations": {},
             "v4_tasks": {}, "v4_messages": {}, "v4_cursors": {},
-            "v4_msg_tombs": {}, "v4_workflow_runs": {}, "v4_reviews": {}}
+            "v4_msg_tombs": {}, "v4_workflow_runs": {}, "v4_reviews": {},
+            "v4_timers": {}}
 
 
 class GitStore:
@@ -1020,6 +1066,7 @@ class GitStore:
         v4_msg_tombs = {}
         v4_wfruns = {}
         v4_reviews = {}
+        v4_timers = {}
         metas, bodies, events, txs = {}, {}, {}, {}
         obj_seqs = []
         for path, sha in entries.items():
@@ -1214,6 +1261,20 @@ class GitStore:
                     bad(path, "v4_review data id/version 与路径不符")
                 v4_reviews.setdefault(m["id"], {})[int(m["v"])] = ent
                 continue
+            m = _RE_TIMER_V4.match(path)
+            if m:  # Req: F361 v4 timer 全版本族（同 v4_task 款，data
+                # id/version 与路径一致性 fail-closed）
+                obj = checked(obj_of(sha, path), path, "v4_timer",
+                              m["id"], int(m["v"]), m.group(1))
+                obj_seqs.append(obj["seq"])
+                try:
+                    ent = _v4_timer_from_data(obj["data"])
+                except (TypeError, KeyError, ValueError) as exc:
+                    bad(path, f"v4_timer 实体还原失败: {exc}")
+                if ent["id"] != m["id"] or ent["version"] != int(m["v"]):
+                    bad(path, "v4_timer data id/version 与路径不符")
+                v4_timers.setdefault(m["id"], {})[int(m["v"])] = ent
+                continue
             v4m = next(((kind, m, parse)
                         for rex, kind, parse in _V4_FAMILIES
                         if (m := rex.match(path))), None)
@@ -1327,7 +1388,7 @@ class GitStore:
                       "v4_messages": v4_msgs, "v4_cursors": v4_cursors,
                       "v4_msg_tombs": v4_msg_tombs,
                       "v4_workflow_runs": v4_wfruns,
-                      "v4_reviews": v4_reviews}
+                      "v4_reviews": v4_reviews, "v4_timers": v4_timers}
         for key, top in (("message", max(messages, default=0)),
                          ("event", max(events, default=0)),
                          ("artifact", max(artifacts, default=0)),
@@ -1355,6 +1416,9 @@ class GitStore:
         for rid, vers in v4_reviews.items():  # Req: F345 全版本驻留高水位
             k = ("v4_review", str(rid))
             self._vhwm[k] = max(self._vhwm.get(k, 0), max(vers))
+        for tid, vers in v4_timers.items():  # Req: F361 全版本驻留高水位
+            k = ("v4_timer", str(tid))
+            self._vhwm[k] = max(self._vhwm.get(k, 0), max(vers))
 
     # ---- UoW（单一写者＋守卫＋overlay）----
 
@@ -1375,7 +1439,7 @@ class GitStore:
                         "v4_operations": {}, "v4_tasks": {},
                         "v4_messages": {}, "v4_cursors": {},
                         "v4_msg_tombs": {}, "v4_workflow_runs": {},
-                        "v4_reviews": {}}
+                        "v4_reviews": {}, "v4_timers": {}}
             self._owner = threading.get_ident()
             try:
                 self._install_guard()
@@ -1479,6 +1543,9 @@ class GitStore:
                     f"{_safe(ident)}/{_v(version)}.json")
         if kind == "v4_review":
             return (f"objects/v4-reviews/{_bucket(_safe(ident))}/"
+                    f"{_safe(ident)}/{_v(version)}.json")
+        if kind == "v4_timer":
+            return (f"objects/v4-timers/{_bucket(_safe(ident))}/"
                     f"{_safe(ident)}/{_v(version)}.json")
         if kind == "artifact":
             return f"objects/artifacts/{_bucket(ident)}/{_v(ident)}.json"
@@ -1593,6 +1660,13 @@ class GitStore:
                     **s["v4_reviews"].get(rid, {}), **vers}
         else:
             ns["v4_reviews"] = s["v4_reviews"]
+        if ov["v4_timers"]:  # Req: F361 同 v4_task 款按 timer id 合并
+            ns["v4_timers"] = dict(s["v4_timers"])
+            for tid, vers in ov["v4_timers"].items():
+                ns["v4_timers"][tid] = {
+                    **s["v4_timers"].get(tid, {}), **vers}
+        else:
+            ns["v4_timers"] = s["v4_timers"]
         self._snap = ns
 
     # ---- 标识符/版本分配（高水位只升不降）----
@@ -2439,6 +2513,62 @@ class GitStore:
         return [{"version": v, "state": vers[v]["state"],
                  "updated_at_ms": vers[v].get("updated_at_ms")}
                 for v in sorted(vers)]
+
+
+    # ---- Req: F361——v4 timer 全版本快照面（同 v4_task 款）----
+
+    def _v4_timer_versions_view(self, tid):
+        """committed∪overlay 按 store_version 合并（overlay 同版本优先）。"""
+        merged = dict(self._snap["v4_timers"].get(tid, {}))
+        if self._in_uow():
+            merged.update(self._ov["v4_timers"].get(tid, {}))
+        return merged
+
+    def put_timer_v4(self, data) -> dict:
+        """v4 timer 快照入账：id 由 application 生成（tm-<hex> 前缀校验归
+        application；store 侧 _v4_seg 禁 ':'）、version=0＝待分配（非 0/
+        错型拒），store 派正 int 版本覆盖输出；契约内联校验（写入/重放
+        同闸 fail-closed），历史不可变追加，弃单/CAS 跳号可接受、同
+        timer 不重号。"""
+        self._require_uow()
+        if (not isinstance(data, dict) or type(data.get("version")) is not int
+                or data["version"] != 0):
+            raise StorageError("data 须完整 dict 且 version=0"
+                               "（版本由 store 分配，非 0 拒）")
+        try:  # 深拷贝与契约同闸＋JSON 往返不变（同 put_task_v4 口径）
+            stored = copy.deepcopy(data)
+            _v4_timer_from_data(stored)
+            raw = json.dumps(stored, ensure_ascii=False,
+                             sort_keys=True).encode("utf-8")  # 同 _obj_bytes
+            if json.loads(raw) != stored:
+                raise ValueError("v4 timer data 须 JSON 往返不变")
+        except (TypeError, ValueError) as exc:
+            raise StorageError(str(exc))
+        tid = _v4_seg(stored["id"])
+        cur = self._v4_timer_versions_view(tid)
+        fv = max(cur, default=0)
+        v = self._alloc_version("v4_timer", tid, fv)
+        stored["version"] = v
+        self._ov["v4_timers"].setdefault(tid, {})[v] = stored
+        self._ov["writes"].append(_Write("put_timer_v4", "v4_timer", tid, v,
+                                         stored, from_version=fv))
+        return copy.deepcopy(stored)
+
+    def get_timer_v4(self, timer_id):
+        """最新版本快照（max(version)，深拷贝）；缺席 None。"""
+        vers = self._v4_timer_versions_view(timer_id)
+        if not vers:
+            return None
+        return copy.deepcopy(vers[max(vers)])
+
+    def timers_v4_all(self):
+        """每 timer 最新版本投影（id 排序，深拷贝）。"""
+        merged = dict(self._snap["v4_timers"])
+        if self._in_uow():
+            for tid, vers in self._ov["v4_timers"].items():
+                merged[tid] = {**merged.get(tid, {}), **vers}
+        return [copy.deepcopy(vers[max(vers)])
+                for _, vers in sorted(merged.items())]
 
     # ---- Req: F333——v4 message/inbox cursor 仓库面（sequence 高水位
     # 独立键 "v4_message"；对象路径 objects/v4-messages、

@@ -339,6 +339,20 @@ class TaskService:
                     changed = True
         return vis, rows
 
+    def visible_task_ids(self, actor_principal_id, actor_role):
+        """只读三级可见 id 集（Req: F361 timer scope 复用单源，禁复制
+        闭包算法）：root 返 None＝全量哨兵；dispatcher own＋parent/after
+        闭包；worker assignee 或直接 own。"""
+        role = self._role(actor_role)
+        actor = self._seg(actor_principal_id)
+        if role is Role.ROOT:
+            return None
+        if role is Role.DISPATCHER:
+            return self._dispatch_visible(actor)[0]
+        return {r["id"] for r in self._store.tasks_v4_all()
+                if r.get("assignee_principal_id") == actor
+                or r["owner_principal_id"] == actor}
+
     # ---- 创建（Req: F328 创建规则） ----
 
     def create(self, actor_principal_id, actor_role, spec: TaskCreateSpec,
