@@ -1,7 +1,7 @@
 # opencode-agora 项目知识索引
 
 > 2026-10-27 首次归档（三天全弧：需求→设计→三计划→实装→狗粮）
-> Last updated: 2026-12-13（API v4 P1 task/mailbox 沉淀：F326–F337 task/message 实现事实＋根因证据四条，P0/P1 均未接生产，Req: F338）
+> Last updated: 2026-12-14（API v4 P2C-5 沉淀：F365 peer collision advisory——同仓他人（principal 级自斥）claim 同 path 只读回执 outcome.collision，author_env 经最新 succeeded dispatch run build_env effect 记录取 env 指针（untrusted 不作权威），扫描/env 异常只省略 outcome 绝不回滚已写 claim；P2CHttpV4 终态 46 动作（timer4＋approval7，check 强制 actor foreign/缺席同形 not_found）；docs/api/v4-timer-approval-collab.md 渲染器单源。F362/F364 遗留 4 处冻结字面量副本致 tests/test_terminal_sets.py 守卫在 base 即红——窄 verify 集各单不可见，全量 tests/ 红单首次暴露，位点在 F365 许可清单外已上报待裁）
 
 ## 架构决策
 
