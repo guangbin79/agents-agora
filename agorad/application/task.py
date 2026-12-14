@@ -360,6 +360,33 @@ class TaskService:
         actor = self._seg(actor_principal_id)
         role = self._role(actor_role)
         self._op_id(operation_id)
+        payload = self.prepare_create(actor, role, spec, operation_id)
+
+        def _mutate():
+            try:  # frozen ApiError 禁穿 CM：壳化接力，失败零 operation
+                res = self.create_in_uow(actor, role, spec, operation_id)
+            except ApiError as err:
+                raise _Fail(err) from None
+            # result 须 dict：UoW 内权威行入账（同旧 _create_mutate 契约）
+            return self._store.get_task_v4(res.id)
+
+        try:
+            out = self._operations.execute(
+                action="task_create", principal_id=actor,
+                operation_id=operation_id, payload=payload,
+                expected_version=None, current_version=lambda: None,
+                mutate=_mutate)
+        except _Fail as f:  # UoW 复核拒绝（窗内漂移）转真 ApiError
+            raise f.err from None
+        return data_to_resource(out.result)
+
+    def prepare_create(self, actor, role, spec: TaskCreateSpec,
+                       operation_id) -> dict:
+        """创建载荷纯校验/规范化单源（Req: F368）：零写零 operation——
+        create 的 canonical payload 与 create_in_uow 内层共用本单源
+        （内层权威落账）。"""
+        actor = self._seg(actor)
+        role = self._role(role)
         if not isinstance(spec, TaskCreateSpec):
             raise _invalid("spec 须 TaskCreateSpec")
         goal = spec.goal
@@ -423,12 +450,16 @@ class TaskService:
                    "parent_task_id": parent_id, "model": model,
                    "project_dir": project_dir, "harness": harness,
                    "verify": verify, "delivery": delivery}
-        out = self._operations.execute(
-            action="task_create", principal_id=actor,
-            operation_id=operation_id, payload=payload, expected_version=None,
-            current_version=lambda: None,
-            mutate=lambda: self._create_mutate(payload, operation_id))
-        return data_to_resource(out.result)
+        return payload
+
+    def create_in_uow(self, actor, role, spec: TaskCreateSpec,
+                      operation_id) -> TaskResource:
+        """仅限既有 operation 的 mutate 内调用（Req: F368）：不开 UoW、
+        不写 task_create OperationRecord；同一 prepare 单源重跑（UoW
+        权威读）后落账；ApiError 直抛——Plan apply 侧接 _Fail 全回滚，
+        task create 侧壳化接力。"""
+        payload = self.prepare_create(actor, role, spec, operation_id)
+        return data_to_resource(self._create_mutate(payload, operation_id))
 
     @staticmethod
     def _norm_group(group):

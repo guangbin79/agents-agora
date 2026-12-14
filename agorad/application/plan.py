@@ -1,15 +1,19 @@
-"""agorad.application.plan — Plan 转换/校验/服务（Req: F366/F367）。
+"""agorad.application.plan — Plan 转换/校验/服务（Req: F366/F367/F368）。
 
-F366 四转换纯函数不变；F367 增三公开纯 helper（validate_plan_content
+F366 四转换纯函数不变；F367 三公开纯 helper（validate_plan_content
 ＝schema/DAG/normalize 唯一单源、validate_only、plan_content_hash）与
-PlanService create/get/list/update/archive（apply 归 Task3，tasks 即
-收；公开写全走 OperationService：幂等 canonical＋版本 CAS＋UoW 内
-_Fail 壳复核权限/state/version，漂移回滚零账）。store/tasks Protocol
-注入禁具体类。规则全录 docs/reqs/entries/F367.md。
+PlanService create/get/list/update/archive；F368 增 apply（原子幂等，
+identity=(plan_id,plan_version,content_hash)＋确定性 Kahn＋strict
+after 闭包，task 经 PlanTasks.create_in_uow 同一 plan_apply UoW 内建）
+与 update 重放顺序修复（replay 先于 archived 拒）。公开写全走
+OperationService：幂等 canonical＋版本 CAS＋UoW 内 _Fail 壳复核权限/
+state/version，漂移回滚零账。store/tasks Protocol 注入禁具体类。规则
+全录 docs/reqs/entries/F367.md 与 F368.md。
 """
 import copy
 import dataclasses
 import hashlib
+import heapq
 import json
 import re
 import secrets
@@ -18,7 +22,7 @@ from typing import Protocol, runtime_checkable
 
 from agorad.api import ApiError
 from agorad.application.operation import OperationService
-from agorad.model import Role
+from agorad.model import Role, TaskCreateSpec
 from agorad.model.plan import Plan, PlanApplication, PlanState, derive_plan_state
 
 __all__ = ["PlanService", "PlanStore", "application_to_data",
@@ -60,7 +64,12 @@ class PlanStore(Protocol):
 
 @runtime_checkable
 class PlanTasks(Protocol):
-    """task 面注入：Task3 apply 首行断言非 None；本单只收不调。"""
+    """task 面注入（Req: F368 真实签名）：apply 经 create_in_uow 在
+    同一 plan_apply UoW 内建 task（嵌套调用不开新 UoW、不写
+    OperationRecord）；prepare_create 为创建载荷纯校验单源。"""
+
+    def prepare_create(self, actor, role, spec, operation_id) -> dict: ...
+    def create_in_uow(self, actor, role, spec, operation_id): ...
 
 
 # ---- F366 转换纯函数（原样保留）----
@@ -309,6 +318,80 @@ def plan_content_hash(content, scope) -> str:
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
+# ---- F368 纯 helper：合并前驱/strict 闭包/确定性 Kahn ----
+
+
+def _pred_map(normalized) -> dict:
+    """每 label 合并前驱：relations.after 入边 ∪ execution.after 引用
+    （同源 union 去重）；合并入度 >1、execution.after 非 str/未知
+    label/自引用直接 invalid_argument（Req: F368 零 operation 拒）。
+    返回 label → 唯一前驱 label（无前驱缺席）。"""
+    labels = {t["label"] for t in normalized["tasks"]}
+    pred = {}
+    for r in normalized["relations"]:
+        if r["type"] == "after":
+            pred.setdefault(r["to"], set()).add(r["from"])
+    for t in normalized["tasks"]:
+        ref = t["execution"].get("after")
+        if ref is None:
+            continue
+        if not isinstance(ref, str):
+            raise _invalid(f"tasks.{t['label']}.execution.after 须 str "
+                           f"label 引用: {ref!r}")
+        if ref not in labels:
+            raise _invalid(f"tasks.{t['label']}.execution.after 引用未知 "
+                           f"task: {ref!r}")
+        if ref == t["label"]:
+            raise _invalid(f"tasks.{t['label']}.execution.after 自引用")
+        pred.setdefault(t["label"], set()).add(ref)
+    out = {}
+    for label, ps in pred.items():
+        if len(ps) > 1:
+            raise _invalid(f"{label} 合并 after 入度 >1: {sorted(ps)}")
+        out[label] = next(iter(ps))
+    return out
+
+
+def _closure_guard(normalized, scope, pred) -> None:
+    """strict after 闭包：scope 必须含全部 after 祖先（无已 apply
+    豁免）；祖先链入环经 visited 终止后折闭包违反（fail-closed）。"""
+    seen = set()
+    stack = list(scope)
+    while stack:
+        p = pred.get(stack.pop())
+        if p is not None and p not in seen:
+            seen.add(p)
+            stack.append(p)
+    missing = sorted(seen - set(scope))
+    if missing:
+        raise _invalid(f"scope 缺 after 祖先（strict 闭包）: {missing}")
+
+
+def _topo_order(scope, pred) -> list:
+    """确定性 Kahn：scope 子图 ready 按 label 排序出队（heapq）；子图
+    成环 invalid_argument。闭包闸已保证前驱 ∈ scope。"""
+    succ = {l: [] for l in scope}
+    indeg = {l: 0 for l in scope}
+    for l in scope:
+        p = pred.get(l)
+        if p is not None:
+            succ[p].append(l)
+            indeg[l] += 1
+    heap = [l for l in scope if indeg[l] == 0]
+    heapq.heapify(heap)
+    out = []
+    while heap:
+        l = heapq.heappop(heap)
+        out.append(l)
+        for m in succ[l]:
+            indeg[m] -= 1
+            if indeg[m] == 0:
+                heapq.heappush(heap, m)
+    if len(out) != len(scope):
+        raise _invalid("scope 子图 after 成环")
+    return out
+
+
 # ---- F367 PlanService：create/get/list/update/archive ----
 
 
@@ -498,6 +581,13 @@ class PlanService:
             raise ApiError(code="not_found",
                            message=f"plan 不存在: {plan_id}")
         self._write_perm(actor, role, row)
+        # F368 重放顺序修复：replay 先于 archived 拒/无变化短路——归档
+        # 后同 op 重放仍返首结果（canonical 与下方 execute 完全一致）
+        probe = self._operations.replay(
+            "plan_update", actor, operation_id,
+            {"plan_id": plan_id, "patch": patch}, expected_version)
+        if probe is not None:
+            return probe.result
         if row["state"] == PlanState.ARCHIVED.value:
             raise ApiError(code="state_conflict",
                            message=f"plan {plan_id} 已 archived——update 拒")
@@ -584,3 +674,150 @@ class PlanService:
         except ApiError as err:
             raise _Fail(err) from None
         return self._store.put_plan_v4(plan_to_data(p))
+
+    @staticmethod
+    def _new_app_id():
+        return "pa-" + secrets.token_hex(8)
+
+    def _apply_precheck(self, row, only):
+        """预读派生 scope/hash 并预检闭包/入度/环（全零 operation 拒面）。"""
+        normalized = validate_plan_content(row["content"])
+        if only is None:
+            scope = sorted({t["label"] for t in normalized["tasks"]})
+        else:
+            scope = validate_only(row["content"], only)
+        if not scope:
+            raise _invalid("scope 须非空（plan 无 task 或 only 空）")
+        content_hash = plan_content_hash(row["content"], scope)
+        pred = _pred_map(normalized)
+        _closure_guard(normalized, scope, pred)
+        _topo_order(scope, pred)  # 环预检（mutate 内按权威读重算）
+        return scope, content_hash
+
+    def apply(self, actor_principal_id, actor_role, plan_id,
+              expected_version, operation_id, only=None) -> dict:
+        """原子幂等应用（Req: F368）：返 {plan,application,already_
+        applied}；归档后同 op 重放仍返首结果；不写 plan 不 bump。"""
+        if self._tasks is None:  # 首行断言（F367 收口，F368 兑现）
+            raise ApiError(code="state_conflict",
+                           message="task 面未注入——apply 不可用")
+        actor = self._seg(actor_principal_id)
+        role = self._role(actor_role)
+        self._op_id(operation_id)
+        self._int_version(expected_version)
+        self._seg(plan_id, "plan_id")
+        row = self._store.get_plan_v4(plan_id)
+        if row is None:
+            raise ApiError(code="not_found",
+                           message=f"plan 不存在: {plan_id}")
+        self._write_perm(actor, role, row)
+        scope, content_hash = self._apply_precheck(row, only)
+        payload = {"plan_id": plan_id, "plan_version": expected_version,
+                   "scope": scope, "content_hash": content_hash}
+        probe = self._operations.replay("plan_apply", actor, operation_id,
+                                        payload, expected_version)
+        if probe is not None:  # 归档/漂移后同 op 重放仍返首结果
+            return probe.result
+        if row["state"] == PlanState.ARCHIVED.value:
+            raise ApiError(code="state_conflict",
+                           message=f"plan {plan_id} 已 archived——apply 拒")
+        if row["version"] != expected_version:
+            raise ApiError(code="version_conflict",
+                           message=f"版本漂移: expected={expected_version} "
+                                   f"current={row['version']}")
+        return self._execute(
+            "plan_apply", actor, operation_id, payload, expected_version,
+            lambda: self._store.get_plan_v4(plan_id)["version"],
+            lambda: self._apply_mutate(actor, role, plan_id,
+                                       expected_version, operation_id,
+                                       scope, content_hash))
+
+    def _apply_mutate(self, actor, role, plan_id, expected_version,
+                      operation_id, scope, content_hash):
+        cur = self._store.get_plan_v4(plan_id)  # mutate 权威读
+        if cur is None:
+            raise _Fail(ApiError(code="not_found",
+                                 message=f"plan 不存在: {plan_id}")) from None
+        self._recheck(actor, role, cur, expected_version)
+        try:  # UoW 内重跑 content/scope/hash/闭包/入度（漂移 fail-closed）
+            normalized = validate_plan_content(cur["content"])
+            if validate_only(cur["content"], scope) != scope:
+                raise ApiError(code="conflict", message="scope 窗内漂移")
+            if plan_content_hash(cur["content"], scope) != content_hash:
+                raise ApiError(code="conflict", message="content 窗内漂移")
+            pred = _pred_map(normalized)
+            _closure_guard(normalized, scope, pred)
+            order = _topo_order(scope, pred)
+        except ApiError as err:
+            raise _Fail(err) from None
+        apps = self._store.plan_applications_v4_all()
+        key = (plan_id, expected_version, content_hash)
+        ident = [a for a in apps if (a["plan_id"], a["plan_version"],
+                                     a["content_hash"]) == key]
+        if ident:  # 新 op 同 identity：零新 task 返 existing（末条）
+            return {"plan": self._derived(cur), "application": ident[-1],
+                    "already_applied": True}
+        reuse = {}
+        for a in apps:  # (created_at_ms,id) 升序：同 label 首写者胜
+            if (a["plan_id"], a["plan_version"]) == key[:2]:
+                for k, v in a["task_map"].items():
+                    reuse.setdefault(k, v)
+        tm = self._apply_tasks(actor, role, operation_id, normalized,
+                               scope, pred, order, reuse)
+        app = self._apply_record(actor, plan_id, expected_version,
+                                 operation_id, scope, content_hash, tm)
+        # 先落账再派生：读态须含本次 application
+        return {"plan": self._derived(cur), "application": app,
+                "already_applied": False}
+
+    def _apply_tasks(self, actor, role, operation_id, normalized, scope,
+                     pred, order, reuse):
+        """缺失 label 按确定性拓扑序 create_in_uow（同 plan_apply UoW，
+        create_operation_id=f"{operation_id}-{label}" 稳定唯一）；复用
+        label 跳过；任一失败 _Fail 全回滚，重试全量恰一次。"""
+        missing = {l for l in scope if l not in reuse}
+        by_label = {t["label"]: t for t in normalized["tasks"]}
+        built = {}
+        for label in order:
+            if label not in missing:
+                continue
+            item = by_label[label]
+            execution = dict(item["execution"])
+            p = pred.get(label)
+            if p is not None:  # 闭包闸保证 p∈scope：复用∪本 UoW 已建解析
+                execution["after"] = [reuse.get(p) or built[p]]
+            else:
+                execution.pop("after", None)  # label 引用不落 spec
+            spec = TaskCreateSpec(goal=item["goal"], title=item["title"],
+                                  execution=execution,
+                                  verify=dict(item["verify"]),
+                                  delivery=dict(item["delivery"]),
+                                  group=item["group"])
+            try:
+                res = self._tasks.create_in_uow(actor, role, spec,
+                                                f"{operation_id}-{label}")
+            except ApiError as err:  # 直抛 ApiError 接为 _Fail 回滚
+                raise _Fail(err) from None
+            built[label] = res.id
+        return {**{k: v for k, v in reuse.items() if k in scope}, **built}
+
+    def _apply_record(self, actor, plan_id, plan_version, operation_id,
+                      scope, content_hash, task_map):
+        """PlanApplication 落账（同 UoW）；pa-id 撞既有 fail-closed。"""
+        try:
+            pa_id = self._new_app_id()
+            if any(a["id"] == pa_id
+                   for a in self._store.plan_applications_v4_all()):
+                raise ApiError(code="conflict",
+                               message=f"plan application id 撞既有: {pa_id}")
+            app = PlanApplication(id=pa_id, type="plan_application",
+                                  plan_id=plan_id, plan_version=plan_version,
+                                  scope=list(scope), content_hash=content_hash,
+                                  task_map=task_map,
+                                  created_by_principal_id=actor,
+                                  operation_id=operation_id,
+                                  created_at_ms=self._clock())
+            return self._store.put_plan_application_v4(
+                application_to_data(app))
+        except ApiError as err:
+            raise _Fail(err) from None
