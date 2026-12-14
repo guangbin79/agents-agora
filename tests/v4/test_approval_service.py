@@ -77,6 +77,13 @@ def _v4_paths(state_path):
     return sorted(p for p in paths if p.startswith("objects/v4-approvals/"))
 
 
+def nest_obj():
+    n = {}
+    for _ in range(900):
+        n = {"a": [n]}
+    return n
+
+
 class FakeSessions:
     """inject/alive 鸭子面：inject 记账（Task3 恒零注入）。"""
 
@@ -436,6 +443,12 @@ class TestApprovalRequest(_Base):
             with self.subTest(kw=kw):
                 self._code(lambda k=kw: self.make(op="bad", **k),
                            "invalid_argument")
+        nest = {}
+        for _ in range(900):  # 深嵌套 ~2000 字符内——深度闸拒（防
+            nest = {"a": [nest]}  # RecursionError 裸逃）
+        self._code(lambda: self.make(op="deep", spec={"tool": "t",
+                                                      "input": {"c": nest}}),
+                   "invalid_argument")
         self._code(lambda: self.make(op="nf", task="tk-none"), "not_found")
         self.put_task("tk-m", state="merged")
         self._code(lambda: self.make(op="g1", task="tk-m"), "state_conflict")
@@ -776,6 +789,16 @@ class TestApprovalCheck(_Base):
             {"reason": "incoming_spec_malformed"})
         self.assertEqual(self.appr.check(aid2, "tk-other", SPEC)["detail"],
                          {"reason": "task_mismatch"})
+        aid3 = self.make(op="dg3", spec=SPEC)["id"]
+        circ = {"tool": "bash", "input": {}}
+        circ["input"]["self"] = circ  # 环状
+        poisons = ({"tool": "bash", "input": {"a": 1, 2: "b"}},  # 非 str 键
+                   {"tool": "bash", "input": {"x": {1, 2}}},  # 不可序列化
+                   circ, {"tool": "bash", "input": {"d": nest_obj()}})
+        for poison in poisons:  # 毒形 incoming 一律降级 malformed 不裸崩
+            out = self.appr.check(aid3, self.tid, poison)
+            self.assertEqual(out["detail"],
+                             {"reason": "incoming_spec_malformed"})
         self._code(lambda: self.appr.check("ap-" + "9" * 16, self.tid, SPEC),
                    "not_found")
 

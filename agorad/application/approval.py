@@ -27,6 +27,7 @@ __all__ = ["ApprovalService", "ApprovalStore", "approval_to_data",
 _SYSTEM = "system-agorad"          # 系统消息/结算 principal（同 registry）
 _MAX_TIMEOUT_MS = 86_400_000       # timeout_ms 上限＝24h
 _SPEC_MAX_CHARS = 2000             # spec 序列化上限（命令面防膨胀）
+_SPEC_MAX_DEPTH = 64               # spec 嵌套深度上限（防 RecursionError）
 _SPEC_ENV = "AGORA_APPROVAL"       # bash 命令前缀形态的批准引用
 _APPROVAL_STATES = ("pending", "resolving", "approved", "rejected",
                     "rejected_sibling", "expired", "expired_sibling",
@@ -83,14 +84,18 @@ def data_to_approval(d: dict) -> Approval:
 # ---- spec 绑定规范化单源（v3 同规平移；normalize 仅 check/execute 比较
 # 用——安全绑定非兼容层）----
 
-def _spec_values_ok(v):
-    """JSON 标量/容器递归判：字符串 isprintable，其余结构递归。"""
+def _spec_values_ok(v, depth=0):
+    """JSON 标量/容器递归判：str 键、字符串 isprintable、深度 ≤64
+    （深嵌套/环状 fail-closed 返 False，不裸 RecursionError）。"""
+    if depth > _SPEC_MAX_DEPTH:
+        return False
     if isinstance(v, str):
         return v.isprintable()
     if isinstance(v, list):
-        return all(_spec_values_ok(x) for x in v)
+        return all(_spec_values_ok(x, depth + 1) for x in v)
     if isinstance(v, dict):
-        return all(_spec_values_ok(x) for x in v.values())
+        return all(isinstance(k, str)
+                   and _spec_values_ok(x, depth + 1) for k, x in v.items())
     return v is None or isinstance(v, (int, float, bool))
 
 
@@ -605,7 +610,13 @@ class ApprovalService:
             raise ApiError(code="not_found",
                            message=f"approval 不存在: {approval_id}")
         stored = _norm_spec(row["spec"])
-        incoming = _norm_spec(spec)
+        try:
+            incoming = _norm_spec(spec)
+            if incoming is not None \
+                    and not _spec_values_ok(incoming["input"]):
+                incoming = None  # 错形/深嵌套/环状 fail-closed→malformed
+        except (AttributeError, TypeError, ValueError):
+            incoming = None  # 非 str 键等毒形不裸崩（同形降级 malformed）
         bound = row["task_id"] == task_id
         match = (stored is not None and incoming is not None and bound
                  and _canon_spec(stored) == _canon_spec(incoming))
