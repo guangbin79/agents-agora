@@ -778,6 +778,87 @@ def _v4_approval_from_data_tail(d) -> dict:
     return d
 
 
+# ---- Req: F366——v4 plan 全版本快照族＋plan application 不可变追加族
+# （内联契约校验，禁 import agorad.model；plans id→{store_version:data}
+# 全版本驻留、历史不可变追加，独立族 objects/v4-plans 严禁撞 v3
+# objects/plans；applications 无业务版本、对象头 version 恒 1）----
+
+_V4_PLAN_STATES = frozenset(
+    ("draft", "partially_applied", "applied", "archived"))
+_V4_PLAN_KEYS = ("id", "type", "version", "state", "content",
+                 "created_by_principal_id", "created_at_ms",
+                 "updated_at_ms", "archived_at_ms")
+_V4_PLANAPP_KEYS = ("id", "type", "plan_id", "plan_version", "scope",
+                    "content_hash", "task_map", "created_by_principal_id",
+                    "operation_id", "created_at_ms")
+
+
+def _v4_plan_from_data(d) -> dict:
+    """canonical v4 plan data → 记录 dict（写入/重放同闸 fail-closed；
+    九键恰一、未知键拒；type 恒 plan、state 四值、content dict（自由
+    嵌套形状由 JSON 往返闸把守）、version 非负 int、时间 int，bool 全
+    拒；id 前缀形归 application，store 侧只保非空 str）。"""
+    if not isinstance(d, dict) or set(d) != set(_V4_PLAN_KEYS):
+        raise ValueError("v4 plan 字段不符（必填缺席或未知键）")
+    if d["type"] != "plan":
+        raise ValueError(f"v4 plan type 非法: {d['type']!r}")
+    if not isinstance(d["id"], str) or not d["id"]:
+        raise ValueError("v4 plan id 须非空 str")
+    if (not isinstance(d["state"], str)
+            or d["state"] not in _V4_PLAN_STATES):
+        raise ValueError(f"v4 plan state 非法: {d['state']!r}")
+    if type(d["version"]) is not int or d["version"] < 0:
+        raise ValueError("v4 plan version 须非负 int（bool 拒）")
+    if not isinstance(d["content"], dict):
+        raise ValueError("v4 plan content 须 dict")
+    if (not isinstance(d["created_by_principal_id"], str)
+            or not d["created_by_principal_id"]):
+        raise ValueError("v4 plan created_by_principal_id 须非空 str")
+    for k in ("created_at_ms", "updated_at_ms"):
+        if type(d[k]) is not int:
+            raise ValueError(f"v4 plan {k} 须 int（bool 拒）")
+    if not (d["archived_at_ms"] is None or type(d["archived_at_ms"]) is int):
+        raise ValueError("v4 plan archived_at_ms 须 int|None（bool 拒）")
+    return d
+
+
+def _v4_plan_app_from_data(d) -> dict:
+    """canonical v4 plan application data → 记录 dict（写入/重放同闸
+    fail-closed；十键恰一、未知键拒；type 恒 plan_application、
+    plan_version 正 int、scope 严格升序去重 list[str]、content_hash
+    小写 64 hex、task_map 键非空 str ⊆ scope 且值非空 str；bool 全拒）。"""
+    if not isinstance(d, dict) or set(d) != set(_V4_PLANAPP_KEYS):
+        raise ValueError("v4 plan application 字段不符（必填缺席或未知键）")
+    if d["type"] != "plan_application":
+        raise ValueError(f"v4 plan application type 非法: {d['type']!r}")
+    for k in ("id", "plan_id", "created_by_principal_id", "operation_id"):
+        if not isinstance(d[k], str) or not d[k]:
+            raise ValueError(f"v4 plan application {k} 须非空 str")
+    if type(d["plan_version"]) is not int or d["plan_version"] < 1:
+        raise ValueError("v4 plan application plan_version 须正 int（bool 拒）")
+    scope = d["scope"]
+    if (not isinstance(scope, list)
+            or not all(isinstance(x, str) for x in scope)
+            or any(scope[i] >= scope[i + 1]
+                   for i in range(len(scope) - 1))):
+        raise ValueError("v4 plan application scope 须严格升序去重 list[str]")
+    if (not isinstance(d["content_hash"], str)
+            or not _RE_SHA256.fullmatch(d["content_hash"])):
+        raise ValueError("v4 plan application content_hash 须小写 64 hex")
+    if not isinstance(d["task_map"], dict):
+        raise ValueError("v4 plan application task_map 须 dict")
+    for k, v in d["task_map"].items():
+        if not isinstance(k, str) or not k:
+            raise ValueError("v4 plan application task_map 键须非空 str")
+        if k not in scope:
+            raise ValueError("v4 plan application task_map 键须 ⊆ scope")
+        if not isinstance(v, str) or not v:
+            raise ValueError("v4 plan application task_map 值须非空 str")
+    if type(d["created_at_ms"]) is not int:
+        raise ValueError("v4 plan application created_at_ms 须 int（bool 拒）")
+    return d
+
+
 def _cred_reg_from_data(d) -> dict | None:
     """canonical 凭据 data → 注册面 dict（tombstone→None）；错型/坏摘要
     形态抛错（重放面 fail-closed，Req: F151）。"""
@@ -846,6 +927,10 @@ _RE_TIMER_V4 = re.compile(
     rf"^objects/v4-timers/{_H}/(?P<id>.+)/(?P<v>[0-9]{{20}})\.json$")
 _RE_V4_APPROVAL = re.compile(
     rf"^objects/v4-approvals/{_H}/(?P<id>.+)/(?P<v>[0-9]{{20}})\.json$")
+_RE_V4_PLAN = re.compile(
+    rf"^objects/v4-plans/{_H}/(?P<id>.+)/(?P<v>[0-9]{{20}})\.json$")
+_RE_V4_PLANAPP = re.compile(
+    rf"^objects/v4-plan-applications/{_H}/(?P<id>.+)\.json$")
 
 # Req: F315——v4 四版本族（重放统一折叠；kind 即对象头 kind）
 _V4_FAMILIES = ((_RE_V4_PRINCIPAL, "v4_principal", _v4_principal_from_data),
@@ -884,7 +969,8 @@ def _empty_state():
             "v4_bindings": {}, "v4_credentials": {}, "v4_operations": {},
             "v4_tasks": {}, "v4_messages": {}, "v4_cursors": {},
             "v4_msg_tombs": {}, "v4_workflow_runs": {}, "v4_reviews": {},
-            "v4_timers": {}, "v4_approvals": {}}
+            "v4_timers": {}, "v4_approvals": {},
+            "v4_plans": {}, "v4_plan_applications": {}}
 
 
 class GitStore:
@@ -1135,6 +1221,8 @@ class GitStore:
         v4_reviews = {}
         v4_timers = {}
         v4_approvals = {}
+        v4_plans = {}
+        v4_plan_apps = {}
         metas, bodies, events, txs = {}, {}, {}, {}
         obj_seqs = []
         for path, sha in entries.items():
@@ -1357,6 +1445,36 @@ class GitStore:
                     bad(path, "v4_approval data id/version 与路径不符")
                 v4_approvals.setdefault(m["id"], {})[int(m["v"])] = ent
                 continue
+            m = _RE_V4_PLAN.match(path)
+            if m:  # Req: F366 v4 plan 全版本族（同 v4_task 款，data
+                # id/version 与路径一致性 fail-closed）
+                obj = checked(obj_of(sha, path), path, "v4_plan",
+                              m["id"], int(m["v"]), m.group(1))
+                obj_seqs.append(obj["seq"])
+                try:
+                    ent = _v4_plan_from_data(obj["data"])
+                except (TypeError, KeyError, ValueError) as exc:
+                    bad(path, f"v4_plan 实体还原失败: {exc}")
+                if ent["id"] != m["id"] or ent["version"] != int(m["v"]):
+                    bad(path, "v4_plan data id/version 与路径不符")
+                v4_plans.setdefault(m["id"], {})[int(m["v"])] = ent
+                continue
+            m = _RE_V4_PLANAPP.match(path)
+            if m:  # Req: F366 plan application 不可变追加族（显式分支
+                # 不入 _V4_FAMILIES 最新胜出折叠族；对象头 version 恒 1；
+                # data id 与路径一致性 fail-closed；无 vhwm）
+                obj = checked(obj_of(sha, path), path,
+                              "v4_plan_application", m["id"], 1,
+                              m.group(1))
+                obj_seqs.append(obj["seq"])
+                try:
+                    ent = _v4_plan_app_from_data(obj["data"])
+                except (TypeError, KeyError, ValueError) as exc:
+                    bad(path, f"v4_plan_application 实体还原失败: {exc}")
+                if ent["id"] != m["id"]:
+                    bad(path, "v4_plan_application data id 与路径不符")
+                v4_plan_apps[m["id"]] = ent
+                continue
             v4m = next(((kind, m, parse)
                         for rex, kind, parse in _V4_FAMILIES
                         if (m := rex.match(path))), None)
@@ -1471,7 +1589,9 @@ class GitStore:
                       "v4_msg_tombs": v4_msg_tombs,
                       "v4_workflow_runs": v4_wfruns,
                       "v4_reviews": v4_reviews, "v4_timers": v4_timers,
-                      "v4_approvals": v4_approvals}
+                      "v4_approvals": v4_approvals,
+                      "v4_plans": v4_plans,
+                      "v4_plan_applications": v4_plan_apps}
         for key, top in (("message", max(messages, default=0)),
                          ("event", max(events, default=0)),
                          ("artifact", max(artifacts, default=0)),
@@ -1505,6 +1625,10 @@ class GitStore:
         for aid, vers in v4_approvals.items():  # Req: F363 全版本驻留高水位
             k = ("v4_approval", str(aid))
             self._vhwm[k] = max(self._vhwm.get(k, 0), max(vers))
+        for pid, vers in v4_plans.items():  # Req: F366 全版本驻留高水位
+            k = ("v4_plan", str(pid))
+            self._vhwm[k] = max(self._vhwm.get(k, 0), max(vers))
+        # plan application 无版本族：无 vhwm（幂等按载荷判定，不派号）
 
     # ---- UoW（单一写者＋守卫＋overlay）----
 
@@ -1526,7 +1650,8 @@ class GitStore:
                         "v4_messages": {}, "v4_cursors": {},
                         "v4_msg_tombs": {}, "v4_workflow_runs": {},
                         "v4_reviews": {}, "v4_timers": {},
-                        "v4_approvals": {}}
+                        "v4_approvals": {}, "v4_plans": {},
+                        "v4_plan_applications": {}}
             self._owner = threading.get_ident()
             try:
                 self._install_guard()
@@ -1637,6 +1762,12 @@ class GitStore:
         if kind == "v4_approval":
             return (f"objects/v4-approvals/{_bucket(_safe(ident))}/"
                     f"{_safe(ident)}/{_v(version)}.json")
+        if kind == "v4_plan":
+            return (f"objects/v4-plans/{_bucket(_safe(ident))}/"
+                    f"{_safe(ident)}/{_v(version)}.json")
+        if kind == "v4_plan_application":
+            return (f"objects/v4-plan-applications/{_bucket(_safe(ident))}/"
+                    f"{_safe(ident)}.json")
         if kind == "artifact":
             return f"objects/artifacts/{_bucket(ident)}/{_v(ident)}.json"
         return f"objects/events/{_bucket(ident)}/{_v(ident)}.json"  # event
@@ -1726,7 +1857,7 @@ class GitStore:
                     "timer_ents", "cred_reg", "artifacts", "approvals",
                     "v4_principals", "v4_bindings", "v4_credentials",
                     "v4_operations", "v4_messages", "v4_cursors",
-                    "v4_msg_tombs"):
+                    "v4_msg_tombs", "v4_plan_applications"):
             ns[key] = {**s[key], **ov[key]} if ov[key] else s[key]
         if ov["v4_tasks"]:  # Req: F327 全版本驻留——per-task 按版本合并
             # （非最新胜出替换，否则提交后丢历史版本）
@@ -1764,6 +1895,13 @@ class GitStore:
                     **s["v4_approvals"].get(aid, {}), **vers}
         else:
             ns["v4_approvals"] = s["v4_approvals"]
+        if ov["v4_plans"]:  # Req: F366 同 v4_task 款按 plan id 逐版本合并
+            ns["v4_plans"] = dict(s["v4_plans"])
+            for pid, vers in ov["v4_plans"].items():
+                ns["v4_plans"][pid] = {
+                    **s["v4_plans"].get(pid, {}), **vers}
+        else:
+            ns["v4_plans"] = s["v4_plans"]
         self._snap = ns
 
     # ---- 标识符/版本分配（高水位只升不降）----
@@ -2721,6 +2859,117 @@ class GitStore:
                 merged[aid] = {**merged.get(aid, {}), **vers}
         return [copy.deepcopy(vers[max(vers)])
                 for _, vers in sorted(merged.items())]
+
+    # ---- Req: F366——v4 plan 全版本快照面＋application 不可变面（同
+    # v4_task 款；application 无版本族，幂等按载荷判定不派号）----
+
+    def _v4_plan_versions_view(self, pid):
+        """committed∪overlay 按 store_version 合并（overlay 同版本优先）。"""
+        merged = dict(self._snap["v4_plans"].get(pid, {}))
+        if self._in_uow():
+            merged.update(self._ov["v4_plans"].get(pid, {}))
+        return merged
+
+    def _v4_plan_apps_view(self):
+        """committed∪overlay 简单合并（无版本族）。"""
+        merged = dict(self._snap["v4_plan_applications"])
+        if self._in_uow():
+            merged.update(self._ov["v4_plan_applications"])
+        return merged
+
+    def put_plan_v4(self, data) -> dict:
+        """v4 plan 快照入账：id 由 application 生成（pl-<16hex> 前缀校
+        验归 application；store 侧 _v4_seg 禁 ':'）、version=0＝待分配
+        （非 0/错型拒），store 派正 int 版本覆盖输出；契约内联校验（写
+        入/重放同闸 fail-closed），历史不可变追加，弃单/CAS 跳号可接
+        受、同 plan 不重号；业务 version 与对象版本一致（create/update/
+        archive 各恰一 put，apply 零 put）。"""
+        self._require_uow()
+        if (not isinstance(data, dict) or type(data.get("version")) is not int
+                or data["version"] != 0):
+            raise StorageError("data 须完整 dict 且 version=0"
+                               "（版本由 store 分配，非 0 拒）")
+        try:  # 深拷贝与契约同闸＋JSON 往返不变（同 put_task_v4 口径）
+            stored = copy.deepcopy(data)
+            _v4_plan_from_data(stored)
+            raw = json.dumps(stored, ensure_ascii=False,
+                             sort_keys=True).encode("utf-8")  # 同 _obj_bytes
+            if json.loads(raw) != stored:
+                raise ValueError("v4 plan data 须 JSON 往返不变")
+        except (TypeError, ValueError) as exc:
+            raise StorageError(str(exc))
+        pid = _v4_seg(stored["id"])
+        fv = max(self._v4_plan_versions_view(pid), default=0)
+        v = self._alloc_version("v4_plan", pid, 0)
+        stored["version"] = v
+        self._ov["v4_plans"].setdefault(pid, {})[v] = stored
+        self._ov["writes"].append(_Write("put_plan_v4", "v4_plan", pid, v,
+                                         stored, from_version=fv))
+        return copy.deepcopy(stored)
+
+    def get_plan_v4(self, plan_id):
+        """最新版本快照（max(version)，深拷贝）；缺席 None。"""
+        vers = self._v4_plan_versions_view(plan_id)
+        if not vers:
+            return None
+        return copy.deepcopy(vers[max(vers)])
+
+    def plans_v4_all(self):
+        """每 plan 最新版本投影（id 排序，深拷贝）。"""
+        merged = dict(self._snap["v4_plans"])
+        if self._in_uow():
+            for pid, vers in self._ov["v4_plans"].items():
+                merged[pid] = {**merged.get(pid, {}), **vers}
+        return [copy.deepcopy(vers[max(vers)])
+                for _, vers in sorted(merged.items())]
+
+    def plan_v4_versions(self, plan_id):
+        """历史索引投影（version/state/updated_at_ms 升序）。"""
+        vers = self._v4_plan_versions_view(plan_id)
+        return [{"version": v, "state": vers[v]["state"],
+                 "updated_at_ms": vers[v].get("updated_at_ms")}
+                for v in sorted(vers)]
+
+    def plan_v4_at_version(self, plan_id, version):
+        """精确历史快照（深拷贝）；缺席/非 int 版本（bool 拒）None。"""
+        if type(version) is not int:
+            return None
+        ent = self._v4_plan_versions_view(plan_id).get(version)
+        return copy.deepcopy(ent) if ent is not None else None
+
+    def put_plan_application_v4(self, data) -> dict:
+        """v4 plan application 入账（不可变追加族）：对象头 version 恒
+        1；同 id 同载荷幂等返原、异载荷 StorageError 禁静默覆盖；契约
+        内联校验（写入/重放同闸 fail-closed）＋JSON 往返闸。"""
+        self._require_uow()
+        try:  # 深拷贝与契约同闸＋JSON 往返不变（同 put_task_v4 口径）
+            stored = copy.deepcopy(data)
+            _v4_plan_app_from_data(stored)
+            raw = json.dumps(stored, ensure_ascii=False,
+                             sort_keys=True).encode("utf-8")
+            if json.loads(raw) != stored:
+                raise ValueError(
+                    "v4 plan application data 须 JSON 往返不变")
+        except (TypeError, ValueError) as exc:
+            raise StorageError(str(exc))
+        aid = _v4_seg(stored["id"])
+        cur = self._v4_plan_apps_view().get(aid)
+        if cur is not None:  # 幂等：同载荷返原，异载荷拒（禁静默覆盖）
+            if cur == stored:
+                return copy.deepcopy(cur)
+            raise StorageError(
+                f"v4 plan application id 已存在且载荷不同: {aid}")
+        self._ov["v4_plan_applications"][aid] = stored
+        self._ov["writes"].append(_Write("put_plan_application_v4",
+                                         "v4_plan_application", aid, 1,
+                                         stored))
+        return copy.deepcopy(stored)
+
+    def plan_applications_v4_all(self):
+        """全部 application 投影（(created_at_ms,id) 升序，深拷贝）。"""
+        apps = self._v4_plan_apps_view()
+        return [copy.deepcopy(apps[k]) for k in
+                sorted(apps, key=lambda k: (apps[k]["created_at_ms"], k))]
 
     # ---- Req: F333——v4 message/inbox cursor 仓库面（sequence 高水位
     # 独立键 "v4_message"；对象路径 objects/v4-messages、
