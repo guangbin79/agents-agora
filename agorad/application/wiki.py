@@ -36,7 +36,6 @@ _PROTECTED_SEGMENTS = frozenset(("tasks", "knowledge", "system"))
 _WORKER_SEGMENT = "handoff"     # worker 写删仅 handoff/ 内
 _SERVICE_PRINCIPAL = "system-agorad"
 _RE_TOKEN = re.compile(r"wp-[0-9a-f]{16}\Z")  # 分页 token＝末 id
-_TOMB_SHA256 = hashlib.sha256(b"").hexdigest()
 
 
 def _invalid(message: str) -> ApiError:
@@ -62,7 +61,11 @@ class WikiStore(Protocol):
 
 
 def _sha256(text: str) -> str:
-    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+    try:
+        return hashlib.sha256(text.encode("utf-8")).hexdigest()
+    except UnicodeEncodeError:  # 孤代理：折契约错（mutate 内被 _Fail 壳接）
+        raise ApiError(code="invalid_argument",
+                       message="content 须可 UTF-8 编码") from None
 
 
 def wiki_to_data(w: WikiPage) -> dict:
@@ -160,6 +163,8 @@ class WikiService:
         actor, op = self._seg(actor_principal_id), self._op_id(operation_id)
         role, canonical = self._role(actor_role), self._canonical(path)
         self._int_version(expected_version)
+        if not isinstance(content, str):
+            raise _invalid("content 须 str")
         if expected_version != 0:  # create 仅接受 ev=0（零版本语义）
             raise _invalid("create 仅接受 expected_version=0（零版本）")
         self._guard(actor, role, canonical)  # 外层拒零 operation
@@ -178,6 +183,8 @@ class WikiService:
         actor, op = self._seg(actor_principal_id), self._op_id(operation_id)
         role, canonical = self._role(actor_role), self._canonical(path)
         self._int_version(expected_version)
+        if not isinstance(content, str):
+            raise _invalid("content 须 str")
         self._read_latest(canonical)  # 外层缺席 fast-fail（零 operation）
         self._guard(actor, role, canonical)
         return self._execute("wiki_write", actor, op,

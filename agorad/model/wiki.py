@@ -33,6 +33,10 @@ def normalize(path) -> str:
     """
     if not isinstance(path, str) or not path:
         raise _invalid(f"path 须非空 str: {path!r}")
+    try:  # 孤代理（JSON 反序列化可产）拒——下游 sha256 encode 裸异常面
+        path.encode("utf-8")
+    except UnicodeEncodeError:
+        raise _invalid("path 须可 UTF-8 编码") from None
     if any(c in _CTRL for c in path):
         raise _invalid("path 禁控制字符")
     if path.startswith("/"):
@@ -85,6 +89,10 @@ class WikiPage:
             raise _invalid("id 须 wp-<sha256(canonical path)[:16]>")
         if not isinstance(self.content, str):
             raise _invalid("content 须 str")
+        try:  # 孤代理拒（hash/存储 encode 面，同 normalize 单源闸）
+            self.content.encode("utf-8")
+        except UnicodeEncodeError:
+            raise _invalid("content 须可 UTF-8 编码") from None
         if type(self.version) is not int or self.version < 0:
             raise _invalid("version 须非负 int（bool 拒；0＝待 store 分配）")
         if (not isinstance(self.content_sha256, str)

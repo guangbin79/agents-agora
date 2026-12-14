@@ -105,6 +105,9 @@ class TestWikiModel(unittest.TestCase):
                 self._code(lambda f=field, b=bad: _wp(**{f: b}),
                            "invalid_argument")
         self.assertEqual(_wp(version=0).version, 0)  # 0＝待 store 分配
+        self._code(lambda: _wp(content="a\ud800b"), "invalid_argument")
+        self._code(lambda: normalize("a\ud800b"), "invalid_argument")
+        # 孤代理（JSON 反序列化可产）拒——评审环 C-1/B1 回归锚
 
     def test_normalize_single_source(self):  # Req: F371
         self.assertEqual(normalize("a.md"), "a.md")
@@ -333,6 +336,13 @@ class TestWikiService(_Base):
                 self._no_op("pr-root", "wiki_write", "op-ev")
 
     def test_create_on_existing_or_tombstone_conflict(self):  # Req: F371
+        self._code(lambda: self.wiki.create(  # 非 str content 拒（B1 回归）
+            "pr-root", "root", "notes/x.md", 123,
+            expected_version=0, operation_id="op-b1"), "invalid_argument")
+        self._code(lambda: self.wiki.create(
+            "pr-root", "root", "notes/x.md", {"a": 1},
+            expected_version=0, operation_id="op-b1c"), "invalid_argument")
+        self._no_op("pr-root", "wiki_write", "op-b1")
         self.wiki.create("pr-root", "root", "notes/x.md", "v1",
                          expected_version=0, operation_id="op-1")
         self._code(lambda: self.wiki.create(
@@ -354,6 +364,14 @@ class TestWikiService(_Base):
         out = self.wiki.replace("pr-d1", "dispatcher", "notes/x.md", "v2",
                                 expected_version=1, operation_id="op-2")
         self.assertEqual((out["version"], out["content"]), (2, "v2"))
+        self._code(lambda: self.wiki.replace(  # 非 str content 拒（B1 回归）
+            "pr-d1", "dispatcher", "notes/x.md", [1],
+            expected_version=2, operation_id="op-b1"), "invalid_argument")
+        self._no_op("pr-d1", "wiki_write", "op-b1")
+        self._code(lambda: self.wiki.replace(  # 孤代理 content 拒（C-1）
+            "pr-d1", "dispatcher", "notes/x.md", "a\ud800",
+            expected_version=2, operation_id="op-surr"), "invalid_argument")
+        self._no_op("pr-d1", "wiki_write", "op-surr")
         self.assertEqual(out["created_at_ms"], row["created_at_ms"])
         self.assertEqual(out["created_by_principal_id"], "pr-d1")
         for ev in (None, True, "1"):
