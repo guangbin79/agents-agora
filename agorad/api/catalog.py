@@ -10,7 +10,7 @@ render_response_review_completion_markdown（Req: F359）＝review 全吸收＋
 task 完成/交付 6 动作白名单渲染器：
 动作表/参数/schema/roles/scope/versioned＋ERROR_HTTP/ERROR_MCP 节由
 catalog_document 单源生成；版本/hash 按资源子集重导（分流文档在全目录
-下逐字节稳定；task 资源动作级白名单防新增动作吸入旧文档）。
+下逐字节稳定；task 资源动作级黑名单防新增动作吸入旧文档）。
 """
 import hashlib
 import json
