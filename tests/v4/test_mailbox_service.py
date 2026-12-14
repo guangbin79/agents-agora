@@ -222,14 +222,14 @@ class TestCreateDirect(_Base):
 
 
 class TestCreatePeer(_Base):
-    def test_repo_derived_from_assigned_task(self):  # Req: F334
-        self.task(owner="pr-root", op="op-p1", group="g", project_dir="/ra",
-                  assignee="pr-w1")
+    def test_repo_derived_from_assigned_task(self):  # Req: F334/F365
+        t = self.task(owner="pr-root", op="op-p1", group="g",
+                      project_dir="/ra", assignee="pr-w1")
         m = self.send("pr-w1", "worker", channel="peer", tag="claim")
         self.assertEqual(
             (m["channel"], m["kind"], m["repo"], m["task_id"],
              m["to_principal_id"], m["wake"], m["tag"]),
-            ("peer", "note", "/ra", None, None, False, "claim"))
+            ("peer", "note", "/ra", t.id, None, False, "claim"))
         m2 = self.send("pr-w1", "worker", op="m-2", channel="peer",
                        tag="fact", body="f")
         self.assertEqual(m2["repo"], "/ra")

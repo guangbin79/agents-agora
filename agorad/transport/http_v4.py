@@ -7,7 +7,11 @@ IdentityHttpV4＝身份面；TaskHttpV4（Req: F332）＝身份面＋task 8 动�
 动作；WorkflowHttpV4（Req: F343）＝TaskHttpV4 子类叠加 workflow 2 只读
 动作；P2BHttpV4（Req: F359）＝MessageHttpV4 子类叠加 review 4＋task 完成/
 交付 6＋workflow 2（终态目录恰 35 动作），可选注入 response 于
-message.create 落账后触发 ResponseWorkflow（UoW 外、稳定 op 去重）。
+message.create 落账后触发 ResponseWorkflow（UoW 外、稳定 op 去重）；
+P2CHttpV4（Req: F365）＝P2BHttpV4 子类叠加 timer 4＋approval 7（终态
+目录恰 46 动作）——owner/requester 判断归服务层，transport 恒透传
+authenticate actor，approval.check 强制传 actor（foreign 与缺席同形
+not_found）。
 仅测试装配面（make_test_server）：不接生产入口、零第三方依赖。
 """
 import dataclasses
@@ -217,6 +221,64 @@ _P2B_ACTION_TABLE = tuple(
     (ActionSpec(resource=r, action=a, entry=r, mutation=m, telemetry=t,
                 roles=roles, scope=s, request_schema=sch), h)
     for r, a, m, t, roles, s, sch, h in _P2B_SPECS)
+
+# P2C 出口面 11 动作（Req: F365）：timer 4＋approval 7。roles＝真实服务
+# 闸投影（owner/requester 判断归服务层，transport 不复制）——timer 四
+# 动作与 approval create/cancel/get/list/check＝三角色；approval reply/
+# execute＝root/任务 owner dispatcher。check mutation=False（无
+# operation_id）；create 面无 expected_version；list page_token 均为
+# 字符串 token（timer 三段/approval 二段，不复制 message.list int）。
+_SCHEMA_TIMER_CREATE = _schema("task_id", "target", "body", task_id=_S,
+                               target=_S, body=_S, after_ms=_I, due_at_ms=_I)
+_SCHEMA_TIMER_GET = _schema("timer_id", timer_id=_S)
+_SCHEMA_TIMER_LIST = _schema(task_id=_S, state=_S, page_token=_S,
+                             overdue=_B, limit=_I)
+_SCHEMA_TIMER_CANCEL = _schema("timer_id", "expected_version",
+                               timer_id=_S, expected_version=_I)
+_SCHEMA_APPROVAL_CREATE = _schema("task_id", "question", task_id=_S,
+                                  question=_S, reason=_S, timeout_ms=_I,
+                                  spec=_O)
+_SCHEMA_APPROVAL_GET = _schema("approval_id", approval_id=_S)
+_SCHEMA_APPROVAL_LIST = _schema(task_id=_S, state=_S, page_token=_S,
+                                limit=_I)
+_SCHEMA_APPROVAL_REPLY = _schema("approval_id", "decision",
+                                 "expected_version", approval_id=_S,
+                                 decision=_S, expected_version=_I, reason=_S)
+_SCHEMA_APPROVAL_CANCEL = _schema("approval_id", "expected_version",
+                                  approval_id=_S, expected_version=_I)
+_SCHEMA_APPROVAL_CHECK = _schema("approval_id", "task_id", "spec",
+                                 approval_id=_S, task_id=_S, spec=_O)
+_SCHEMA_APPROVAL_EXECUTE = _schema("approval_id", "task_id", "spec",
+                                   "expected_version", approval_id=_S,
+                                   task_id=_S, spec=_O, expected_version=_I)
+_P2C_SPECS = (
+    ("approval", "cancel", True, False, _ANY, "own",
+     _SCHEMA_APPROVAL_CANCEL, "_h_approval_cancel"),
+    ("approval", "check", False, False, _ANY, "own",
+     _SCHEMA_APPROVAL_CHECK, "_h_approval_check"),
+    ("approval", "create", True, False, _ANY, "own",
+     _SCHEMA_APPROVAL_CREATE, "_h_approval_create"),
+    ("approval", "execute", True, False, _ROOT_OWNER, "own",
+     _SCHEMA_APPROVAL_EXECUTE, "_h_approval_execute"),
+    ("approval", "get", False, False, _ANY, "own",
+     _SCHEMA_APPROVAL_GET, "_h_approval_get"),
+    ("approval", "list", False, False, _ANY, "own",
+     _SCHEMA_APPROVAL_LIST, "_h_approval_list"),
+    ("approval", "reply", True, False, _ROOT_OWNER, "own",
+     _SCHEMA_APPROVAL_REPLY, "_h_approval_reply"),
+    ("timer", "cancel", True, False, _ANY, "own",
+     _SCHEMA_TIMER_CANCEL, "_h_timer_cancel"),
+    ("timer", "create", True, False, _ANY, "own",
+     _SCHEMA_TIMER_CREATE, "_h_timer_create"),
+    ("timer", "get", False, False, _ANY, "own",
+     _SCHEMA_TIMER_GET, "_h_timer_get"),
+    ("timer", "list", False, False, _ANY, "own",
+     _SCHEMA_TIMER_LIST, "_h_timer_list"),
+)
+_P2C_ACTION_TABLE = tuple(
+    (ActionSpec(resource=r, action=a, entry=r, mutation=m, telemetry=t,
+                roles=roles, scope=s, request_schema=sch), h)
+    for r, a, m, t, roles, s, sch, h in _P2C_SPECS)
 
 
 def _task_wire(t):
@@ -755,6 +817,115 @@ class P2BHttpV4(MessageHttpV4):
                               name=p.get("name"), state=p.get("state"),
                               page_token=p.get("page_token"),
                               limit=p.get("limit", 20))
+
+
+class P2CHttpV4(P2BHttpV4):
+    """API v4 P2C 出口面（Req: F365）：P2BHttpV4 子类叠加 timer 4＋
+    approval 7 同 catalog 注册（终态目录恰 46 动作）；owner/requester
+    判断归服务层，transport 恒透传 authenticate actor（plain dict 原样
+    返回）；approval.check 强制传 authenticate actor（foreign 与缺席同
+    形 not_found——不形成已认证无 scope 的裸探针面）。"""
+
+    def __init__(self, service, task_service, mailbox, review, completion,
+                 workflow_service, timer, approval, *, store, home,
+                 status_provider=None, response=None):
+        super().__init__(service, task_service, mailbox, review, completion,
+                         workflow_service, store=store, home=home,
+                         status_provider=status_provider, response=response)
+        self._timer = timer
+        self._appr = approval
+        for spec, handler in _P2C_ACTION_TABLE:
+            self.catalog.register(spec)
+            self._specs[(spec.resource, spec.action)] = spec
+            self._handlers[(spec.resource, spec.action)] = getattr(self,
+                                                                   handler)
+
+    # ---- timer 4 动作（Req: F361/F362 服务闸投影，transport 透传） ----
+
+    def _h_timer_create(self, spec, auth, req, token, session_id):
+        actor = self._actor(spec, req, auth)
+        p = req.params
+        return self._timer.create(
+            actor["principal_id"], actor["role"], p["task_id"], p["target"],
+            after_ms=p.get("after_ms"), due_at_ms=p.get("due_at_ms"),
+            body=p["body"], operation_id=req.operation_id)
+
+    def _h_timer_get(self, spec, auth, req, token, session_id):
+        actor = self._actor(spec, req, auth)
+        return self._timer.get(actor["principal_id"], actor["role"],
+                               req.params["timer_id"])
+
+    def _h_timer_list(self, spec, auth, req, token, session_id):
+        actor = self._actor(spec, req, auth)
+        p = req.params
+        return self._timer.list(actor["principal_id"], actor["role"],
+                                task_id=p.get("task_id"),
+                                state=p.get("state"),
+                                overdue=p.get("overdue"),
+                                page_token=p.get("page_token"),
+                                limit=p.get("limit", 20))
+
+    def _h_timer_cancel(self, spec, auth, req, token, session_id):
+        actor = self._actor(spec, req, auth)
+        p = req.params
+        return self._timer.cancel(actor["principal_id"], actor["role"],
+                                  p["timer_id"], p["expected_version"],
+                                  req.operation_id)
+
+    # ---- approval 7 动作（Req: F363/F364 服务闸投影＋check scoped） ----
+
+    def _h_approval_create(self, spec, auth, req, token, session_id):
+        actor = self._actor(spec, req, auth)  # approval.create 映射 request
+        p = req.params
+        return self._appr.request(
+            actor["principal_id"], actor["role"], p["task_id"],
+            p["question"], reason=p.get("reason"),
+            timeout_ms=p.get("timeout_ms", 1_800_000), spec=p.get("spec"),
+            operation_id=req.operation_id)
+
+    def _h_approval_get(self, spec, auth, req, token, session_id):
+        actor = self._actor(spec, req, auth)
+        return self._appr.get(actor["principal_id"], actor["role"],
+                              req.params["approval_id"])
+
+    def _h_approval_list(self, spec, auth, req, token, session_id):
+        actor = self._actor(spec, req, auth)
+        p = req.params
+        return self._appr.list(actor["principal_id"], actor["role"],
+                               task_id=p.get("task_id"),
+                               state=p.get("state"),
+                               page_token=p.get("page_token"),
+                               limit=p.get("limit", 20))
+
+    def _h_approval_reply(self, spec, auth, req, token, session_id):
+        actor = self._actor(spec, req, auth)
+        p = req.params
+        return self._appr.reply(actor["principal_id"], actor["role"],
+                                p["approval_id"], p["expected_version"],
+                                p["decision"], p.get("reason"),
+                                req.operation_id)
+
+    def _h_approval_cancel(self, spec, auth, req, token, session_id):
+        actor = self._actor(spec, req, auth)
+        p = req.params
+        return self._appr.cancel(actor["principal_id"], actor["role"],
+                                 p["approval_id"], p["expected_version"],
+                                 req.operation_id)
+
+    def _h_approval_check(self, spec, auth, req, token, session_id):
+        actor = self._actor(spec, req, auth)  # 强制 actor：scoped 判定
+        p = req.params
+        return self._appr.check(p["approval_id"], p["task_id"], p["spec"],
+                                actor_principal_id=actor["principal_id"],
+                                actor_role=actor["role"])
+
+    def _h_approval_execute(self, spec, auth, req, token, session_id):
+        actor = self._actor(spec, req, auth)
+        p = req.params
+        return self._appr.execute(actor["principal_id"], actor["role"],
+                                  p["approval_id"], p["expected_version"],
+                                  p["task_id"], p["spec"],
+                                  req.operation_id)
 
 
 _MAX_BODY_BYTES = 4 * 1024 * 1024  # B 册 F1：畸形/超长 Content-Length 先闸

@@ -1,4 +1,4 @@
-"""agorad.application.mailbox — v4 MailboxService（Req: F334/F335）。
+"""agorad.application.mailbox — v4 MailboxService（Req: F334/F335/F365）。
 
 四通道（task/direct/peer/staff）create/get/list 与单任务路由：规则全录
 docs/reqs/entries/F334.md。存储经 MailboxStore Protocol 注入（真实存储
@@ -15,14 +15,20 @@ parent/after 后代闭包＋direct to/from self＋staff；worker 任务 assignee
 不漏存在性）。pull/ack（Req: F335，规则全录 F335.md）：pull＝个人 inbox
 纯只读投影（零写零 operation）；ack＝单调游标 CAS（目标态快路径零写、
 UoW 内权威版本复核后 upsert_inbox_cursor＋operation 同事务提交）。
+peer collision（Req: F365，advisory 非闸）：claim 落账后同 mutate 只读
+扫描同仓他人 claim 同 path（作者 task 非终态且 assignee 未变）——命中
+仅在返回值附 outcome.collision（untrusted author_env 经作者 task 最新
+succeeded dispatch run 的 build_env effect 记录取 env 指针），绝不回滚
+已写 claim；同 op 重放经 operation 幂等恒返首 collision 不漂移。
 """
 import secrets
 import time
 from typing import Protocol, runtime_checkable
 
+from agorad.access.effect_runner import EFFECT_ACTION, EFFECT_PRINCIPAL
 from agorad.api import ApiError
 from agorad.application.operation import OperationService
-from agorad.model import Channel, MessageKind, Role
+from agorad.model import (Channel, MessageKind, Role, TaskState)
 
 __all__ = ["MailboxService", "MailboxStore"]
 
@@ -30,6 +36,12 @@ _RETENTION_ACTOR = "pr-root-bootstrap"  # OperationService principal 固定
 _RETENTION_KEEP = 200                   # 每 (repo, channel) 最新保留条数
 _RETENTION_MS = 2_592_000_000           # 30 天过期窗（毫秒）
 _RETENTION_CHANNELS = frozenset(("peer", "staff"))
+# task 终态（枚举值引用——防冻结三态字面量副本，tests 守卫 F270）
+_TASK_TERMINAL = frozenset({TaskState.MERGED.value, TaskState.CLOSED.value,
+                            TaskState.CANCELLED.value})
+# dispatch 单步工作流：build_env 效果恒落 start/attempt=1/idx=1 位
+# （同 access/completion_gate 口径——env 指针记录位）
+_BUILD_ENV_OID_TAIL = "-start-1-1"
 
 _PARAM_KEYS = frozenset({"channel", "kind", "body", "tag", "task_id",
                          "to_principal_id", "repo"})
@@ -76,6 +88,9 @@ class MailboxStore(Protocol):
     def get_principal(self, principal_id): ...
     def put_message_tombstone_v4(self, message_id, expired_at_ms): ...
     def message_tombstones_v4_all(self): ...
+    # Req: F365 collision author_env 解析（真实存储同形子集）
+    def get_operation(self, principal_id, action, operation_id): ...
+    def workflow_runs_all(self): ...
 
 
 class MailboxService:
@@ -255,18 +270,26 @@ class MailboxService:
                         code="unauthorized",
                         message="direct 携 task_id 时目标须等于 task.owner"))
         elif ch is Channel.PEER:
-            repo = self._peer_repo(actor)
+            repo, author = self._peer_repo(actor)
+            tid = author["id"]  # peer 持久 task_id＝作者 task（Req: F365）
         new_id = "msg-" + secrets.token_hex(6)
         if self._store.get_message_v4(new_id) is not None:  # 撞既有 fail-closed
             raise _Fail(ApiError(code="conflict",
                                  message=f"message id 撞既有消息: {new_id}"))
-        return self._store.put_message_v4({
+        row = self._store.put_message_v4({
             "id": new_id, "sequence": 0, "channel": ch.value,
             "kind": payload["kind"], "task_id": tid, "repo": repo,
             "from_principal_id": actor, "to_principal_id": to,
             "body": payload["body"], "tag": payload["tag"],
             "created_at_ms": self._clock(),
             "wake": ch in (Channel.TASK, Channel.DIRECT)})
+        if ch is Channel.PEER and payload["tag"] == "claim":
+            # Req: F365 collision＝advisory 可选扫描：put 已成功，扫描/env
+            # 解析异常只省略 outcome，绝不回滚已写 claim（不得拒写）。
+            collision = self._collision_outcome(row, repo)
+            if collision is not None:
+                return {**row, "outcome": {"collision": collision}}
+        return row
 
     def _route_task(self, actor, role, kind, task_id):
         """task 通道单任务路由：链边互发→root 任意任务→同 group 跨链。"""
@@ -311,8 +334,9 @@ class MailboxService:
                    for r in self._store.tasks_v4_all())
 
     def _peer_repo(self, actor):
-        """peer repo 推导：在任 assignee task 的 project_dir（取最新在任）；
-        无在任或皆空 → state_conflict。"""
+        """peer repo 推导：在任 assignee task 的 project_dir（取最新在任），
+        同时返回作者 task 行（持久 task_id 用）；无在任或皆空 →
+        state_conflict。"""
         cands = [r for r in self._store.tasks_v4_all()
                  if r.get("assignee_principal_id") == actor
                  and r.get("project_dir")]
@@ -321,8 +345,68 @@ class MailboxService:
                 code="state_conflict",
                 message=f"worker {actor} 无在任 task 或 project_dir 为空，"
                         "peer repo 不可推导"))
-        return max(cands, key=lambda r: (r.get("created_at_ms", 0),
-                                         r["id"]))["project_dir"]
+        author = max(cands, key=lambda r: (r.get("created_at_ms", 0),
+                                           r["id"]))
+        return author["project_dir"], author
+
+    @staticmethod
+    def _claim_path(body):
+        """claim path 提取：body 首个空白 token 含 / 或 . 才视为路径，
+        否则 None（tag 显式落库，无 v3 前缀兼容层）。"""
+        tokens = str(body).split()
+        if not tokens:
+            return None
+        first = tokens[0]
+        return first if ("/" in first or "." in first) else None
+
+    def _collision_outcome(self, row, repo):
+        """落账后只读扫描（可选面）：同仓 peer/claim、他人 task、作者
+        task 非终态且当前 assignee==from、path 逐字相等——多命中取
+        sequence 最新（messages_v4_all 升序，末命中即最新）。任一异常
+        仅省略 outcome（advisory 不得拒写）。"""
+        try:
+            path = self._claim_path(row["body"])
+            if path is None:  # no-path 不撞
+                return None
+            hit = None
+            for m in self._store.messages_v4_all():
+                if (m["channel"] != "peer" or m["tag"] != "claim"
+                        or m["task_id"] == row["task_id"]
+                        or m.get("repo") != repo
+                        or self._claim_path(m["body"]) != path):
+                    continue
+                author = self._store.get_task_v4(m["task_id"])
+                if (author is None
+                        or author["state"] in _TASK_TERMINAL
+                        or author.get("assignee_principal_id")
+                        != m["from_principal_id"]):
+                    continue  # 缺席/终态/已改派不撞
+                hit = m
+            if hit is None:
+                return None
+            return {"with_task_id": hit["task_id"], "path": path,
+                    "author_env": self._author_env(hit["task_id"]),
+                    "untrusted": True}
+        except Exception:  # advisory：扫描/env 解析异常省略 outcome
+            return None
+
+    def _author_env(self, task_id):
+        """作者 env 指针（untrusted 不作权威）：作者 task 最新 succeeded
+        dispatch run 的 <run_id>-start-1-1 dispatch_effect result.env；
+        记录缺席/env 非 str → None——不验存在、不读内容。"""
+        runs = [r for r in self._store.workflow_runs_all()
+                if r["task_id"] == task_id and r["name"] == "dispatch"
+                and r["state"] == "succeeded"]
+        if not runs:
+            return None
+        latest = max(runs, key=lambda r: (r["updated_at_ms"], r["id"]))
+        rec = self._store.get_operation(
+            EFFECT_PRINCIPAL, EFFECT_ACTION,
+            latest["id"] + _BUILD_ENV_OID_TAIL)
+        if rec is None:
+            return None
+        env = ((rec.result or {}).get("result") or {}).get("env")
+        return env if isinstance(env, str) and env else None
 
     # ---- 读取（scope 三级，只读零 operation） ----
 

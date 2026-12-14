@@ -712,16 +712,25 @@ class ApprovalService:
                           now)
         return stored
 
-    # ---- check（只读绑定判定）----
+    # ---- check（只读绑定判定；Req: F365 可选 actor scoped） ----
 
-    def check(self, approval_id, task_id, spec) -> dict:
+    def check(self, approval_id, task_id, spec, *,
+              actor_principal_id=None, actor_role=None) -> dict:
         """只读零 operation 零写：normalize 双面同规＋canonical JSON
         sort_keys 精确比较；match＝task 绑定∧spec 相等；allowed＝approved
-        且 match（executed 后恒 False）；失配附键名级 diff，值不回传。"""
+        且 match（executed 后恒 False）；失配附键名级 diff，值不回传。
+        提供 actor（HTTP/MCP 传输面强制）时复用 get/list 可见性——
+        foreign 与缺席同形 not_found（不形成已认证无 scope 裸探针面）；
+        缺省内部调用保持原语义（无 scope 判定）。"""
         if not isinstance(approval_id, str) or not approval_id:
             raise ApiError(code="not_found", message="approval 不存在")
         row = self._store.get_approval_v4(approval_id)
-        if row is None:
+        if actor_principal_id is None:  # 内部调用：无 scope 判定
+            if row is None:
+                raise ApiError(code="not_found",
+                               message=f"approval 不存在: {approval_id}")
+        elif row is None or not self._visible(  # 传输面：复用 get/list 可见性
+                self._seg(actor_principal_id), self._role(actor_role), row):
             raise ApiError(code="not_found",
                            message=f"approval 不存在: {approval_id}")
         stored = _norm_spec(row["spec"])
