@@ -117,7 +117,9 @@ class TestWikiModel(unittest.TestCase):
         self.assertEqual(page_id(normalize("./a.md")), page_id("a.md"))
         bads = ["", "/abs.md", "a//b.md", "a/", "a/../b.md", "..", "./..",
                 "wiki/x.md", "./wiki/x.md", "wiki", "notes\n.md", "a\tb",
-                "a\x07.md", 5, None]
+                "a\x07.md", "a\x85.md",  # C1 控制字符同拒（round-2）
+                "a\ud800b",  # 孤代理拒（round-1 C-1）
+                5, None]
         for bad in bads:
             with self.subTest(bad=bad):
                 self._code(lambda b=bad: normalize(b), "invalid_argument")
@@ -390,6 +392,14 @@ class TestWikiService(_Base):
             "pr-root", "root", "notes/absent.md", "v",
             expected_version=0, operation_id="op-4"), "not_found")
         self._no_op("pr-root", "wiki_write", "op-4")
+        self._code(lambda: self.wiki.replace(  # 缺席＋ev≠0 亦 not_found
+            "pr-root", "root", "notes/absent.md", "v",  # 非version_conflict
+            expected_version=5, operation_id="op-4b"), "not_found")
+        self._no_op("pr-root", "wiki_write", "op-4b")
+        self._code(lambda: self.wiki.append(  # append 缺席同款（round-2）
+            "pr-root", "root", "notes/absent.md", "v",
+            expected_version=3, operation_id="op-4c"), "not_found")
+        self._no_op("pr-root", "wiki_write", "op-4c")
 
     def test_append_join_rule_and_empty_bump(self):  # Req: F371
         self.wiki.create("pr-root", "root", "notes/x.md", "a",
@@ -448,6 +458,16 @@ class TestWikiService(_Base):
             "pr-root", "root", "notes/x.md", "b",
             expected_version=2, operation_id="op-4"), "state_conflict")
         self._no_op("pr-root", "wiki_write", "op-4")
+        # 守卫先于状态判定：worker 探测不存在页→unauthorized（非
+        # not_found），不泄露 absent/deleted 态（round-2 信息泄露修复）
+        self._code(lambda: self.wiki.delete(
+            "pr-w1", "worker", "notes/never.md",
+            expected_version=1, operation_id="op-5"), "unauthorized")
+        self._no_op("pr-w1", "wiki_delete", "op-5")
+        self._code(lambda: self.wiki.delete(
+            "pr-w1", "worker", "notes/x.md",
+            expected_version=2, operation_id="op-6"), "unauthorized")
+        self._no_op("pr-w1", "wiki_delete", "op-6")
 
     def test_rebuild_after_delete_replace_tombstone_ev(self):  # Req: F371
         created = self.wiki.create("pr-d1", "dispatcher", "notes/x.md", "v1",

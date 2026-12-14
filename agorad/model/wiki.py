@@ -21,7 +21,8 @@ def _invalid(message: str) -> ApiError:
 PAGE_TYPE = "wiki_page"
 _RE_PAGE_ID = re.compile(r"wp-[0-9a-f]{16}\Z")
 _RE_HASH = re.compile(r"[0-9a-f]{64}\Z")
-_CTRL = frozenset(chr(c) for c in range(0x20)) | {"\x7f"}
+_CTRL = frozenset(chr(c) for c in range(0x20)) | {chr(0x7f)} \
+    | {chr(c) for c in range(0x80, 0xA0)}  # C0＋DEL＋C1（Unicode Cc 全域）
 
 
 def normalize(path) -> str:
@@ -63,8 +64,9 @@ def page_id(canonical_path: str) -> str:
 @dataclass(frozen=True)
 class WikiPage:
     """wiki_page 资源：store 全版本持久化的纯数据形（version 0＝待
-    store 分配）。tombstone 形状＝deleted 严格 True＋content=""＋hash
-    空串，由 service 侧构造；活页 deleted False。"""
+    store 分配）。tombstone 形状＝deleted 严格 True＋content=""＋
+    content_sha256＝sha256("")（空串摘要，非字面空串——契约强制
+    hash＝sha256(content)）；活页 deleted False。"""
 
     id: str
     type: str

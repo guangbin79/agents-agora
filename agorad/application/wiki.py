@@ -185,7 +185,9 @@ class WikiService:
         self._int_version(expected_version)
         if not isinstance(content, str):
             raise _invalid("content 须 str")
-        self._read_latest(canonical)  # 外层缺席 fast-fail（零 operation）
+        if self._read_latest(canonical) is None:  # 缺席 fast-fail 零 op
+            raise ApiError(code="not_found",
+                           message=f"wiki page 不存在: {canonical}")
         self._guard(actor, role, canonical)
         return self._execute("wiki_write", actor, op,
                              {"mode": "replace", "path": canonical,
@@ -204,7 +206,9 @@ class WikiService:
         self._int_version(expected_version)
         if not isinstance(content, str):
             raise _invalid("content 须 str")
-        self._read_latest(canonical)
+        if self._read_latest(canonical) is None:  # 缺席 fast-fail 零 op
+            raise ApiError(code="not_found",
+                           message=f"wiki page 不存在: {canonical}")
         self._guard(actor, role, canonical)
         return self._execute("wiki_write", actor, op,
                              {"mode": "append", "path": canonical,
@@ -216,9 +220,9 @@ class WikiService:
 
     def delete(self, actor_principal_id, actor_role, path, *,
                expected_version, operation_id) -> dict:
-        """当前页→下一版本 tombstone（content=""、deleted=True、hash 空
-        串），不物理抹历史；同 op 重放首结果，已删除后新 op 再 delete
-        state_conflict 零 operation。"""
+        """当前页→下一版本 tombstone（content=""、deleted=True、hash=
+        sha256("")空串摘要），不物理抹历史；同 op 重放首结果，已删除后
+        新 op 再 delete state_conflict 零 operation。"""
         actor, op = self._seg(actor_principal_id), self._op_id(operation_id)
         role, canonical = self._role(actor_role), self._canonical(path)
         self._int_version(expected_version)
@@ -227,6 +231,8 @@ class WikiService:
                                       expected_version)
         if pre is not None:
             return pre.result  # 同 op 重放首结果（先于状态判定）
+        self._guard(actor, role, canonical)  # 守卫先于状态判定——不向
+        # 未授权探测者泄露 absent/deleted 态（同 create/replace/append 序）
         latest = self._read_latest(canonical)  # 缺席 fast-fail 零 operation
         if latest is None:
             raise ApiError(code="not_found",
