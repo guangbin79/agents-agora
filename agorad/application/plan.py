@@ -60,6 +60,7 @@ class PlanStore(Protocol):
     def plans_v4_all(self): ...
     def put_plan_v4(self, data) -> dict: ...
     def plan_applications_v4_all(self): ...
+    def put_plan_application_v4(self, data) -> dict: ...
 
 
 @runtime_checkable
@@ -352,7 +353,7 @@ def _pred_map(normalized) -> dict:
     return out
 
 
-def _closure_guard(normalized, scope, pred) -> None:
+def _closure_guard(scope, pred) -> None:
     """strict after 闭包：scope 必须含全部 after 祖先（无已 apply
     豁免）；祖先链入环经 visited 终止后折闭包违反（fail-closed）。"""
     seen = set()
@@ -392,7 +393,7 @@ def _topo_order(scope, pred) -> list:
     return out
 
 
-# ---- F367 PlanService：create/get/list/update/archive ----
+# ---- F367/F368 PlanService：create/get/list/update/archive/apply ----
 
 
 class PlanService:
@@ -690,7 +691,7 @@ class PlanService:
             raise _invalid("scope 须非空（plan 无 task 或 only 空）")
         content_hash = plan_content_hash(row["content"], scope)
         pred = _pred_map(normalized)
-        _closure_guard(normalized, scope, pred)
+        _closure_guard(scope, pred)
         _topo_order(scope, pred)  # 环预检（mutate 内按权威读重算）
         return scope, content_hash
 
@@ -746,7 +747,7 @@ class PlanService:
             if plan_content_hash(cur["content"], scope) != content_hash:
                 raise ApiError(code="conflict", message="content 窗内漂移")
             pred = _pred_map(normalized)
-            _closure_guard(normalized, scope, pred)
+            _closure_guard(scope, pred)
             order = _topo_order(scope, pred)
         except ApiError as err:
             raise _Fail(err) from None
@@ -773,8 +774,9 @@ class PlanService:
     def _apply_tasks(self, actor, role, operation_id, normalized, scope,
                      pred, order, reuse):
         """缺失 label 按确定性拓扑序 create_in_uow（同 plan_apply UoW，
-        create_operation_id=f"{operation_id}-{label}" 稳定唯一）；复用
-        label 跳过；任一失败 _Fail 全回滚，重试全量恰一次。"""
+        create_operation_id=f"{operation_id}:{label}"——':' 对两侧皆
+        非法字符故 (op,label) 单射，评审环 R1-F4）；复用 label 跳过；
+        任一失败 _Fail 全回滚，重试全量恰一次。"""
         missing = {l for l in scope if l not in reuse}
         by_label = {t["label"]: t for t in normalized["tasks"]}
         built = {}
@@ -795,7 +797,7 @@ class PlanService:
                                   group=item["group"])
             try:
                 res = self._tasks.create_in_uow(actor, role, spec,
-                                                f"{operation_id}-{label}")
+                                                f"{operation_id}:{label}")
             except ApiError as err:  # 直抛 ApiError 接为 _Fail 回滚
                 raise _Fail(err) from None
             built[label] = res.id

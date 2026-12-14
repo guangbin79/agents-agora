@@ -364,7 +364,8 @@ class TaskService:
 
         def _mutate():
             try:  # frozen ApiError 禁穿 CM：壳化接力，失败零 operation
-                res = self.create_in_uow(actor, role, spec, operation_id)
+                res = self.create_in_uow(actor, role, spec, operation_id,
+                                         expected_payload=payload)
             except ApiError as err:
                 raise _Fail(err) from None
             # result 须 dict：UoW 内权威行入账（同旧 _create_mutate 契约）
@@ -453,13 +454,24 @@ class TaskService:
         return payload
 
     def create_in_uow(self, actor, role, spec: TaskCreateSpec,
-                      operation_id) -> TaskResource:
+                      operation_id, expected_payload=None) -> TaskResource:
         """仅限既有 operation 的 mutate 内调用（Req: F368）：不开 UoW、
         不写 task_create OperationRecord；同一 prepare 单源重跑（UoW
-        权威读）后落账；ApiError 直抛——Plan apply 侧接 _Fail 全回滚，
-        task create 侧壳化接力。"""
+        权威读）后落账；恒抛 ApiError（含 _create_mutate 拒绝壳解包）
+        ——Plan apply 侧接 _Fail 全回滚，task create 侧壳化接力。
+        expected_payload 非 None 时权威读载荷≠canonical 即 state_
+        conflict fail-closed（评审环 R1-F1：双跑漂移静默分叉防杜）。"""
         payload = self.prepare_create(actor, role, spec, operation_id)
-        return data_to_resource(self._create_mutate(payload, operation_id))
+        if expected_payload is not None and payload != expected_payload:
+            raise ApiError(
+                code="state_conflict",
+                message="创建载荷窗内漂移（canonical≠权威读）——"
+                        "回滚零账可重试")
+        try:
+            row = self._create_mutate(payload, operation_id)
+        except _Fail as f:  # 拒绝壳解包：契约＝恒 ApiError（评审环 R1-F2）
+            raise f.err from None
+        return data_to_resource(row)
 
     @staticmethod
     def _norm_group(group):

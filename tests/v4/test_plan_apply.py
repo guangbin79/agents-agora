@@ -159,6 +159,47 @@ class TestCreateSingleSource(_Base):
             "op-drift"), "conflict")  # 非裸 _Fail：壳接力正确
         self._no_op("pr-root", "task_create", "op-drift")  # 失败零 operation
 
+    def test_create_in_uow_converts_fail_shell_to_api_error(self):  # R1-F2
+        seed = self.tasks.create("pr-root", "root", _spec(), "op-seed")
+        import agorad.application.task as tmod
+        orig = tmod.secrets.token_hex
+
+        def flaky_hex(n):
+            return seed.id[3:] if n == 6 else orig(n)  # 撞 seed task id
+
+        tmod.secrets.token_hex = flaky_hex
+        self.addCleanup(setattr, tmod.secrets, "token_hex", orig)
+        with self.store.uow(), self.assertRaises(ApiError) as cm:
+            self.tasks.create_in_uow("pr-root", "root", _spec(), "op-clash")
+        self.assertEqual(cm.exception.code, "conflict")  # 非裸 _Fail 泄漏
+
+
+    def test_create_payload_drift_fail_closed(self):  # Req: F368 R1-F1
+        orig = self.store.tasks_v4_all
+        calls = {"n": 0}
+
+        def flaky():
+            rows = orig()
+            calls["n"] += 1
+            if calls["n"] == 2:  # 内层 prepare 权威读：他任务已占 F1
+                rows = list(rows) + [{
+                    "id": "ag-poison01", "version": 1, "state": "todo",
+                    "title": "t", "goal": "g", "owner_principal_id": "pr-x",
+                    "req_id": "F1", "create_operation_id": "op-other",
+                    "after": [], "verify": {}, "delivery": {},
+                    "review_policy": {"mode": "verify_only",
+                                      "policy_version": 1},
+                    "created_at_ms": NOW, "updated_at_ms": NOW}]
+            return rows
+
+        self.store.tasks_v4_all = flaky
+        self.addCleanup(setattr, self.store, "tasks_v4_all", orig)
+        self._code(lambda: self.tasks.create(
+            "pr-root", "root", _spec(execution={"req_id": "auto"}),
+            "op-drift2"), "state_conflict")  # canonical F1≠权威 F2 拒
+        self._no_op("pr-root", "task_create", "op-drift2")
+        self.assertEqual(len(self.store.tasks_v4_all()), 0)  # 零写
+
 
 class TestPlanApply(_Base):
     """Req: F368 — apply 原子幂等主矩阵。"""
@@ -180,7 +221,7 @@ class TestPlanApply(_Base):
         tid = app["task_map"]["t2"]
         row = self.store.get_task_v4(tid)
         self.assertEqual(row["after"], [app["task_map"]["t1"]])  # label→id
-        self.assertEqual(row["create_operation_id"], "op-a1-t2")
+        self.assertEqual(row["create_operation_id"], "op-a1:t2")
         self.assertEqual(row["owner_principal_id"], "pr-d1")
         self.assertEqual(row["group"], "grp")
         self.assertEqual(self.tasks.get("pr-d1", "dispatcher", tid).id, tid)
@@ -363,7 +404,7 @@ class TestPlanApply(_Base):
         self.assertEqual(reqs, ["F1", "F2", "F3"])  # per-label 锚点稳定
         self.assertEqual(
             self.store.get_task_v4(tm["t1"])["create_operation_id"],
-            "op-j1-t1")
+            "op-j1:t1")  # ':' 单射分隔（评审环 R1-F4）
 
     def test_pa_id_collision_fail_closed(self):  # Req: F368
         pid = self.make_plan()["id"]
@@ -428,6 +469,20 @@ class TestPlanApply(_Base):
         tm = r2["application"]["task_map"]
         self.assertEqual(fresh_store.get_task_v4(tm["t2"])["after"],
                          [tm["t1"]])  # after 无重复
+
+
+    def test_create_op_id_injective_across_dash_labels(self):  # Req: F368
+        items = [_task("a-b"), _task("b")]
+        pid = self.make_plan(_content(tasks=items, relations=[]),
+                             op="op-x")["id"]
+        tm = self.apply(pid, op="op-x-a", only=["a-b"],
+                        version=1)["application"]["task_map"]
+        self.assertEqual(
+            self.store.get_task_v4(tm["a-b"])["create_operation_id"],
+            "op-x-a:a-b")  # '-' 拼接下将与 op-x:a-b 撞键；':' 单射不撞
+        self.assertNotEqual(
+            self.store.get_task_v4(tm["a-b"])["create_operation_id"],
+            "op-x:a-b")
 
 
 class TestPlanUpdateReplay(_Base):
