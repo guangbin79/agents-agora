@@ -400,6 +400,7 @@ v2 全新开发，无数据迁移：任务状态从零开始。`~/plaza` wiki �
 - F379 P4A-1 V4 生产装配栈 V4Stack 组合根（2026-12-15，ag-6db828） → entries/F379.md
 - F380 P4A-2 v4 daemon 入口＋ProductionCompletionHost（2026-12-16，ag-7a4a2e） → entries/F380.md
 - F381 P4A-3 v4 纯 stdlib client 与 read-model 组合（2026-12-16，ag-4c6606） → entries/F381.md
+- F382 P4A-4a task.dispatch 公共路由＋IdentityService.bind_pointer 缝（2026-12-16，ag-0bbf7f） → entries/F382.md
 - F384 P4A-6 打包与 v4 MCP 入口切换（2026-12-16，ag-a1649c） → entries/F384.md
 - F397 v4 client 终审 M1 收口——错误体读断降级占位（2026-12-16，ag-e6be35） → entries/F397.md
 - ag-1488c5 审批 outcome 回流闭环——派发方代执行写回 pending→executed＋登记方回流（2026-12-08，HXNativeApp 三案三现） → entries/ag-1488c5.md
