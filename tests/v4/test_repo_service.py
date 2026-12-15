@@ -117,6 +117,7 @@ class TestRepoModel(unittest.TestCase):
                 ("path", "/repos/./main"),
                 ("path", "/repos/main/"),  # 尾 / 非 canonical
                 ("path", "/repos/../repos/main"),  # .. 折叠形非 canonical
+                ("path", "//repos/main"),  # 前导双斜杠非 canonical（折后异形）
                 ("path", 5), ("path", None),
                 ("dormant", 0), ("dormant", 1), ("dormant", None),
                 ("dormant", "false"),
@@ -135,6 +136,8 @@ class TestRepoModel(unittest.TestCase):
         self.assertEqual(normalize("/repos/main/"), "/repos/main")
         self.assertEqual(normalize("/repos/../repos/main"), "/repos/main")
         self.assertEqual(normalize("/repos/../else"), "/else")
+        self.assertEqual(normalize("//repos/main"), "/repos/main")  # POSIX
+        # normpath 恰保留双斜杠开头——单源折一同身份（ocr round-1）
         # 同仓不裂身份：变体形与 canonical 同 id
         self.assertEqual(repo_id(normalize("/x/./y")), repo_id("/x/y"))
         bads = ["", "repos/main", "./repos/main", "../repos", "repos",
@@ -294,6 +297,7 @@ class TestRepoStore(_Base):
                 _repo_dict(path="/repos//main"),  # 非 canonical
                 _repo_dict(path="/repos/./main"),
                 _repo_dict(path="/repos/main/"),  # 尾 /
+                _repo_dict(path="//repos/main"),  # 前导双斜杠非 canonical
                 _repo_dict(path="/a\ud800b"),  # 孤代理（encode 面）
                 _repo_dict(dormant=1),
                 _repo_dict(dormant="false"),
@@ -336,6 +340,7 @@ class TestRepoService(_Base):
         self._put_row()
         got = self.repos.get("/repos/./main")  # 归一后同身份
         self.assertIsNotNone(got)
+        self.assertIsNotNone(self.repos.get("//repos/main"))  # 双斜杠同身份
         self.assertEqual(set(got),
                          {"id", "type", "path", "dormant", "version",
                           "created_at_ms", "updated_at_ms"})  # 七键恰一

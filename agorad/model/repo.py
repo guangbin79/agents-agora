@@ -29,7 +29,8 @@ def normalize(path) -> str:
     """path → canonical 仓库路径（单一纯函数，零 I/O）。
 
     拒非 str/空串/孤代理/控制字符/非绝对路径；os.path.normpath 词法
-    折叠（./、//、尾 /、.. 段）。禁 realpath——symlink 不翻身份，
+    折叠（./、//、尾 /、.. 段；POSIX normpath 恰保留双斜杠开头——
+    //x 折一为 /x，同仓不裂身份）。禁 realpath——symlink 不翻身份，
     canonical path 即身份（get/list/set_dormant 入参与任务 project_dir
     并集共用本函数）。
     """
@@ -43,7 +44,10 @@ def normalize(path) -> str:
         raise _invalid("path 禁控制字符")
     if not os.path.isabs(path):
         raise _invalid(f"path 须绝对路径: {path!r}")
-    return os.path.normpath(path)
+    canonical = os.path.normpath(path)
+    if canonical.startswith("//"):  # POSIX normpath 恰保留双斜杠开头
+        canonical = canonical[1:]  # （3+ 段已折）——折一同单源身份
+    return canonical
 
 
 def repo_id(canonical_path: str) -> str:

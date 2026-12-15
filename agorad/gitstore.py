@@ -930,8 +930,12 @@ def _v4_repo_from_data(d) -> dict:
             or not re.fullmatch(r"rp-[0-9a-f]{16}", d["id"]):
         raise ValueError("v4 repo id 须形如 rp-<16hex>")
     path = d["path"]
-    if (not isinstance(path, str) or not path or not os.path.isabs(path)
-            or os.path.normpath(path) != path):
+    if not isinstance(path, str) or not path or not os.path.isabs(path):
+        raise ValueError("v4 repo path 须 canonical 绝对路径")
+    normed = os.path.normpath(path)
+    if normed.startswith("//"):  # POSIX normpath 恰保留双斜杠开头——
+        normed = normed[1:]  # 与 model.normalize 单源折叠（同仓不裂身份）
+    if normed != path:
         raise ValueError("v4 repo path 须 canonical 绝对路径")
     if d["id"] != "rp-" + hashlib.sha256(
             path.encode("utf-8")).hexdigest()[:16]:
