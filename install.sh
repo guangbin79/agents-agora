@@ -232,14 +232,20 @@ except Exception:
 PY
 }
 
-root_descriptor_ok() {  # Req: F380 v4 root 接管闸：root.json 恰五键 descriptor
+root_descriptor_ok() {  # Req: F380 v4 root 接管闸：root.json 0600 普通文件＋恰五键 descriptor
   python3 - "$AGORA_HOME" <<'PY'   # ＋token_file 引用在位 0600 普通文件；零 token 打印
 import json, os, stat, sys
+rj = os.path.join(sys.argv[1], ".agora", "root.json")
 try:
-    d = json.load(open(os.path.join(sys.argv[1], ".agora", "root.json")))
+    st = os.stat(rj)
+    d = json.load(open(rj))
 except Exception as e:
     print(f"install: root.json 读败（{e}）——v4 daemon start 应落 root descriptor",
           file=sys.stderr)
+    sys.exit(1)
+if not stat.S_ISREG(st.st_mode) or stat.S_IMODE(st.st_mode) != 0o600:
+    print(f"install: root.json 非普通文件或权限非 0600"
+          f"（{oct(stat.S_IMODE(st.st_mode))}）——拒绝接管", file=sys.stderr)
     sys.exit(1)
 if (set(d) != {"version", "principal_id", "session_id", "role", "token_file"}
         or d.get("version") != 1 or d.get("role") != "root"
