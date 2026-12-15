@@ -121,9 +121,6 @@ class FakeClient:
             raise out
         return out(params) if callable(out) else out
 
-    def board(self):
-        return self.call("task", "list", {"view": "board"})["result"]
-
     def doctor(self):
         self.calls.append(("doctor",))
         return self._results[("doctor",)]
@@ -1104,7 +1101,7 @@ class TestLoadBoard(unittest.TestCase):
                        "version": 1}]))
         s, ev = load_board(c)
         self.assertEqual(c.calls, [
-            ("task", "list", {"view": "board"}),
+            ("task", "list", {"view": "board", "limit": 50}),
             ("session", "list", {}),
             ("message", "list", {"channel": "system", "kind": "escalate",
                                  "limit": 50})])
@@ -1123,6 +1120,27 @@ class TestLoadBoard(unittest.TestCase):
         s, _ = load_board(c)
         self.assertEqual(s["parents"], {"A": None, "A1": "A", "B": None})
         self.assertEqual(s["chain"], ["A", "B", "A1"])
+
+    def test_offpage_parent_pruned_to_root(self):  # Req: F383（评审环 R1）
+        """forest 全量×items 单页跨页：页外父→根（镜像服务端投影规则），
+        页外任务不进映射；build_rows 不 KeyError。"""
+        forest = [{"id": "p-off", "children": [{"id": "c-on",
+                                                "children": []}]}]
+        c = FakeClient(std_results(items=[trow(tid="c-on")], forest=forest))
+        s, _ = load_board(c)
+        self.assertEqual(s["parents"], {"c-on": None})  # 页外父剪成根
+        rows = build_rows(s, [], now=NOW, expanded={"c-on"})
+        self.assertEqual([r.tid for r in task_rows(rows)], ["c-on"])
+
+    def test_deep_forest_no_recursion_limit(self):  # Req: F383（评审环 R1）
+        """1500 层嵌套 forest 显式栈拍平不触递归上限（同 build_rows 口径）；
+        链上页外父剪成根（可见集裁剪）。"""
+        node = {"id": "leaf", "children": []}
+        for i in range(1500):
+            node = {"id": f"n{i}", "children": [node]}
+        c = FakeClient(std_results(items=[trow(tid="leaf")], forest=[node]))
+        s, _ = load_board(c)
+        self.assertEqual(s["parents"], {"leaf": None})
 
 
 class TestTryCancel(unittest.TestCase):
@@ -1323,13 +1341,13 @@ class _CursesStubCase(unittest.TestCase):
 
 
 class FlakyClient(FakeClient):
-    """可翻转可用性：alive=False 后 board 一律抛（err 语义回归用）。"""
+    """可翻转可用性：alive=False 后 task.list 一律抛（err 语义回归用）。"""
     alive = True
 
-    def board(self):
-        if not self.alive:
+    def call(self, resource, action, params=None, **kw):
+        if resource == "task" and action == "list" and not self.alive:
             raise OSError("boom")
-        return super().board()
+        return super().call(resource, action, params, **kw)
 
 
 class TestRunErrSemantics(_CursesStubCase):
@@ -1347,6 +1365,19 @@ class TestRunErrSemantics(_CursesStubCase):
         heads = [s for _, s in scr.lines if s.startswith(" agora board")]
         self.assertTrue(heads)
         self.assertIn("offline", heads[-1])  # apply 后横幅仍在：err 只由 poll 清
+
+    def test_error_banner_control_chars_sanitized(self):  # Req: F383（评审环 R1）
+        """服务端错误信封字符串（可含控制字符）入头行先消毒——单行 addnstr
+        不吃 \\n/\\t/NUL（取首段＋tab 展开＋剔 NUL）。"""
+        scr = _NoCtlStdscr()
+        draw_board(scr, {"rows": [], "sel": 0, "top": 0, "filter": ""},
+                   "st", "boom\nsecond\tx\x00y")
+        shown = [s for _, s in scr.lines]
+        self.assertTrue(shown)
+        self.assertTrue(all(not any(c in s for c in "\n\r\t\x00")
+                            for s in shown))
+        self.assertTrue(any(s.startswith(" agora board  st  offline: boom")
+                            for s in shown))  # 头行取首段
 
 
 class TestTinyGeometry(_CursesStubCase):
@@ -1499,6 +1530,36 @@ class TestFullViewLazyDetail(_CursesStubCase):
         scr = _FakeStdscr([ord("\r"), ord("q")])
         run(scr, c)
         self.assertTrue(any("detail unavailable" in s for _, s in scr.lines))
+
+    def test_history_follows_to_last_page(self):  # Req: F127/F383（评审环 R1）
+        """history 升序分页：追 next_page_token 到末页，版本尾＝最新版
+        （首页＝最旧，不追页则「版本尾」名不副实）。"""
+        calls = {"n": 0}
+
+        def hist_res(params):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                return {"result": {"versions": [
+                    {"version": i, "state": "todo", "updated_at_ms": i}
+                    for i in range(1, 12)], "next_page_token": 1}}
+            return {"result": {"versions": [{"version": 12, "state": "done",
+                                             "updated_at_ms": 12}],
+                               "next_page_token": None}}
+        c = FakeClient(std_results({
+            ("task", "get"): {"result": task_wire(state="done")},
+            ("task", "history"): hist_res}))
+
+        class _TallScr(_FakeStdscr):
+            def getmaxyx(self):
+                return 40, 100  # 高屏：版本尾行不被 24 行窗裁掉
+        scr = _TallScr([ord("\r"), ord("q")])
+        run(scr, c)
+        self.assertEqual(calls["n"], 2)                # 追到末页才停
+        self.assertEqual(c.calls[-1][2].get("cursor"), 1)  # 末页 cursor＝首页 token
+        shown = [s for _, s in scr.lines]
+        self.assertTrue(any("v12 done" in s for s in shown))  # 尾＝最新版
+        self.assertFalse(any(s.startswith(("v1 ", "v2 "))
+                             for s in shown))          # 最旧两版被 [-10:] 截去
 
 
 class TestDoctorAction(_CursesStubCase):

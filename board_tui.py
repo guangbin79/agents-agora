@@ -458,21 +458,28 @@ def _boot_client(home=None):
 
 
 def load_board(client):
-    """board 全量（F48/F383）：client.board() 恰一次 task.list(view=board)
-    ＋一次 session.list（root 作用域建 principal→session 绑定映射，供
-    tail 目标与会话头）＋一次 message.list（system/escalate 单页上限
-    50，int token 恒单页不经 all_pages）。summary.forest 就地拍平为
-    {task_id: parent_id}；离线由壳兜住。"""
-    top = client.board()
-    parents = {}
-
-    def _walk(nodes, up):
-        for n in nodes or ():
-            parents[n["id"]] = up
-            _walk(n.get("children"), n["id"])
-
-    _walk((top.get("summary") or {}).get("forest"), None)
+    """board 全帧（F48/F383）：恰三次取数——一次 task.list(view=board,
+    limit=50)（评审环 R1 修正：client.board() 无 limit 入参，直调同形保
+    持恰一次；单页上限＝wire max，>50 任务余量行不可见而 counts 恒全量，
+    记 F383.md）＋一次 session.list（root 作用域建 principal→session 绑
+    定映射，供 tail 目标与会话头）＋一次 message.list（system/escalate
+    单页上限 50，int token 恒单页不经 all_pages；页＝sequence 升序首页＝
+    最旧 50 条，语义记 F383.md）。summary.forest 显式栈拍平为
+    {task_id: parent_id}，父不在可见集→根（镜像服务端投影规则，防跨页
+    父子联接 KeyError）；离线由壳兜住。"""
+    top = client.call("task", "list",
+                      {"view": "board", "limit": 50})["result"]
     items = top.get("items", [])
+    ids = {t["id"] for t in items}
+    parents = {}
+    stack = [(n, None)
+             for n in (top.get("summary") or {}).get("forest") or ()]
+    while stack:               # 显式栈拍平：链深由远端 JSON 定，不触递归上限
+        n, up = stack.pop()
+        tid = n["id"]
+        if tid in ids:         # 页外任务不进映射（items 单页截断面）
+            parents[tid] = up if up in ids else None
+        stack.extend((c, tid) for c in n.get("children") or ())
     bindings = client.call("session", "list", {})["result"].get("bindings", [])
     escalates = client.call("message", "list",
                             {"channel": "system", "kind": "escalate",
@@ -655,8 +662,9 @@ _DETAIL_KEYS = ("id", "version", "state", "title", "owner_principal_id",
 
 
 def detail_page(d):
-    """明细页文本（F383）：TaskResource 全字段＋task.history 版本尾＋
-    completion_result 结论投影（v3 done_body 退役）。"""
+    """明细页文本（F383）：v4 TaskResource 键集子集投影（15 键）＋
+    task.history 末 10 版＋completion_result 结论投影（v3 done_body 与
+    events tail 退役）。"""
     t = d.get("task", {})
     lines = [f"{k}: {t.get(k)}" for k in _DETAIL_KEYS]
     lines.append("---- history tail ----")
@@ -718,6 +726,13 @@ def _row_text(r):
             + (f"  {r.note}" if r.kind == "task" and r.note else ""))
 
 
+def _clean(s):
+    """单行消毒（评审环 R1 C 册）：服务端字符串（错误信封 message 等）可
+    含控制字符， curses 单行 addnstr 前剔 NUL、tab 展开、拆行取首段。"""
+    parts = str(s).expandtabs(4).replace("\x00", "").splitlines()
+    return parts[0] if parts else ""
+
+
 def draw_board(stdscr, m, status="", err=None):
     """一帧板面：头行＋固顶桶行＋滚动行流（选中反白/着色域）＋底行提示＋输入/确认行。"""
     h, w = stdscr.getmaxyx()
@@ -725,7 +740,8 @@ def draw_board(stdscr, m, status="", err=None):
     if w < 2:  # Req: F188 单列守卫：n=w-1=0＝waddnwstr 不限长全串→1 列窗溢出 ERR
         stdscr.refresh()
         return
-    head = f" agora board  {status}" + (f"  offline: {err}" if err else "")
+    head = _clean(f" agora board  {status}"
+                  + (f"  offline: {err}" if err else ""))
     stdscr.addnstr(0, 0, head, w - 1, curses.A_REVERSE)
     rows = m["rows"]
     nb = sum(1 for r in rows if r.kind == "bucket")
@@ -757,7 +773,7 @@ def draw_board(stdscr, m, status="", err=None):
             else f"/{m['buf']}▌" if m.get("input") is not None else
             (f"cancel {m['confirm']} ? y/n" if m.get("confirm") else None))
     if line:
-        stdscr.addnstr(h - 1, 0, line, w - 1, curses.A_REVERSE)
+        stdscr.addnstr(h - 1, 0, _clean(line), w - 1, curses.A_REVERSE)
     stdscr.refresh()
 
 
@@ -854,14 +870,22 @@ def run(stdscr, client, home=None):
                      if last_ok is not None else ""))
 
     def _pull_detail():
-        """F127 明细取新帧（F383：task.get＋task.history 两跳）：失败保旧
-        页，空页降级提示（doctor/tail 同款）。"""
+        """F127 明细取新帧（F383：task.get＋task.history 追末页取版本尾
+        ——history 升序分页，首页＝最旧，尾＝末页）：失败保旧页，空页降
+        级提示（doctor/tail 同款）。"""
         nonlocal page
         try:
             t = client.call("task", "get", {"task_id": page_tid})["result"]
-            h = client.call("task", "history",
-                            {"task_id": page_tid, "limit": 10})["result"]
-            page = detail_page({"task": t, "history": h.get("versions", [])})
+            vers, cur = [], None
+            while True:  # 版本升序分页：追到末页才是「尾」
+                h = client.call("task", "history",
+                                {"task_id": page_tid, "limit": 50,
+                                 "cursor": cur})["result"]
+                vers += h.get("versions", [])
+                cur = h.get("next_page_token")
+                if cur is None:
+                    break
+            page = detail_page({"task": t, "history": vers[-10:]})
         except Exception as e:
             if not page:
                 page = [f"detail unavailable: {e}"]
