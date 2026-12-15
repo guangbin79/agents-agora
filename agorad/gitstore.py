@@ -37,6 +37,12 @@ Req: F375 — v4 event 不可变追加族：objects/v4-events/<bucket>/<seq>
 "v4_event" 禁复用 v3 "event"）；内联契约校验（九键恰一、type 恒
 event、id ev-12hex、sequence 非负 int bool 拒、JSON 往返），写入/
 重放同闸 fail-closed；put_event_v4/get_event_v4/events_v4_all。
+Req: F377 — v4 system 固定配置族：objects/v4-system-config/<bucket>
+/system/<v>.json（id 恒 system 单记录全版本驻留，路径段 system 字面
+量）；内联契约校验（五键恰一、id/type 恒 system、enforce 严格 bool、
+version/updated_at_ms int bool 拒、JSON 往返），写入/重放同闸
+fail-closed；方法面仅 put_system_config_v4/get_system_config_v4
+（无 _all/_at_version/delete）。
 
 裸仓 state/journal.git（HEAD 符号指向 refs/agora/journal）作不可变文本账本：
 canonical 对象（tasks/messages/receipts/mail-cursors＋credentials/events/
@@ -1029,6 +1035,34 @@ def _v4_event_from_data(d) -> dict:
     return d
 
 
+# ---- Req: F377——v4 system 固定配置族（内联契约校验，禁 import
+# agorad.model；id 恒 system 单记录 {store_version:data} 全版本驻留；
+# 独立族 objects/v4-system-config，无 delete/tombstone 面）----
+
+_V4_SYSTEM_KEYS = ("id", "type", "version", "enforce", "updated_at_ms")
+
+
+def _v4_system_from_data(d) -> dict:
+    """canonical v4 system config data → 记录 dict（写入/重放/读侧同闸
+    fail-closed；五键恰一、未知键拒；id/type 恒 system、enforce 严格
+    bool、version/updated_at_ms int bool 拒）。"""
+    if not isinstance(d, dict) or set(d) != set(_V4_SYSTEM_KEYS):
+        raise ValueError("v4 system config 字段不符（必填缺席或未知键）")
+    if d["type"] != "system":
+        raise ValueError(f"v4 system config type 恒 'system': "
+                         f"{d['type']!r}")
+    if d["id"] != "system":
+        raise ValueError(f"v4 system config id 恒 'system': {d['id']!r}")
+    if type(d["enforce"]) is not bool:
+        raise ValueError("v4 system config enforce 须严格 bool")
+    for k in ("version", "updated_at_ms"):
+        if type(d[k]) is not int:
+            raise ValueError(f"v4 system config {k} 须 int（bool 拒）")
+    if d["version"] < 0:
+        raise ValueError("v4 system config version 须非负 int")
+    return d
+
+
 # canonical 路径（bucket＝sha256(id/seq) 前两字节拆两个 hex 目录）
 _H = r"([0-9a-f]{2}/[0-9a-f]{2})"
 _RE_TASK = re.compile(rf"^objects/tasks/{_H}/(?P<id>.+)/(?P<v>[0-9]{{20}})\.json$")
@@ -1075,6 +1109,8 @@ _RE_V4_REPO = re.compile(
     rf"^objects/v4-repos/{_H}/(?P<id>.+)/(?P<v>[0-9]{{20}})\.json$")
 _RE_V4_EVENT = re.compile(
     rf"^objects/v4-events/{_H}/(?P<seq>[0-9]{{20}})\.json$")
+_RE_V4_SYSTEM = re.compile(
+    rf"^objects/v4-system-config/{_H}/system/(?P<v>[0-9]{{20}})\.json$")
 
 # Req: F315——v4 四版本族（重放统一折叠；kind 即对象头 kind）
 _V4_FAMILIES = ((_RE_V4_PRINCIPAL, "v4_principal", _v4_principal_from_data),
@@ -1115,7 +1151,8 @@ def _empty_state():
             "v4_msg_tombs": {}, "v4_workflow_runs": {}, "v4_reviews": {},
             "v4_timers": {}, "v4_approvals": {},
             "v4_plans": {}, "v4_plan_applications": {},
-            "v4_wiki_pages": {}, "v4_repos": {}, "v4_events": {}}
+            "v4_wiki_pages": {}, "v4_repos": {}, "v4_events": {},
+            "v4_system_config": {}}
 
 
 class GitStore:
@@ -1371,6 +1408,7 @@ class GitStore:
         v4_wiki = {}
         v4_repos = {}
         v4_events, v4_event_ids = {}, set()
+        v4_system = {}
         metas, bodies, events, txs = {}, {}, {}, {}
         obj_seqs = []
         for path, sha in entries.items():
@@ -1669,6 +1707,21 @@ class GitStore:
                 v4_event_ids.add(ent["id"])
                 v4_events[int(m["seq"])] = ent
                 continue
+            m = _RE_V4_SYSTEM.match(path)
+            if m:  # Req: F377 固定 system 配置族（id 恒 system，路径段
+                # system 字面量；data id/version 与路径互检 fail-closed；
+                # 无 delete 面——历史不可变追加）
+                obj = checked(obj_of(sha, path), path, "v4_system_config",
+                              "system", int(m["v"]), m.group(1))
+                obj_seqs.append(obj["seq"])
+                try:
+                    ent = _v4_system_from_data(obj["data"])
+                except (TypeError, KeyError, ValueError) as exc:
+                    bad(path, f"v4_system_config 实体还原失败: {exc}")
+                if ent["id"] != "system" or ent["version"] != int(m["v"]):
+                    bad(path, "v4_system_config data id/version 与路径不符")
+                v4_system[int(m["v"])] = ent
+                continue
             v4m = next(((kind, m, parse)
                         for rex, kind, parse in _V4_FAMILIES
                         if (m := rex.match(path))), None)
@@ -1787,7 +1840,7 @@ class GitStore:
                       "v4_plans": v4_plans,
                       "v4_plan_applications": v4_plan_apps,
                       "v4_wiki_pages": v4_wiki, "v4_repos": v4_repos,
-                      "v4_events": v4_events}
+                      "v4_events": v4_events, "v4_system_config": v4_system}
         for key, top in (("message", max(messages, default=0)),
                          ("event", max(events, default=0)),
                          ("artifact", max(artifacts, default=0)),
@@ -1831,6 +1884,9 @@ class GitStore:
         for rid, vers in v4_repos.items():  # Req: F372 全版本驻留高水位
             k = ("v4_repo", str(rid))
             self._vhwm[k] = max(self._vhwm.get(k, 0), max(vers))
+        if v4_system:  # Req: F377 固定 system 配置族全版本驻留高水位
+            k = ("v4_system_config", "system")
+            self._vhwm[k] = max(self._vhwm.get(k, 0), max(v4_system))
         # plan application 无版本族：无 vhwm（幂等按载荷判定，不派号）
 
     # ---- UoW（单一写者＋守卫＋overlay）----
@@ -1855,7 +1911,8 @@ class GitStore:
                         "v4_reviews": {}, "v4_timers": {},
                         "v4_approvals": {}, "v4_plans": {},
                         "v4_plan_applications": {}, "v4_wiki_pages": {},
-                        "v4_repos": {}, "v4_events": {}}
+                        "v4_repos": {}, "v4_events": {},
+                        "v4_system_config": {}}
             self._owner = threading.get_ident()
             try:
                 self._install_guard()
@@ -1978,6 +2035,9 @@ class GitStore:
         if kind == "v4_repo":
             return (f"objects/v4-repos/{_bucket(_safe(ident))}/"
                     f"{_safe(ident)}/{_v(version)}.json")
+        if kind == "v4_system_config":  # Req: F377 固定 id system——
+            return (f"objects/v4-system-config/{_bucket(_safe(ident))}/"
+                    f"system/{_v(version)}.json")  # 路径段字面量
         if kind == "v4_event":
             return f"objects/v4-events/{_bucket(ident)}/{_v(ident)}.json"
         if kind == "artifact":
@@ -2069,7 +2129,8 @@ class GitStore:
                     "timer_ents", "cred_reg", "artifacts", "approvals",
                     "v4_principals", "v4_bindings", "v4_credentials",
                     "v4_operations", "v4_messages", "v4_cursors",
-                    "v4_msg_tombs", "v4_plan_applications", "v4_events"):
+                    "v4_msg_tombs", "v4_plan_applications", "v4_events",
+                    "v4_system_config"):
             ns[key] = {**s[key], **ov[key]} if ov[key] else s[key]
         if ov["v4_tasks"]:  # Req: F327 全版本驻留——per-task 按版本合并
             # （非最新胜出替换，否则提交后丢历史版本）
@@ -3360,6 +3421,63 @@ class GitStore:
             return None
         ent = self._v4_repo_versions_view(repo_id).get(version)
         return self._v4_repo_checked(ent) if ent is not None else None
+
+    # ---- Req: F377——v4 system 固定配置面（id 恒 system 单记录；无
+    # tombstone/delete 面——历史不可变追加；读侧同闸 fail-closed：
+    # 契约复验不符 StorageError——put 闸单源 _v4_system_from_data）----
+
+    def _v4_system_versions_view(self):
+        """committed∪overlay 全版本视图（overlay 同版本优先）。"""
+        merged = dict(self._snap["v4_system_config"])
+        if self._in_uow():
+            merged.update(self._ov["v4_system_config"])
+        return merged
+
+    def _v4_system_checked(self, ent) -> dict:
+        """读侧同闸：契约复验不符抛 StorageError（播种毒行 fail-closed），
+        过闸深拷贝。"""
+        try:
+            _v4_system_from_data(ent)
+        except ValueError as exc:
+            raise StorageError(f"v4 system config 读侧校验不符: "
+                               f"{exc}") from None
+        return copy.deepcopy(ent)
+
+    def put_system_config_v4(self, data) -> dict:
+        """v4 system config 入账：id 恒 system（契约内联校验）、
+        version=0＝待分配（非 0/错型拒），store 派正 int 版本覆盖输出；
+        契约内联校验（写入/重放同闸 fail-closed），历史不可变追加，弃单/
+        CAS 跳号可接受、全生命周期不重号。"""
+        self._require_uow()
+        if (not isinstance(data, dict) or type(data.get("version")) is not int
+                or data["version"] != 0):
+            raise StorageError("data 须完整 dict 且 version=0"
+                               "（版本由 store 分配，非 0 拒）")
+        try:  # 深拷贝与契约同闸＋JSON 往返不变（同 put_repo_v4 口径）
+            stored = copy.deepcopy(data)
+            _v4_system_from_data(stored)
+            raw = json.dumps(stored, ensure_ascii=False,
+                             sort_keys=True).encode("utf-8")  # 同 _obj_bytes
+            if json.loads(raw) != stored:
+                raise ValueError("v4 system config data 须 JSON 往返不变")
+        except (TypeError, ValueError) as exc:
+            raise StorageError(str(exc))
+        cur = self._v4_system_versions_view()
+        fv = max(cur, default=0)
+        v = self._alloc_version("v4_system_config", "system", fv)
+        stored["version"] = v
+        self._ov["v4_system_config"][v] = stored
+        self._ov["writes"].append(_Write("put_system_config_v4",
+                                         "v4_system_config", "system", v,
+                                         stored, from_version=fv))
+        return copy.deepcopy(stored)
+
+    def get_system_config_v4(self):
+        """最新版本快照（max(version)，读侧同闸＋深拷贝）；缺席 None。"""
+        vers = self._v4_system_versions_view()
+        if not vers:
+            return None
+        return self._v4_system_checked(vers[max(vers)])
 
     # ---- Req: F375——v4 event 不可变追加面（sequence 高水位独立键
     # "v4_event"，对象路径 objects/v4-events，禁复用 v3 objects/events
