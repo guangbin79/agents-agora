@@ -298,6 +298,7 @@ class TestRepoStore(_Base):
                 _repo_dict(path="/repos/./main"),
                 _repo_dict(path="/repos/main/"),  # 尾 /
                 _repo_dict(path="//repos/main"),  # 前导双斜杠非 canonical
+                _repo_dict(path="/tmp/x\ny"),  # 控制字符（C-1 闸镜像）
                 _repo_dict(path="/a\ud800b"),  # 孤代理（encode 面）
                 _repo_dict(dormant=1),
                 _repo_dict(dormant="false"),

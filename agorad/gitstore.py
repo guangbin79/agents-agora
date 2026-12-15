@@ -930,7 +930,12 @@ def _v4_repo_from_data(d) -> dict:
             or not re.fullmatch(r"rp-[0-9a-f]{16}", d["id"]):
         raise ValueError("v4 repo id 须形如 rp-<16hex>")
     path = d["path"]
-    if not isinstance(path, str) or not path or not os.path.isabs(path):
+    if (not isinstance(path, str) or not path
+            or any(ord(c) < 0x20 or 0x7f <= ord(c) <= 0x9f for c in path)):
+        # 控制字符闸镜像 model.normalize（C0＋DEL＋C1）——写入/重放/读侧
+        # 同闸 fail-closed，毒行不经 list 注册行外泄（评审 C-1）
+        raise ValueError("v4 repo path 须非空 str 且禁控制字符")
+    if not os.path.isabs(path):
         raise ValueError("v4 repo path 须 canonical 绝对路径")
     normed = os.path.normpath(path)
     if normed.startswith("//"):  # POSIX normpath 恰保留双斜杠开头——
