@@ -536,6 +536,15 @@ class TestRepoService(_Base):
         self.assertEqual(rows["/repos/main/sub"]["dormant"], False)
         self.assertEqual(rows["/repos/main"]["active_tasks"], 0)  # 精确匹配
 
+    def test_list_poison_task_row_skipped_not_fatal(self):  # Req: F372
+        # 评审 B-1：task 写闸仅 isabs——毒形 project_dir 跳行不毒列表
+        self._put_task(1, "/repos/ok", "running")
+        self._put_task(2, "/tmp/\x01x", "running")  # 控制字符毒形
+        page = self.repos.list()
+        self.assertEqual([r["path"] for r in page["items"]],
+                         ["/repos/ok"])
+        self.assertEqual(page["items"][0]["active_tasks"], 1)  # 毒形不计
+
     def test_list_zero_write(self):  # Req: F372 — 内部读零写
         self._put_row()
         self._put_task(1, "/repos/main", "running")

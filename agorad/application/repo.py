@@ -182,7 +182,11 @@ class RepoService:
             pd = t.get("project_dir")
             if not isinstance(pd, str) or not pd:
                 continue  # 无 project_dir 任务不入并集
-            c = normalize(pd)  # 任务仓并集同闸（毒形 fail-closed）
+            try:
+                c = normalize(pd)  # 任务仓并集同闸（单源 normalize）
+            except ApiError:
+                continue  # 毒形跳行不毒列表（task 写闸仅 isabs 非本单
+                # 范围——评审 B-1：单条毒行禁永久整体失败）
             task_paths.add(c)
             if t.get("state") not in FROZEN_TASK_STATES:
                 counts[c] = counts.get(c, 0) + 1
