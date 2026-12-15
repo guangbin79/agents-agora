@@ -159,8 +159,8 @@ class EventService:
         if not isinstance(value, str) or not value:
             raise _invalid(f"{name} 须非空 str")
         if not all(c.isprintable() or c in _TEXT_EXTRA for c in value):
-            raise _invalid(f"{name} 含禁用控制字符（仅放行 \\t\\n\\r，"
-                           "其余 C0/DEL/C1 拒）")
+            raise _invalid(f"{name} 含禁用字符（仅放行 \\t\\n\\r，"
+                           "其余不可打印字符含 C0/DEL/C1 拒）")
         try:
             value.encode("utf-8")
         except UnicodeEncodeError:
@@ -193,6 +193,7 @@ class EventService:
             for k, v in value.items():
                 if not isinstance(k, str):
                     raise _invalid(f"{name} 嵌套 dict 键须 str")
+                cls._check_text(k, f"{name} 嵌套 dict 键")
                 cls._walk_text(v, f"{name}.{k}", depth + 1)
         elif type(value) is list:
             for i, v in enumerate(value):
@@ -288,8 +289,7 @@ class EventService:
         限流，文本卫生闸照走；operation_id 服务自持（独立 operation），
         禁在其他服务 mutate 内嵌套调用（store UoW 不可嵌套拒绝）。"""
         actor = self._seg(actor)
-        if not isinstance(kind, str) or not kind:
-            raise _invalid("kind 须非空 str")
+        kind = self._check_text(kind, "kind")
         body = self._check_text(body, "body")
         if task_id is not None and (not isinstance(task_id, str)
                                     or not task_id):

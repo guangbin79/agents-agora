@@ -147,6 +147,12 @@ class TestEventModel(_Base):
         with self.assertRaises(AttributeError):
             _ev().body = "x"  # frozen 不可变
 
+    def test_metadata_snapshot_isolated(self):  # Req: F375 — 评审环 R2
+        shared = {"rc": 1}
+        rec = _ev(metadata=shared)
+        shared["rc"] = 2  # 事后致变不得穿透快照
+        self.assertEqual(rec.metadata, {"rc": 1})
+
     def test_id_format_and_scalar_invariants(self):  # Req: F375
         self.assertEqual(_ev(id="ev-" + "0" * 12).id, "ev-" + "0" * 12)
         self._matrix(lambda b: _ev(**b),
@@ -577,6 +583,20 @@ class TestRecordInternal(_ReportBase):
         self._code(lambda: self.svc.record_internal(
             "pr-biz", "k", "b", metadata={"k": "\ud800"}),
             "invalid_argument")
+        self._code(lambda: self.svc.record_internal("pr-biz", "k\x1b", "b"),
+                   "invalid_argument")  # R2: internal kind 文本闸照走
+        self._code(lambda: self.svc.record_internal("pr-biz", "k\ud800", "b"),
+                   "invalid_argument")  # R2: 孤代理 kind 同拒（400 类）
+        self._code(lambda: self.report(params={
+            "kind": "gate_deny", "body": "b",
+            "metadata": {"deep": {"k\ud800": 1}}}),
+            "invalid_argument")  # R2: 嵌套键孤代理同拒
+        self._code(lambda: self.report(params={
+            "kind": "gate_deny", "body": "b",
+            "metadata": {"deep": {"k\x00": 1}}}), "invalid_argument")
+        self._code(lambda: self.svc.record_internal(
+            "pr-biz", "k", "b", metadata={"deep": {"k\x1b": 1}}),
+            "invalid_argument")  # R2: internal 嵌套键同闸
         self._code(lambda: self.svc.record_internal(
             "pr-biz", "k", "b", task_id="ag-404"), "not_found")  # 存在性照走
         self.assertEqual(self.store.events_v4_all(), [])  # 全拒零账

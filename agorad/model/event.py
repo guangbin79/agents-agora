@@ -5,6 +5,7 @@
 高水位）；机器 kind 词表归服务层闸（模型开放业务 kind）。规则全录
 docs/reqs/entries/F375.md。
 """
+import copy
 import re
 from dataclasses import dataclass
 
@@ -57,5 +58,8 @@ class EventRecord:
         for key in self.metadata:
             if not isinstance(key, str):
                 raise _invalid("metadata 键须 str")
+        # frozen 只冻结字段绑定，dict 按引用共享可事后致变：
+        # 深拷贝快照固化构造时不变量（frozen 内赋值须 object.__setattr__）
+        object.__setattr__(self, "metadata", copy.deepcopy(self.metadata))
         if type(self.created_at_ms) is not int:
             raise _invalid("created_at_ms 须 int 毫秒时间戳（bool 拒）")
