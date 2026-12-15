@@ -42,7 +42,7 @@ def _home():
             first = f.readline().strip()
         if first:
             return first
-    except OSError:
+    except (OSError, ValueError):  # ValueError＝坏字节（UnicodeDecodeError 非 OSError 族，同 main.pointer_home）
         pass
     return os.path.expanduser("~/.agents-agora-plaza")
 
@@ -67,7 +67,11 @@ def _url():
         raise _RpcError(-32603, f"{path} 非 v4 service.json"
                                 "（须恰七键且 backend==\"v4\"）"
                                 "——请升级/重启 agorad 后重试") from None
-    return str(doc["url"]).rstrip("/")
+    url = doc["url"]
+    if not (isinstance(url, str) and url.rstrip("/")):
+        raise _RpcError(-32603, f"{path} url 字段须为非空字符串"
+                                "——请升级/重启 agorad 后重试") from None
+    return url.rstrip("/")
 
 
 def _http(method, path, payload=None, token=None, session_id=None):

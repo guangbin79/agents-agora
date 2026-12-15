@@ -151,33 +151,64 @@ chk "agorad.service 在位含 Restart=on-failure/StartLimit 60s3 刹车/RestartS
 chk "agorad.path 在位含 PathExists+PathModified/Unit/WantedBy 关键字段 (ag-3ee03d)" bash -c 'f="$1/.config/systemd/user/agorad.path"; grep -qx "PathExists=%h/.local/state/opencode/service.json" "$f" && grep -qx "PathModified=%h/.local/state/opencode/service.json" "$f" && grep -qx "Unit=agorad.service" "$f" && grep -qx "WantedBy=default.target" "$f"' _ "$H1"
 chk "systemctl 调用序（reload<disable<enable）＋agorad disabled/path enabled 形态（shim 模拟）(ag-3ee03d)" bash -c 'l="$1"; r="$(grep -nxe "--user daemon-reload" "$l" | head -1 | cut -d: -f1)"; d="$(grep -nxe "--user disable agorad" "$l" | head -1 | cut -d: -f1)"; e="$(grep -nxe "--user enable --now agorad.path" "$l" | head -1 | cut -d: -f1)"; [ -n "$r" ] && [ "$r" -lt "$d" ] && [ "$d" -lt "$e" ] && [ ! -L "$2/.config/systemd/user/default.target.wants/agorad.service" ] && [ -L "$2/.config/systemd/user/default.target.wants/agorad.path" ]' _ "$A1/.sysctl-calls.log" "$H1"
 
-chk "MCP 注册 agora＋指向本仓 v4 壳 (Req: F384)" python3 -c '
+chk "MCP 注册 agora＋指向本仓 v4 壳＋environment.AGORA_HOME 胶水 (Req: F384)" python3 -c '
 import json, sys
 cfg = json.load(open(sys.argv[1]))
 a = cfg["mcp"]["agora"]
 assert a["type"] == "local", a
-assert a["command"][1] == sys.argv[2], a' "$OCJ" "$REPO/agora_mcp_v4.py"
+assert a["command"][1] == sys.argv[2], a
+assert a["environment"]["AGORA_HOME"] == sys.argv[3], a' "$OCJ" "$REPO/agora_mcp_v4.py" "$A1"
 
-chk "v4 壳 service.json 发现运行时探针：initialize/tools/list (Req: F384)" python3 - "$A1" "$REPO/agora_mcp_v4.py" <<'PY'
-import json, os, re, subprocess, sys
-env = {k: v for k, v in os.environ.items() if k != "AGORAD_URL"}
-env["AGORA_HOME"] = sys.argv[1]
-feed = "\n".join(json.dumps(f) for f in (
-    {"jsonrpc": "2.0", "id": 1, "method": "initialize",
-     "params": {"protocolVersion": "2024-11-05"}},
-    {"jsonrpc": "2.0", "id": 2, "method": "tools/list"})) + "\n"
-p = subprocess.run([sys.executable, sys.argv[2]], input=feed,
-                   capture_output=True, text=True, env=env, timeout=30)
-out = [json.loads(l) for l in p.stdout.splitlines() if l.strip()]
-assert len(out) == 2 and all("result" in o for o in out), \
-    f"frames={p.stdout[:400]} stderr={p.stderr[:200]}"
-assert out[0]["result"]["serverInfo"]["name"] == "agora-mcp-v4", p.stdout[:200]
+chk "v4 壳发现矩阵：AGORA_HOME 正路/缺件 fail-closed/v3 形 fail-closed/AGORAD_URL 优先/指针回退 (Req: F384)" python3 - "$A1" "$H1" "$REPO/agora_mcp_v4.py" <<'PY'
+import json, os, re, subprocess, sys, tempfile
+
+MCP = sys.argv[3]
+
+def spawn(extra, home_arg=None):
+    env = {k: v for k, v in os.environ.items() if k != "AGORAD_URL"}
+    env.update(extra)
+    if "HOME" in extra:
+        env.pop("AGORA_HOME", None)  # 指针回退场景：env 层 AGORA_HOME 不得盖过 HOME 桥
+    feed = "\n".join(json.dumps(f) for f in (
+        {"jsonrpc": "2.0", "id": 1, "method": "initialize",
+         "params": {"protocolVersion": "2024-11-05"}},
+        {"jsonrpc": "2.0", "id": 2, "method": "tools/list"})) + "\n"
+    p = subprocess.run([sys.executable, MCP], input=feed,
+                       capture_output=True, text=True, env=env, timeout=30)
+    out = [json.loads(l) for l in p.stdout.splitlines() if l.strip()]
+    assert len(out) == 2, f"frames={p.stdout[:200]} stderr={p.stderr[:200]}"
+    return out
+
+# 正路：AGORA_HOME→service.json（恰七键 v4）→活 daemon 目录面
+out = spawn({"AGORA_HOME": sys.argv[1]})
+assert out[0]["result"]["serverInfo"]["name"] == "agora-mcp-v4"
 tools = out[1]["result"]["tools"]
 names = {t["name"] for t in tools}
 assert tools and "system_status" in names, sorted(names)[:5]
 shape = re.compile(r"[a-z][a-z0-9]*(_[a-z][a-z0-9]*)+")  # resource_action 形（action 可 snake，零计数钉死）
 assert all(shape.fullmatch(n) for n in names), \
     sorted(n for n in names if not shape.fullmatch(n))[:5]
+
+# 缺件 fail-closed：空 home→报错帧点名文件（非空工具集/非挂起）
+empty = tempfile.mkdtemp(dir=os.path.dirname(sys.argv[1]))
+out = spawn({"AGORA_HOME": empty})
+e = out[1]["error"]
+assert e["code"] == -32603 and "service.json" in e["message"], e
+
+# v3 形 fail-closed：非七键 service.json→报错点名文件
+os.makedirs(empty + "/.agora", exist_ok=True)
+json.dump({"port": 1, "pid": 1}, open(empty + "/.agora/service.json", "w"))
+out = spawn({"AGORA_HOME": empty})
+e = out[1]["error"]
+assert e["code"] == -32603 and "非 v4" in e["message"], e
+
+# AGORAD_URL 优先：合法 service.json 在位仍被越过（坏 URL→tools/list -32000）
+out = spawn({"AGORA_HOME": sys.argv[1], "AGORAD_URL": "http://127.0.0.1:1"})
+assert "result" in out[0] and out[1]["error"]["code"] == -32000, out[1]
+
+# 指针回退：无 AGORA_HOME，HOME 的 ~/.agora-home 首行指 $A1（install 写入）→成功
+out = spawn({"HOME": sys.argv[2]})
+assert out[1]["result"]["tools"], out[1]
 PY
 
 chk "插件复制 index.ts (Req: F1)" cmp -s "$REPO/agora-plugin/index.ts" "$H1/.config/opencode/plugins/agora/index.ts"
