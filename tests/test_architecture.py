@@ -71,10 +71,14 @@ class TestLayering(unittest.TestCase):
         # HarnessRouter 惰性借 PiUnavailable）——分层不变量仍成立：access
         # 恒为叶子（禁 import core/transport/main，v2 同名层已删），仅同包组合。
         assert_pkg_imports("agorad/access", allowed_local=["agorad.access"])
+        # Req: F380——completion_host 登记 access 孤岛显式面（禁 gateverify：
+        # GATE_ENV_STRIP 本地复制；DiskArtifactSink/notifier/gitx/store 全注入）
+        assert_only("agorad/access/completion_host.py",
+                    may_import=["agorad.access"])
         assert_only("agorad/main.py",
-                    may_import=["agorad.access", "agorad.compose",
-                                "agorad.serverv3",
-                                "agorad.gitstore"])  # Req: F218——恒 v3+git 装配（compose/serverv3＝装配/传输；gitstore＝StorageError 拒开族收口）
+                    may_import=["agorad.access", "agorad.compose_v4",
+                                "agorad.serverv4", "agorad.gateverify",
+                                "agorad.gitstore"])  # Req: F380——恒 v4 装配（compose_v4/serverv4/gateverify＝组合根/传输/产物 sink；gitstore＝StorageError 拒开族收口）
 
     def test_contracts_stdlib_only(self):  # Req: F163——v3 Contract Catalog 仅 stdlib
         assert_only("agorad/contracts.py", may_import=[])

@@ -1,8 +1,8 @@
 """main 入口旋钮消费面（设计 §3/§4.8/R20）：env 缺省/env 文件层/旋钮 fail-fast/实例身份/载荷漂移自检。
 
-Req: F218——v2 装配族（assemble/issue_root/root_poison/health 线程/service.json
-v2 落点）随 v2 栈删除；service.json 落点/env 缺省/root 牌 stdout 固定位的 v3
-等价锚归 test_v3_deployed_entrypoint.py；此处保留纯函数行为锚。
+Req: F380——main 翻 v4 唯一入口（v3 装配族随 test_v3_deployed_entrypoint
+退役）；装配消费契约锚（artifact_keep 透传 V4Stack＋serve_forever_v4
+mock 不真驻留）；其余保留纯函数行为锚。
 """
 import os
 import shutil
@@ -12,9 +12,17 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from agorad.main import artifact_keep_from_env, env_config, \
-    instance_identity, load_env_file, main, payload_drift_note, \
-    quick_limits_from_env, verify_ceiling_from_env, verify_timeout_from_env
+from agorad.main import (
+    artifact_keep_from_env,
+    env_config,
+    instance_identity,
+    load_env_file,
+    main,
+    payload_drift_note,
+    quick_limits_from_env,
+    verify_ceiling_from_env,
+    verify_timeout_from_env,
+)
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -171,8 +179,8 @@ class TestArtifactKeepConfig(unittest.TestCase):
                              {"AGORA_OC_URL": "http://127.0.0.1:1",
                               "AGORA_HOME": tempfile.mkdtemp(),
                               "AGORA_GATE_ARTIFACT_KEEP": "9"}, clear=True), \
-             mock.patch("agorad.main.V3Stack") as stack, \
-             mock.patch("agorad.main.serve_forever_v3", return_value=0):
+             mock.patch("agorad.main.V4Stack") as stack, \
+             mock.patch("agorad.main.serve_forever_v4", return_value=0):
             self.assertEqual(main(), 0)
         self.assertEqual(stack.call_args.kwargs.get("artifact_keep"), 9)
 

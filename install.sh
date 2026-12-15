@@ -259,7 +259,7 @@ else
   AD_PID=$!
   ready=""
   for _ in {1..100}; do  # 10s 上限：等就绪行（root 牌行在其前 flush）
-    if grep -q "^agorad-v3 ready" "$LOG" 2>/dev/null; then ready=1; break; fi  # Req: F218 恒 v3（v2 双 ready 行已删）
+    if grep -q "^agorad-v4 ready" "$LOG" 2>/dev/null; then ready=1; break; fi  # Req: F380 恒 v4（v3 ready 已删）
     kill -0 "$AD_PID" 2>/dev/null || break
     sleep 0.1
   done

@@ -1,0 +1,276 @@
+"""agorad.access.completion_host — 生产完成宿主（Req: F380）。
+
+access 孤岛：仅 stdlib＋agorad.access 兄弟模块（禁 import gateverify——
+GATE_ENV_STRIP 剥离口径本地复制；DiskArtifactSink/notifier/gitx/store
+全构造注入）。ProductionCompletionHost＝CompletionGate 生产宿主端口，
+实现 verify_env/verify_integration/deliver/notify 四效果。
+
+_off_guard（helper 线程 join）：GitStore UoW 持锁线程守卫禁
+subprocess/socket（gitstore._BLOCKED），而四效果真面（verify 子进程、
+merge_ff、oc inject、gate_resources.acquire 的 repo 锁路径 git 探针）
+全是子进程/socket——统一进 helper 线程，结果盒传值/异常回主线程；主
+线程只做 store 账面（UoW owner 读＋ambient 写）与 join 等待。gate_
+resources 每效果独立 acquire(row.project_dir)→finally release；goal
+「主线程等 flock 合法」被实证收窄：纯 flock 合法、GateResources.acquire
+内含 git 子进程不合法（评审实测 UnitOfWorkViolation）——acquire 与真
+效果同段进 helper，锁语义零变化。
+
+结果矩阵：verify cmd rc!=0/超时（killpg 收杀记 124）→outcome=failed 并
+记 artifact（extra 携 effect_id）；spawn OSError（cwd/env 病）与 dispatch
+build_env 记录缺失/非法、cmd 未登记→outcome=infra_error 带 error；
+notify 网关注入瞬断→RecoverableGateError（穿 UoW 回滚零记录，重试重执
+行）；OOB 交付 head=None→跳 git 返 outcome=delivered；managed 交付
+merge_ff ok→delivered、non-ff→failed（error=non_ff）、git 机械病→
+infra_error。宿主不建去重表——重放幂等靠 gate probe-first＋merge_ff
+already-up-to-date 幂等＋ambient 消息 id 由 (task,to,body) 确定性派生。
+
+notifier＝ambient 适配器（AmbientNotifier）：store.put_message_v4 直写
+落当前事务（禁经 MailboxService——嵌套 UoW），返回 to 的活绑定 sid 供
+host 统一经 _off_guard 注入。store/sessions/gate_resources 为组合根迟
+绑属性（V4Stack 单源构造 GitStore/GateResources/SessionAdapter——构造
+顺序 chicken-egg，main 组合后即接同实例）。
+"""
+import hashlib
+import os
+import signal
+import subprocess
+import threading
+import time
+
+from agorad.access.completion_gate import RecoverableGateError
+from agorad.access.effect_runner import EFFECT_ACTION, EFFECT_PRINCIPAL
+
+__all__ = ["AmbientNotifier", "ProductionCompletionHost"]
+
+_TAIL = 2000        # 通知面输出尾截断（v3 同口径）
+_KILL_GRACE = 2     # 超时杀组后收尸宽限（逃逸后代持管道弃读）
+_BUILD_ENV_IDX = 1  # dispatch 效果序：preflight(0)→build_env(1)（同 gate）
+# 与 gateverify.GATE_ENV_STRIP 同口径（access 禁 import——两处同步改）
+_ENV_STRIP = frozenset({"AGORA_HOME", "AGORAD_URL", "AGORA_OC_URL",
+                        "AGORA_OC_PASSWORD"})
+_SYS_PRINCIPAL = "system-agorad"
+
+
+class AmbientNotifier:
+    """ambient 通知适配器：直写 store.put_message_v4 落当前事务。"""
+
+    def __init__(self, clock=None):
+        self._clock = clock or (lambda: int(time.time() * 1000))
+
+    def post(self, store, task_id, to_principal_id, body):
+        """当前 UoW 内落 task 通道 result 消息；返回 to 的活绑定 sid 或
+        None（inject 归 host 统一 helper 线程执行）。id 由 (task,to,body)
+        确定性派生——重试重写同 id 被 store 幂等收敛，零重复。"""
+        mid = "msg-" + hashlib.sha256(
+            f"{task_id}\n{to_principal_id}\n{body}".encode()
+        ).hexdigest()[:12]
+        store.put_message_v4({
+            "id": mid, "sequence": 0, "channel": "task", "kind": "result",
+            "task_id": task_id, "repo": None,
+            "from_principal_id": _SYS_PRINCIPAL,
+            "to_principal_id": to_principal_id, "body": body, "tag": None,
+            "created_at_ms": self._clock(), "wake": True})
+        binding = store.get_session_binding(to_principal_id)
+        if binding is not None and binding.get("active") is True:
+            return binding.get("session_id")
+        return None
+
+
+class ProductionCompletionHost:
+    """CompletionGate 生产宿主：四效果结果矩阵（模块 docstring 全录）。"""
+
+    def __init__(self, gitx, artifact_sink, notifier, *, store=None,
+                 verify_timeout=300, sessions=None, clock=None):
+        self.gitx = gitx
+        self.artifact_sink = artifact_sink
+        self.notifier = notifier
+        self.verify_timeout = verify_timeout
+        self._clock = clock or (lambda: int(time.time() * 1000))
+        # 组合根迟绑（V4Stack 单源构造；main 组合后即接同实例）
+        self.store = store
+        self.sessions = sessions
+        self.gate_resources = None  # None＝免锁（测试直构；生产必接）
+
+    # ---- helper 线程执行（UoW 守卫下真效果唯一通道） ----
+
+    def _off_guard(self, fn):
+        box = {}
+
+        def _run():
+            try:
+                box["value"] = fn()
+            except BaseException as e:  # noqa: BLE001 ——原样穿回主线程
+                box["error"] = e
+
+        t = threading.Thread(target=_run, daemon=True)
+        t.start()
+        t.join()
+        if "error" in box:
+            raise box["error"]
+        return box.get("value")
+
+    def _repo_effect(self, row, fn):
+        """repo 效果段：gate_resources.acquire（含 git 锁路径探针）→
+        fn→finally release 整段进 helper（见模块 docstring 实证注记）。
+        无闸/无 project_dir＝仍走 helper（verify/merge 恒含子进程）。"""
+        res = self.gate_resources
+        repo = (row or {}).get("project_dir")
+
+        def run():
+            if res is None or not repo:
+                return fn()
+            handle = res.acquire(repo)
+            try:
+                return fn()
+            finally:
+                handle.release()
+
+        return self._off_guard(run)
+
+    # ---- dispatch 证据解析（env 权威＝build_env effect 记录） ----
+
+    def _resolve_env(self, task_id):
+        """返回 (env_dir, error)；缺失/非法 fail-soft 落 infra_error
+        （读面 fail-closed 分工在 CompletionGate，宿主不抛）。"""
+        rows = [r for r in self.store.workflow_runs_all()
+                if r["task_id"] == task_id and r["name"] == "dispatch"
+                and r["state"] == "succeeded"]
+        if not rows:
+            return None, f"task {task_id} 无 succeeded dispatch run"
+        latest = max(rows, key=lambda r: (r["updated_at_ms"], r["id"]))
+        rec = self.store.get_operation(
+            EFFECT_PRINCIPAL, EFFECT_ACTION,
+            f"{latest['id']}-start-1-{_BUILD_ENV_IDX}")
+        if rec is None:
+            return None, f"task {task_id} build_env effect 记录缺失"
+        result = (rec.result or {}).get("result") or {}
+        env = result.get("env")
+        if not isinstance(env, str) or not env:
+            return None, f"task {task_id} env 记录非法: {env!r}"
+        return env, None
+
+    # ---- verify_env / verify_integration ----
+
+    def verify_env(self, task_id, *, head, base, effect_id):
+        return self._verify(task_id, "verify_env", effect_id)
+
+    def verify_integration(self, task_id, *, head, base, effect_id):
+        return self._verify(task_id, "verify_integration", effect_id)
+
+    def _verify(self, task_id, phase, effect_id):
+        row = self.store.get_task_v4(task_id)
+        if row is None:
+            return {"outcome": "infra_error",
+                    "error": f"task 不存在: {task_id}"}
+        cmd = (row.get("verify") or {}).get("cmd")
+        env, err = self._resolve_env(task_id)
+        if err is not None:
+            return {"outcome": "infra_error", "error": err}
+        if not isinstance(cmd, str) or not cmd.strip():
+            return {"outcome": "infra_error",
+                    "error": f"task {task_id} verify cmd 未登记"}
+        started = self._clock()
+
+        def run():
+            return self._run_cmd(env, cmd)
+
+        try:
+            rc, out = self._repo_effect(row, run)
+        except (OSError, RuntimeError) as e:  # spawn/cwd 族与 git 机械病
+            self._record(task_id, phase, env, cmd, None, "", started,
+                         effect_id, error=e)
+            return {"outcome": "infra_error", "error": str(e)}
+        self._record(task_id, phase, env, cmd, rc, out, started, effect_id)
+        return {"outcome": "passed" if rc == 0 else "failed"}
+
+    def _run_cmd(self, env_dir, cmd):
+        """verify 真执行（start_new_session 自立进程组＋超时 killpg 整组；
+        env 剥离 daemon 旋钮/凭据变量——GATE_ENV_STRIP 同口径）。"""
+        child_env = {k: v for k, v in os.environ.items()
+                     if k not in _ENV_STRIP}
+        proc = subprocess.Popen(cmd, shell=True, cwd=env_dir, env=child_env,
+                                stdout=subprocess.PIPE,
+                                stderr=subprocess.STDOUT, text=True,
+                                start_new_session=True)
+        try:
+            out, _ = proc.communicate(timeout=self.verify_timeout)
+        except subprocess.TimeoutExpired:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except OSError:  # 与正常退出竞速：组已消失即无需补杀
+                pass
+            try:
+                out, _ = proc.communicate(timeout=_KILL_GRACE)
+            except subprocess.TimeoutExpired:
+                out = ""
+            return 124, out or ""  # 124＝overrun 惯例位
+        return proc.returncode, out or ""
+
+    def _record(self, task_id, phase, env, cmd, rc, output, started,
+                effect_id, error=None):
+        """产物落盘尽力而为（留痕失败不置换效果结果——F54 口径）；
+        extra 恒携 effect_id（重放对账键）。"""
+        try:
+            self.artifact_sink.record(
+                task_id, phase, env, cmd, rc, (output or "")[-_TAIL:],
+                started, self._clock(), error=error,
+                extra={"effect_id": effect_id})
+        except Exception as e:  # noqa: BLE001 ——sink 病不回滚门效果
+            print(f"agorad-v4 artifact record failed on {task_id}: {e}",
+                  flush=True)
+
+    # ---- deliver ----
+
+    def deliver(self, task_id, *, head, base, effect_id):
+        if head is None:  # OOB：workflow 侧决定，宿主跳 git 直达
+            return {"outcome": "delivered"}
+        row = self.store.get_task_v4(task_id)
+        if row is None:
+            return {"outcome": "infra_error",
+                    "error": f"task 不存在: {task_id}"}
+        env, err = self._resolve_env(task_id)
+        if err is not None:
+            return {"outcome": "infra_error", "error": err}
+        target = row.get("project_dir")
+        if not target:
+            return {"outcome": "infra_error",
+                    "error": f"task {task_id} project_dir 缺失"}
+        branch = row.get("target_branch")
+
+        def merge():
+            return self.gitx.merge_ff(env, target, branch)
+
+        try:
+            outcome = self._repo_effect(row, merge)
+        except (OSError, RuntimeError) as e:
+            return {"outcome": "infra_error", "error": str(e)}
+        if outcome == "ok":
+            return {"outcome": "delivered"}
+        if outcome == "non-ff":
+            return {"outcome": "failed", "error": "non_ff"}
+        return {"outcome": "failed", "error": f"merge_ff: {outcome}"}
+
+    # ---- notify ----
+
+    def notify(self, task_id, *, effect_id):
+        row = self.store.get_task_v4(task_id)
+        if row is None:
+            return {"sent": False}
+        to = (row.get("assignee_principal_id")
+              or row.get("owner_principal_id"))
+        delivery = row.get("delivery") or {}
+        if row.get("state") == "closed":
+            body = f"任务 {task_id} 已交付（closed）"
+        elif delivery.get("status") == "awaiting_external":
+            body = (f"任务 {task_id} 全绿驻留 awaiting_external"
+                    "——外部交付确认走 task.deliver")
+        else:
+            body = f"任务 {task_id} 完成推进（{row.get('state')}）"
+        sid = self.notifier.post(self.store, task_id, to, body)
+        if sid is not None and self.sessions is not None:
+            try:
+                self._off_guard(lambda: self.sessions.inject(sid, body))
+            except Exception as e:  # 网关瞬断＝可重试（Recoverable 穿 UoW）
+                raise RecoverableGateError(
+                    f"notify inject 瞬时失败: {e}") from e
+        return {"sent": True}

@@ -1,11 +1,14 @@
-"""agorad 常驻入口（R2/R10）：唯一贯穿三层的装配文件。
+"""agorad 常驻入口（Req: F380——v4 唯一贯穿装配文件；v3 入口已删）。
 
-Req: F218——v3+git 唯一栈（v2/SQLite 已删，缺省写死不可配）：flock 单实例
-（$home/agorad.lock，与 v2 时代同锁位）→V3Stack 生产装配（GitStore 权威；
-真 Oc/Gitx；runner/anchor/exporter 用 compose 生产缺省）→root bootstrap
-（root.token 由 authsvc 落 JSON 0600）→牌行先于 ready 行→serve_forever_v3
-（service.json/health 后台线程由其内建）。env 旋钮（agorad.env 缺省层）/
-占位 OC 语义与 v2 时代同款。
+main 次序：load_env_file→env_config（AGORA_OC_URL 显式优先，缺席
+oc.discover 自动发现；缺发现可行动报错 return 2 在 flock 前，零
+agorad.lock/state 动土）→旋钮 fail-fast→_flock_singleton（撞锁
+return 0＝单例目标已达成）→V4Stack(host=ProductionCompletionHost)
+→serve_forever_v4（stack.start root bootstrap→root.json 五键→
+service.json 七键→ready 行恰在其后；stdout 仅 ready 行零 token）。
+真效果件（DiskArtifactSink/AmbientNotifier/Gitx）构造注入宿主；
+store/sessions/gate_resources 由组合根 V4Stack 单源构造后迟绑同实例
+（GitStore 单写者要求 gate UoW join 同一实例）。
 """
 import fcntl
 import hashlib
@@ -20,11 +23,13 @@ from pathlib import Path
 if __package__ in (None, ""):  # 脚本直启（lift/T4 拉起形态）：补包检索路径
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+from agorad.access.completion_host import AmbientNotifier, ProductionCompletionHost
 from agorad.access.gitx import Gitx
 from agorad.access.oc import Oc, discover
-from agorad.compose import V3Stack, load_verify_profiles as load_profiles_v3  # Req: F158 v3 部署装配（main＝唯一装配文件）
-from agorad.gitstore import StorageError  # Req: F218——GitStore 拒开族（外来账本/日志损毁）收口入口（旧家 agorad/storage.py 类平移）
-from agorad.serverv3 import lifecycle_log, serve_forever_v3  # Req: F158
+from agorad.compose_v4 import V4Stack, gate_max_concurrent_from_env
+from agorad.gateverify import DiskArtifactSink
+from agorad.gitstore import StorageError
+from agorad.serverv4 import lifecycle_log, serve_forever_v4
 
 _VERSION = "1.0.0"  # Req: F192——1.0 里程碑（pyproject 动态 version 唯一源）
 _LOCK_PATH = "agorad.lock"  # 与 v2 时代同锁位（跨版本互斥语义沿名保留）
@@ -32,9 +37,9 @@ _HOME = None  # ag-2c7555：死行落点启动定格（~/.agora-home 指针可�
 
 
 def _flock_singleton(home) -> bool:
-    """flock 单实例（Req: F218——v2 access.store.flock_singleton 平移）：
-    非阻塞独占 $home/agorad.lock，fd 持有至进程退出（关闭即释放，进程死
-    内核回收——不留死锁）；占用中 False。"""
+    """flock 单实例（v2 access.store.flock_singleton 平移）：非阻塞独占
+    $home/agorad.lock，fd 持有至进程退出（关闭即释放，进程死内核回收
+    ——不留死锁）；占用中 False。"""
     lock = Path(home) / _LOCK_PATH
     lock.parent.mkdir(parents=True, exist_ok=True)
     fd = os.open(lock, os.O_RDWR | os.O_CREAT, 0o644)
@@ -64,7 +69,7 @@ def load_env_file(home=None):
     """$AGORA_HOME/.agora/agorad.env 旋钮缺省层：KEY=VALUE 逐行、# 注释、缺文件静默；
     已有 os.environ 值优先（env > env 文件 > 代码默认）。事故根因（ag-fc67bc）：
     daemon 由 supervisor 代管重生，环境干净，手工 export 随重启丢失——此层让旋钮
-    （AGORA_VERIFY_TIMEOUT/AGORA_VERIFY_CEILING 等读取点）免疫任意重启。"""
+    （AGORA_VERIFY_TIMEOUT/AGORA_GATE_ARTIFACT_KEEP 等读取点）免疫任意重启。"""
     if home is None:
         home = resolve_home()
     try:
@@ -120,7 +125,8 @@ def verify_timeout_from_env():
 
 
 def verify_ceiling_from_env():
-    """F36 verify 硬顶（秒）；未设＝None（Gate 内缺省 4×软顶）；坏值 fail-fast 同款。"""
+    """F36 verify 硬顶（秒）；未设＝None（Gate 内缺省 4×软顶）；坏值 fail-fast 同款。
+    v4 栈暂无消费点（门硬顶语义归生产 verify 单）——纯旋钮解析锚保留。"""
     raw = os.environ.get("AGORA_VERIFY_CEILING")
     if raw is None:
         return None
@@ -134,7 +140,8 @@ def verify_ceiling_from_env():
 
 
 def verify_infra_grace_from_env():
-    """Req: F130 verify_infra 驻留宽限（秒）；坏值/非有限值/非正数 fail-fast。"""
+    """Req: F130 verify_infra 驻留宽限（秒）；坏值/非有限值/非正数 fail-fast。
+    v4 栈暂无消费点（infra 宽限语义归生产 verify 单）——纯旋钮解析锚保留。"""
     raw = os.environ.get("AGORA_VERIFY_INFRA_GRACE", "1800")
     try:
         grace = float(raw)
@@ -146,7 +153,8 @@ def verify_infra_grace_from_env():
 
 
 def quick_limits_from_env():
-    """F65 quick 包络旋钮（文件数/行数，正整数）；坏值 fail-fast 同款文案风格。"""
+    """F65 quick 包络旋钮（文件数/行数，正整数）；坏值 fail-fast 同款文案风格。
+    v4 栈暂无消费点（quick 门语义归生产 verify 单）——纯旋钮解析锚保留。"""
     limits = []
     for name, default in (("AGORA_QUICK_MAX_FILES", 3),
                            ("AGORA_QUICK_MAX_LINES", 30)):
@@ -175,7 +183,8 @@ def artifact_keep_from_env():
 
 
 def dispatch_probe_timeout_from_env():
-    """F305 派发时 base 探针上限旋钮（秒，正整数，缺省 30）；坏值 fail-fast。"""
+    """F305 派发时 base 探针上限旋钮（秒，正整数，缺省 30）；坏值 fail-fast。
+    v4 栈暂无消费点（dispatch 生产接线归 F382 族）——纯旋钮解析锚保留。"""
     raw = os.environ.get("AGORA_DISPATCH_PROBE_TIMEOUT", "30")
     try:
         v = int(raw)
@@ -200,7 +209,7 @@ def payload_drift_note(payload_dir=None):
     """P2-13 版本漂移自检：载荷指纹（install.sh 写入 PAYLOAD_VERSION）对
     源仓当前 HEAD——不一致＝源码已前进但未重装（重跑 install.sh＋重启
     生效）。指纹缺失（源码树直跑/pkg 模式）静默跳过；一切读取/git 失败
-    静默（观测面不得拦启动）。返回提示文本或 None。"""
+    静默。返回提示文本或 None（v4 main 不打 stdout——仅 ready 行纪律）。"""
     try:
         vf = (Path(payload_dir) if payload_dir
               else Path(__file__).resolve().parent) / "PAYLOAD_VERSION"
@@ -211,14 +220,15 @@ def payload_drift_note(payload_dir=None):
         if not repo or not pinned:
             return None
         r = subprocess.run(["git", "-C", repo, "rev-parse", "HEAD"],
-                           capture_output=True, text=True, timeout=2)
+                           check=False, capture_output=True, text=True,
+                           timeout=2)
         if r.returncode != 0:
             return None
         head = r.stdout.strip()
         if head and head != pinned:
             return (f"版本漂移：运行载荷 {pinned[:8]} ≠ 源仓 HEAD "
                     f"{head[:8]}（{repo} 已前进——重跑 install.sh＋重启生效）")
-    except Exception:
+    except Exception:  # noqa: BLE001 — 观测面静默不拦启动（v3 同口径）
         return None
     return None
 
@@ -233,8 +243,9 @@ def _log_signal_exit(signum, _frame):
 
 
 def main():
-    """Req: F218 v3+git 唯一入口（v2 面与版本/后端双旗已删）：旋钮解析先于
-    一切动土（flock/存储/绑端口）→V3Stack 装配→start→牌行先于 ready 行。"""
+    """Req: F380 v4 唯一入口：旋钮解析先于一切动土（flock/存储/绑端口）
+    →V4Stack 装配（host=ProductionCompletionHost 生产宿主）→serve_forever_v4
+    （root bootstrap→root.json→service.json→ready 行；stdout 仅 ready）。"""
     global _HOME
     for _sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
         signal.signal(_sig, _log_signal_exit)
@@ -244,14 +255,11 @@ def main():
     if not oc_url:
         print("需要 AGORA_OC_URL（或 $XDG_STATE_HOME/opencode/service.json 服务发现）",
               file=sys.stderr)
-        return 2
-    try:
+        return 2  # 缺发现可行动报错在 flock 前：零 agorad.lock/state 动土
+    try:  # 旋钮 fail-fast 先于 flock（坏配置零动土）
         verify_timeout = verify_timeout_from_env()
-        verify_ceiling = verify_ceiling_from_env()
-        verify_infra_grace = verify_infra_grace_from_env()  # Req: F130
-        quick_files, quick_lines = quick_limits_from_env()
-        artifact_keep = artifact_keep_from_env()  # Req: F291
-        dispatch_probe_timeout = dispatch_probe_timeout_from_env()  # Req: F305
+        artifact_keep = artifact_keep_from_env()
+        gate_max_concurrent_from_env()  # V4Stack 构造内同读——先试值
     except ValueError as e:
         print(str(e), file=sys.stderr)
         return 2
@@ -261,33 +269,25 @@ def main():
         # 通道撞锁循环自启。
         print("agorad 已在运行", file=sys.stderr)
         return 0
-    note = payload_drift_note()  # P2-13：版本漂移自检
-    if note:
-        print(f"WARNING: {note}", flush=True)
-    try:  # 旋钮画像先于存储动土（v2 纪律：坏配置不留半建后端账本）
-        load_profiles_v3(home)
-        stack = V3Stack(home, oc=Oc(oc_url, oc_password),
-                        gitx=Gitx(instance_id=instance_identity(home)),
-                        verify_timeout=verify_timeout,
-                        verify_ceiling=verify_ceiling,
-                        verify_infra_grace=verify_infra_grace,  # Req: F130
-                        quick_max_files=quick_files,
-                        quick_max_lines=quick_lines,
-                        artifact_keep=artifact_keep,  # Req: F291
-                        dispatch_probe_timeout=dispatch_probe_timeout)  # Req: F305
+    try:  # 生产宿主与真效果件先构（store/sessions 迟绑组合根单源）
+        gitx = Gitx(instance_id=instance_identity(home))
+        sink = DiskArtifactSink(
+            os.path.join(home, "state", "gate-artifacts"),
+            keep=artifact_keep)  # 与 ArtifactService 同路径（sink 唯一长驻记录者）
+        host = ProductionCompletionHost(
+            gitx, sink, AmbientNotifier(), verify_timeout=verify_timeout)
+        stack = V4Stack(home, host=host,
+                        oc=Oc(oc_url, oc_password), gitx=gitx,
+                        artifact_keep=artifact_keep)
+        host.store = stack.store  # gate UoW join 语义要求同一 GitStore 实例
+        host.sessions = stack.sessions
+        host.gate_resources = stack.gate_resources
     except (ValueError, StorageError, OSError) as e:
-        # 画像坏/外来账本拒开（StorageError 族）/git 缺席·坏权限·盘满等环境面
-        # （OSError 族）——一律干净 rc=2 报因，不泼 traceback（评审环 B-F1）
+        # 旋钮坏/外来账本拒开（StorageError 族）/git 缺席·坏权限·盘满等
+        # 环境面（OSError 族）——干净 rc=2 报因，不泼 traceback（v3 同口径）
         print(str(e), file=sys.stderr)
         return 2
-    try:  # start 内 root 落盘/账本提交同受环境保护（评审环 B-F2）
-        stack.start()  # 幂等；root bootstrap＋root.token 落盘先于牌行
-    except (StorageError, OSError) as e:
-        print(str(e), file=sys.stderr)
-        return 2
-    if stack.root_token:
-        print(f"AGORA_ROOT_TOKEN: {stack.root_token}", flush=True)  # T4 捕获位
-    return serve_forever_v3(
+    return serve_forever_v4(
         stack, port=int(os.environ.get("AGORA_PORT", "0")),
         health_interval=float(os.environ.get("AGORA_HEALTH_INTERVAL", "300")))
 
