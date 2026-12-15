@@ -376,7 +376,8 @@ class TestEventServiceReport(_ReportBase):
     def test_machine_kinds_gate_before_text_gate(self):  # Req: F374
         self._matrix(lambda k: self.report(params={"kind": k,
                                                    "body": "\x07bad"}),
-                     ["note", "done", "custom", "", None, 5])
+                     ["note", "done", "custom", "", None, 5,
+                     ["gate_deny"], {"a": 1}])  # unhashable 错型也 400 类
         # kind 闸先于文本闸：坏 kind＋坏 body 的报错指 kind
         with self.assertRaises(ApiError) as cm:
             self.report(params={"kind": "note", "body": "\x07"})
@@ -406,13 +407,37 @@ class TestEventServiceReport(_ReportBase):
                       {"kind": "gate_deny", "body": "b\x7f"},  # DEL
                       {"kind": "gate_deny", "body": "b\x85"},  # C1
                       {"kind": "gate_deny", "body": "b\x1b"},  # ESC
+                      {"kind": "gate_deny", "body": "b\xa0"},  # NBSP 拒（钉向）
                       {"kind": "gate_deny", "body": "b",
-                       "metadata": {"k": "v\x00"}}])  # 嵌套串控制符
+                       "metadata": {"k": "v\x00"}},  # 嵌套串控制符
+                      {"body": "b", "kind": "gate_deny",  # 混型未知键可排序
+                       3: "x", "zz": 1}])
         self._matrix(lambda p: self.report(params=p),  # 孤代理 encode 闸
                      [{"kind": "gate_deny", "body": "b\ud800"},
                       {"kind": "gate_deny", "body": "b",
                        "metadata": {"k": "v\udfff"}}])
         self._no_op("pr-w1", "event_report", "ev-op-1")
+
+    def test_depth_and_charset_gates(self):  # Req: F374 — 评审环 R1
+        def _nested(n):  # n 层 dict 包裹标量
+            v = 1
+            for _ in range(n):
+                v = {"k": v}
+            return v
+        self.report(params={  # 深度 32 层（标量落深 32）放行
+            "kind": "gate_deny", "body": "b",
+            "metadata": {"m": _nested(31)}}, operation_id="ev-depth-ok")
+        self._code(lambda: self.report(params={  # 33 层拒（asdict 前闸）
+            "kind": "gate_deny", "body": "b",
+            "metadata": {"m": _nested(32)}}), "invalid_argument")
+        self._code(lambda: self.svc.record_internal(  # internal 同闸
+            "pr-biz", "k", "b", metadata={"m": _nested(32)}),
+            "invalid_argument")
+        self._code(lambda: self.report(actor="p:evil"),  # store 段字符集
+                   "invalid_argument")  # 400 类（原先裸 StorageError）
+        self._code(lambda: self.report(operation_id="bad op id"),
+                   "invalid_argument")
+        self._no_op("pr-w1", "event_report", "ev-op-1")  # 全零 operation
 
     def test_text_tabs_newlines_allowed(self):  # Req: F374
         row = self.report(params={"kind": "plugin_error",

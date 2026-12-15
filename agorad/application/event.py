@@ -23,6 +23,7 @@ docs/reqs/entries/F374.md。
 """
 import collections
 import dataclasses
+import re
 import secrets
 import time
 from typing import Protocol, runtime_checkable
@@ -39,6 +40,10 @@ _LIMIT_MAX = 50
 _RATE_LIMIT = 60
 _RATE_WINDOW_MS = 60_000
 _TEXT_EXTRA = "\t\n\r"  # 控制字符白名单：其余 C0＋DEL＋C1 拒
+_DEPTH_MAX = 32         # metadata 嵌套深度闸（远低于 asdict/json 爆栈带）
+# principal/operation_id 字符集＝store _v4_seg 前置同款（':' 另拒）——
+# 服务层先拒使错误恒 400 类（raw StorageError 是 500 类逃逸）
+_SEG_RE = re.compile(r"[0-9A-Za-z][0-9A-Za-z._@+-]*\Z")
 
 
 def _invalid(message: str) -> ApiError:
@@ -114,6 +119,8 @@ class EventService:
     def _seg(actor, name="actor"):
         if not isinstance(actor, str) or not actor:
             raise _invalid(f"{name} 须非空 str")
+        if not _SEG_RE.fullmatch(actor):
+            raise _invalid(f"{name} 含非法字符（store 白字符集外）")
         return actor
 
     @staticmethod
@@ -122,6 +129,8 @@ class EventService:
                 or ":" in operation_id:
             # ':' 禁入——store operation ident 段保留分隔符（单射不变量）
             raise _invalid("operation_id 须非空 str 且不含 ':'")
+        if not _SEG_RE.fullmatch(operation_id):
+            raise _invalid("operation_id 含非法字符（store 白字符集外）")
         return operation_id
 
     def _scope(self, actor, role):
@@ -160,8 +169,9 @@ class EventService:
 
     @classmethod
     def _check_metadata(cls, metadata):
-        """None 放行；dict str 键＋字符串递归卫生；非 JSON 值（set 等）
-        不在此拒——归 OperationService canonical 兜底（零 operation）。"""
+        """None 放行；dict str 键＋字符串递归卫生＋深度闸；非 JSON 值
+        （set 等）不在此拒——归 OperationService canonical 兜底（零
+        operation）。"""
         if metadata is None:
             return None
         if not isinstance(metadata, dict):
@@ -170,21 +180,23 @@ class EventService:
             if not isinstance(key, str):
                 raise _invalid("metadata 键须 str")
             cls._check_text(key, "metadata 键")
-            cls._walk_text(value, "metadata 值")
+            cls._walk_text(value, "metadata 值", 1)
         return metadata
 
     @classmethod
-    def _walk_text(cls, value, name):
+    def _walk_text(cls, value, name, depth):
+        if depth > _DEPTH_MAX:
+            raise _invalid(f"{name} 嵌套过深（>{_DEPTH_MAX} 层拒）")
         if isinstance(value, str):
             cls._check_text(value, name)
         elif type(value) is dict:
             for k, v in value.items():
                 if not isinstance(k, str):
                     raise _invalid(f"{name} 嵌套 dict 键须 str")
-                cls._walk_text(v, f"{name}.{k}")
+                cls._walk_text(v, f"{name}.{k}", depth + 1)
         elif type(value) is list:
             for i, v in enumerate(value):
-                cls._walk_text(v, f"{name}[{i}]")
+                cls._walk_text(v, f"{name}[{i}]", depth + 1)
 
     # ---- list（Req: F374 三级 scope＋过滤＋keyset 分页；零写）----
 
@@ -227,10 +239,11 @@ class EventService:
             raise _invalid("params 须 dict")
         unknown = set(params) - _PARAM_KEYS
         if unknown:
-            raise _invalid(f"params 含未知键: {sorted(unknown)}"
+            raise _invalid(f"params 含未知键: {sorted(unknown, key=repr)}"
                            "（actor 恒取认证 principal，不接受传入）")
         kind = params.get("kind")
-        if kind not in MACHINE_KINDS:  # kind 闸先于文本闸
+        if not isinstance(kind, str) or kind not in MACHINE_KINDS:
+            # kind 闸先于文本闸；str 先行拒 unhashable 错型裸逃
             raise _invalid(f"kind 须机器 kind {sorted(MACHINE_KINDS)}"
                            f": {kind!r}")
         body = EventService._check_text(params.get("body"), "body")
