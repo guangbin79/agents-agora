@@ -18,6 +18,7 @@ from typing import Optional, Protocol, runtime_checkable
 from agorad.api import ApiError
 from agorad.access.credential_files_v4 import (SecretFileError,
                                                consume_pointer, read_pointer)
+from agorad.access.effect_runner import UnrecoverableEffectError
 from agorad.application.operation import OperationService
 from agorad.gitstore import CredentialV4
 from agorad.model import (Role, SessionBinding, validate_bind,
@@ -264,7 +265,7 @@ class IdentityService:
 
     def bind(self, principal_id, session_id, expected_binding_version,
              pointer_file, actor_principal_id, actor_role,
-             operation_id) -> dict:
+             operation_id, *, pointer_digest=None) -> dict:
         """session 绑定（Req: F321）：replay 幂等探针→read_pointer 摘要
         对账（无 live credential/摘要不符 state_conflict 指针保留）→
         授权（非 root 仅自绑）→探活闸→CAS＋validate→提交后 consume。
@@ -272,7 +273,11 @@ class IdentityService:
         CAS 面，并发 revoke 竞窗拒于提交前）。
         返回 {principal_id,session_id,version,active,pointer_consumed}；
         消费失败不回滚（False），重放返记账面结果（True 态由指针缺席
-        自证）。expected_version 逐字透传（canonical 跨重启稳定）。"""
+        自证）。expected_version 逐字透传（canonical 跨重启稳定）。
+        pointer_digest＝内部缝（仅 bind_pointer，Req: F382 评审环 R1）：
+        指针缺席且该 16 hex 与 live credential 摘要前缀对账成立，文件
+        证明由摘要等价替代（join 面消费先于外层提交的崩窗恢复）；公开
+        session.bind 不传，恒须文件。"""
         pid = _v4_seg(principal_id)
         _named_session(session_id)  # None/非 str/哨兵段拒
         if type(expected_binding_version) is not int:
@@ -290,15 +295,25 @@ class IdentityService:
             expected_version=expected_binding_version)
         if pre is not None:  # 已消费 pointer 的同 operation 重放，不读文件
             return dict(pre.result)
-        issue = read_pointer(self._home, pointer_file, pid, session_id)
+        try:
+            issue = read_pointer(self._home, pointer_file, pid, session_id)
+        except SecretFileError as err:
+            live_pre = self._store.credential_for_session(pid, session_id)
+            if (err.code != "pointer_missing" or pointer_digest is None
+                    or live_pre is None
+                    or pointer_digest != live_pre.token_sha256[:16]):
+                raise  # 伪造/越权/过期/坏形不恢复——原样外泄（指针保留）
+            issue = None  # 摘要对账成立：消费崩窗恢复（bind_pointer 缝）
         live = self._store.credential_for_session(pid, session_id)
         if live is None:
             raise ApiError(code="state_conflict",
                            message="无 live credential 可对账（指针保留）")
-        if live.token_sha256 != issue.token_sha256:
+        if issue is not None and live.token_sha256 != issue.token_sha256:
             raise ApiError(code="state_conflict",
                            message="pointer token 与 live credential "
                                    "摘要不符（指针保留）")
+        digest_ref = live.token_sha256 if issue is None \
+            else issue.token_sha256
         self._liveness_gate(self._store.get_session_binding(pid), session_id)
         self._validate_bind(pid, session_id, expected_binding_version,
                             actor, actor_role)
@@ -311,7 +326,7 @@ class IdentityService:
                 mutate=lambda: self._bind_mutate(pid, session_id,
                                                  expected_binding_version,
                                                  actor, actor_role,
-                                                 issue.token_sha256))
+                                                 digest_ref))
         except _Fail as f:  # mutate 内业务拒绝壳出 CM 后转真 ApiError
             raise f.err from None
         result = dict(out.result)
@@ -598,22 +613,33 @@ class IdentityService:
     def bind_pointer(self, principal_id, session_id, pointer_file) -> dict:
         """dispatch bind 效果缝合口（Req: F382，effect_runner F341 鸭子面
         bind_pointer(pid, sid, pointer)）：worker 自名义 pointer 自证绑定。
-        expected_version CAS＝现 binding 版本（None→0）；operation_id 派生
-        pointer 摘要段（s<sha16> 目录名）——同 pointer 单一 operation 键，
-        revoke/重签生新 pointer 即新键（确定性裸键会随 pointer_file/
-        expected 漂移 idempotency_conflict 死锁，B 册 R1 同戒；
-        redispatch 随机键同理不适用于此——效果重试须键稳定）。"""
+        expected_version CAS＝现 binding 版本（None→0，_binding_version_
+        or_zero 单源）；operation_id 派生 pointer 摘要段（s<sha16> 目录
+        名）——同 pointer 单一 operation 键，revoke/重签生新 pointer 即
+        新键（确定性裸键会随 pointer_file/expected 漂移死锁，B 册 R1
+        同戒）。effect UoW 面两适配（F382 评审环 R1）：①语义拒绝统一转
+        UnrecoverableEffectError(code=api code)——frozen ApiError 不可穿
+        effect 的裸 store UoW CM（F317，实测 FrozenInstanceError）；转
+        Unrecoverable 后 _mutate 落账、重放零重执行，run failed＋task
+        blocked（blocked 可重派新 pointer 收敛，不楔 500 循环）。②
+        pointer 缺席恢复：bind 的消费在 join 面先于外层 effect 提交，
+        commit 失败/崩溃窗「指针已消费零记录」经 pointer_digest 与
+        live credential 对账补齐（仅内部缝开放；公开 session.bind 不
+        传，恒须文件证明）。"""
         pid = _v4_seg(principal_id)
         _named_session(session_id)
-        if not isinstance(pointer_file, str) or not pointer_file:
-            raise ApiError(code="invalid_argument",
-                           message="pointer_file 须非空 str")
-        binding = self._store.get_session_binding(pid)
-        version = binding["version"] if binding is not None else 0
-        return self.bind(pid, session_id, version, pointer_file, pid,
-                         "worker",
-                         "bind-pointer-"
-                         f"{os.path.basename(os.path.dirname(pointer_file))}")
+        try:
+            if not isinstance(pointer_file, str) or not pointer_file:
+                raise ApiError(code="invalid_argument",
+                               message="pointer_file 须非空 str")
+            digest = os.path.basename(os.path.dirname(pointer_file))
+            version = self._binding_version_or_zero(pid)
+            return self.bind(pid, session_id, version, pointer_file, pid,
+                             "worker", f"bind-pointer-{digest}",
+                             pointer_digest=digest[1:] if
+                             digest.startswith("s") else None)
+        except ApiError as err:  # frozen 不可穿裸 UoW CM——plain 壳外泄
+            raise UnrecoverableEffectError(str(err), code=err.code) from None
 
     def create_worker_identity(self, task_id, session_id) -> CredentialView:
         """worker_principal_for_task 稳定 id；新 session 新 secret 路径。"""

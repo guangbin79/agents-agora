@@ -637,6 +637,51 @@ class TestBindPointer(_Base):
         self._reject(lambda: self.svc.bind_pointer(pid, "ses-a", ""),
                      "invalid_argument")
 
+    def _join_svc(self):
+        """compose 生产同款：identity 走 join 代理＋专用 OperationService。"""
+        from agorad.compose_v4 import _JoinUowStore
+
+        join = _JoinUowStore(self.store)
+        return IdentityService(join, OperationService(join),
+                               home=self.home.path, clock=lambda: self.now,
+                               sessions=self.sessions)
+
+    def test_semantic_reject_crosses_effect_uow(self):  # Req: F382 评审环R1
+        # frozen ApiError 不可穿 effect 的裸 store UoW CM（F317）——
+        # bind_pointer 统一转 UnrecoverableEffectError(code=api code)
+        from agorad.access.effect_runner import UnrecoverableEffectError
+
+        pid, v = self._worker()
+        pointer = self._write_pair("z/ses-a", pid, "ses-a",
+                                   token=b"forged-token")
+        jsvc = self._join_svc()
+        with self.store.uow():  # 模拟 effect UoW 在栈（裸 store CM）
+            with self.assertRaises(UnrecoverableEffectError) as ctx:
+                jsvc.bind_pointer(pid, "ses-a", pointer)
+            self.assertEqual(ctx.exception.code, "state_conflict")
+        self.assertTrue((self.home.path / pointer).exists())  # 指针保留
+
+    def test_consume_lost_commit_retry_converges(self):  # Req: F382 评审环R1
+        # join 面「消费先于外层提交」崩窗：指针已删、绑定/记账零落——
+        # 重试经 pointer_digest 对账 live credential 收敛（不楔死）
+        pid, v = self._worker()
+        jsvc = self._join_svc()
+        try:
+            with self.store.uow():  # 模拟 effect UoW：bind 在事务内
+                jsvc.bind_pointer(pid, "ses-a", v.pointer_file)
+                raise RuntimeError("commit 前崩溃")  # 触发自然回滚
+        except RuntimeError:
+            pass
+        self.assertFalse((self.home.path / v.pointer_file).exists())  # 已消费
+        self.assertIsNone(self.store.get_session_binding(pid))  # 零绑定
+        out = jsvc.bind_pointer(pid, "ses-a", v.pointer_file)  # 重试收敛
+        self.assertEqual((out["version"], out["active"]), (1, True))
+        self.assertEqual(out["pointer_consumed"], False)  # 记账面（缺席自证）
+        self.assertEqual(
+            self.store.get_session_binding(pid)["session_id"], "ses-a")
+        auth = self.svc.authenticate(self._token_of(v), "ses-a")
+        self.assertIsNotNone(auth)  # 绑定即活
+
 
 class TestSessionShapeGate(_Base):
     def test_bind_rejects_none_and_non_str_session(self):  # Req: F321
