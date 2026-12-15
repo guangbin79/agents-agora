@@ -273,6 +273,17 @@ class TestArtifactGet(_Base):
         self.assertEqual(out["tail"], "")  # log 拒读降级空 tail 不炸面
         self.assertEqual(out["bytes"], 0)
 
+    def test_deep_nested_meta_anomaly_no_crash(self):  # Req: F373 — 评审 R2
+        raw = (b'{"phase":"verify","bytes":0,"rc":0,"m":'
+               + b'{"x":' * 4000 + b'1' + b'}' * 4000 + b'}')
+        _plant(self.root, "ag-1", "20260101T000000-verify-0001", meta_raw=raw)
+        out = self.svc.list(ROOT_ACTOR, "root")  # 深嵌套→anomaly 不炸面
+        self.assertEqual(out["items"], [])
+        self.assertTrue(any("嵌套过深" in a for a in out["anomalies"]))
+        self.assertIsNone(self.svc.get(  # get 同形 null 不崩
+            ROOT_ACTOR, "root",
+            _expected_id("ag-1/20260101T000000-verify-0001")))
+
     def test_realpath_containment_predicate(self):  # Req: F373 — root 边界
         root = pathlib.Path("/srv/root")
         self.assertTrue(_within_root(root, root / "t" / "r"))

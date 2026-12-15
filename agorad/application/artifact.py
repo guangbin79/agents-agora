@@ -177,6 +177,8 @@ class ArtifactService:
             return None, f"meta.json 不可读 {rel}: {exc}"
         except ValueError as exc:
             return None, f"meta.json 不可解析 {rel}: {exc}"
+        except (RecursionError, MemoryError):  # 评审 R2 B-F1：深嵌套/超大
+            return None, f"meta.json 嵌套过深拒读: {rel}"
         if not isinstance(meta, dict):
             return None, f"meta.json 须 JSON object: {rel}"
         return meta, None
@@ -219,10 +221,14 @@ class ArtifactService:
         created = meta.get("ended_at_ms")
         if type(created) is not int:
             created = self._clock()
-        art = Artifact(id=artifact_id(rel), type=ARTIFACT_TYPE, task_id=tid,
-                       phase=phase, result=self._result_of(meta),
-                       relative_path=rel, bytes=size,
-                       metadata=redact(meta), created_at_ms=created)
+        try:
+            art = Artifact(id=artifact_id(rel), type=ARTIFACT_TYPE,
+                           task_id=tid, phase=phase,
+                           result=self._result_of(meta), relative_path=rel,
+                           bytes=size, metadata=redact(meta),
+                           created_at_ms=created)
+        except RecursionError:  # 评审 R2：redact 深嵌套崩层归 anomaly 面
+            return None, "", f"meta 嵌套过深不可投影: {rel}"
         return art, tail, None
 
     # ---- 读取（Req: F373 get/list 与 scope 三级）----
@@ -248,7 +254,10 @@ class ArtifactService:
             art, tail, _ = self._load(tid, run_name, real, tail_bytes)
             if art is None:
                 return None  # 损形注册目录无可投影——同形 null
-            out = dataclasses.asdict(art)
+            try:
+                out = dataclasses.asdict(art)
+            except RecursionError:  # 评审 R2 B-F2：asdict 独立崩层——同形 null
+                return None
             out["tail"] = self._scrub(tail)
             return out
         return None
@@ -297,7 +306,14 @@ class ArtifactService:
             # 与二元组序不一致，逐字段比较杜绝跨任务漏项/回放
             rows = [r for r in rows if (r[0], r[1]) > (token_task, token_run)]
         page = rows[:limit]
-        return {"items": [dataclasses.asdict(a) for _, _, a in page],
+        items = []
+        for tid, run_name, a in page:
+            try:  # 评审 R2 B-F2：asdict 独立崩层——按行记账不炸面
+                items.append(dataclasses.asdict(a))
+            except RecursionError:
+                anomalies.append(
+                    f"meta 嵌套过深不可投影: {tid}/{run_name}")
+        return {"items": items,
                 "next_page_token": (f"{page[-1][0]}/{page[-1][1]}"
                                     if len(rows) > limit else None),
                 "anomalies": anomalies}
