@@ -30,6 +30,12 @@ _BOOTSTRAP_PID = "pr-root-bootstrap"
 _HEARTBEAT_MERGE_MS = 5_000  # last_contact 合并窗（Req: F321）
 
 
+class _LivenessWait(ApiError):
+    """换绑探活可等拒绝（目标 session 不 alive）——ApiError 子类作结构
+    判别子：bind_pointer 转 Recoverable（run waiting，F382 评审环 R3），
+    免 message 子串匹配的脆弱耦合；公开面 code 仍 state_conflict。"""
+
+
 class _Fail(Exception):
     """mutate 内拒绝壳：CM 内抛本壳（事务回滚），CM 外转真 ApiError。"""
     def __init__(self, err: ApiError):
@@ -222,8 +228,9 @@ class IdentityService:
             raise ApiError(code="state_conflict",
                            message="探活不可用（sessions 未注入），禁换绑")
         if not self._sessions.alive(session_id):
-            raise ApiError(code="state_conflict",
-                           message=f"目标 session 不 alive: {session_id!r}")
+            raise _LivenessWait(
+                code="state_conflict",
+                message=f"目标 session 不 alive: {session_id!r}")
         old = current["session_id"]
         if old != session_id and self._sessions.alive(old):
             raise ApiError(code="state_conflict",
@@ -625,8 +632,9 @@ class IdentityService:
         转 effect 错误型——frozen ApiError 不可穿 effect 的裸 store UoW
         CM（F317，实测 FrozenInstanceError）；SecretFileError 同壳
         （plain 但 _mutate 只认 Unrecoverable，否则 500 循环楔死）。
-        分类：version_conflict 与「目标 session 不 alive」→Recoverable
-        （重派生/可等收敛，run waiting，F341 口径）；其余（摘要不符/
+        分类：version_conflict 与换绑探活可等拒绝（_LivenessWait 结构
+        判别子，R3 免 message 子串耦合）→Recoverable（重派生/可等
+        收敛，run waiting，F341 口径）；其余（摘要不符/
         失效/占用/idempotency/坏形/过期等指针专属永久事实）→
         Unrecoverable(code=api code)——_mutate 落账重放零重执行，run
         failed＋task blocked（blocked 可重派新 pointer 收敛，不楔 500
@@ -647,9 +655,9 @@ class IdentityService:
                              pointer_digest=digest[1:] if
                              digest.startswith("s") else None)
         except ApiError as err:  # frozen 不可穿裸 UoW CM——plain 壳外泄
-            if err.code == "version_conflict" or (
-                    err.code == "state_conflict"
-                    and "不 alive" in str(err)):  # 可等/重派生——run waiting
+            if err.code == "version_conflict" or isinstance(
+                    err, _LivenessWait):  # 可等/重派生——run waiting（R3
+                # 结构判别：子类免 message 子串脆弱耦合）
                 raise RecoverableEffectError(str(err)) from None
             raise UnrecoverableEffectError(str(err),
                                            code=err.code) from None
