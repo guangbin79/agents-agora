@@ -284,6 +284,15 @@ class TestArtifactGet(_Base):
             ROOT_ACTOR, "root",
             _expected_id("ag-1/20260101T000000-verify-0001")))
 
+    def test_log_fifo_no_hang_gate(self):  # Req: F373 — 评审 R2 C-F1
+        d = _plant(self.root, "ag-1", "20260101T000000-verify-0001")
+        os.unlink(d / "output.log")
+        os.mkfifo(d / "output.log")  # 非常规文件——S_ISREG 闸拒读不挂起
+        out = self.svc.get(ROOT_ACTOR, "root",
+                           _expected_id("ag-1/20260101T000000-verify-0001"))
+        self.assertEqual(out["tail"], "")
+        self.assertEqual(out["bytes"], len(b"line-1\nline-2\n"))
+
     def test_realpath_containment_predicate(self):  # Req: F373 — root 边界
         root = pathlib.Path("/srv/root")
         self.assertTrue(_within_root(root, root / "t" / "r"))

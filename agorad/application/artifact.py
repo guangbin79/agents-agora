@@ -185,14 +185,17 @@ class ArtifactService:
 
     @staticmethod
     def _read_tail(real_run_dir, rel, tail_bytes):
-        """output.log 尾部只读：O_NOFOLLOW＋fstat 常规文件（同 meta 闸）；
-        seek(-min(tail, size))；OSError → ("", anomaly) 降级不炸面。"""
+        """output.log 尾部只读：O_NOFOLLOW＋fstat 常规文件闸（同 meta 闸
+        ——非常规文件/设备拒读，评审 R2 C-F1）；seek(-min(tail, size))；
+        OSError → ("", anomaly) 降级不炸面。"""
         log_path = real_run_dir / "output.log"
         try:
             fd = os.open(log_path, os.O_RDONLY | _NOFOLLOW | _NONBLOCK)
             with os.fdopen(fd, "rb") as f:
-                size = os.fstat(f.fileno()).st_size
-                n = min(tail_bytes, size)
+                st = os.fstat(f.fileno())
+                if not stat.S_ISREG(st.st_mode):
+                    return "", f"output.log 非常规文件拒读: {rel}"
+                n = min(tail_bytes, st.st_size)
                 if n:
                     f.seek(-n, os.SEEK_END)
                 data = f.read()
