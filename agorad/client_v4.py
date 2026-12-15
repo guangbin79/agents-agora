@@ -14,6 +14,7 @@ message.list int token 恒单页不进）；board 恰一次 task.list(view=board
 Briefing.compose/Doctor.compose 键集与 (-age_seconds,id) 排序，classification
 /age 直取 server 行，零 owner/busy/classification/state-transition 逻辑。
 """
+import http.client
 import json
 import os
 import secrets
@@ -138,8 +139,8 @@ class ClientV4:
         request_id——mutation 必带）；urlopen timeout=30；恒 Bearer，
         session_id 非 None 才发 X-Agora-Session-Id；返回完整 result/meta
         信封；HTTPError 解析 body 为失败信封抛 ClientV4Error（body 非对象
-        信封降级占位 http-<status>）；其余 OSError（URLError/超时等连接面）
-        收口 code="unreachable"（读断 HTTPException 族不属此收口）。"""
+        信封降级占位 http-<status>）；其余 OSError＋HTTPException（URLError
+        /超时/读断含 IncompleteRead）收口 code="unreachable"。"""
         rid = request_id or "rq-" + secrets.token_hex(8)
         body = json.dumps({"request_id": rid,
                            "operation_id": operation_id or rid,
@@ -175,8 +176,8 @@ class ClientV4:
                 message=err.get("message") or str(e.reason),
                 details=err.get("details"),
                 request_id=meta.get("request_id")) from None
-        except OSError as e:  # URLError/超时/读断——error 面收口单类型
-            raise ClientV4Error(  #（HTTPError 已先行捕获；评审环 B-F1）
+        except (OSError, http.client.HTTPException) as e:  # 连接面＋读断
+            raise ClientV4Error(  #（HTTPError 已先行捕获；评审环 B-F1/R2-F1）
                 status=None, code="unreachable", message=str(e),
                 details=None, request_id=None) from None
 

@@ -195,6 +195,13 @@ class _CaptureHandler(http.server.BaseHTTPRequestHandler):
         elif self.path.endswith("/boom-errstr"):  # error 键非 dict
             status, raw = 503, json.dumps({"error": "plain-str",
                                            "meta": None})
+        elif self.path.endswith("/boom-truncate"):  # Content-Length 谎报短读
+            self.send_response(200)
+            self.send_header("Content-Length", "100")
+            self.end_headers()
+            self.wfile.write(b"x" * 10)  # 提前 EOF→IncompleteRead（非 OSError）
+            self.close_connection = True
+            return
         else:
             status, raw = 200, json.dumps(
                 {"ok": True, "result": {"echo": True},
@@ -270,6 +277,13 @@ class TestWireEnvelope(unittest.TestCase):
                           cm.exception.request_id),
                          (None, "unreachable", None))
         self.assertNotIn("tk-dead", str(cm.exception))  # 异常文本零 token
+
+    def test_truncated_body_wrapped_client_v4_error(self):  # Req: F381 R2-F1
+        client = ClientV4(self.base, "tk-wire")  # 读断 EOF 形收口
+        with self.assertRaises(ClientV4Error) as cm:
+            client.call("task", "boom-truncate", {})
+        self.assertEqual((cm.exception.status, cm.exception.code),
+                         (None, "unreachable"))
 
 
 class TestClientV4RealStack(unittest.TestCase):
