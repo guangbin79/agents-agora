@@ -140,6 +140,12 @@ class TestLayering(unittest.TestCase):
                                 "agorad.verify_hygiene",
                                 "agorad.ledger_view"])  # Req: F212 搬家新家入册；Req: F215 视图装配入册
 
+    def test_v4_compose_layer(self):  # Req: F379——v4 装配层（组合根）：仅 access/application/workflows/gitstore/transport（禁 agorad.compose——AGORA_GATE_MAX_CONCURRENT 旋钮单源平移在 compose_v4，v3 删除后归一）；ApiError 经 transport 面取（禁直 import agorad.api）
+        assert_only("agorad/compose_v4.py",
+                    may_import=["agorad.access", "agorad.application",
+                                "agorad.workflows", "agorad.gitstore",
+                                "agorad.transport"])
+
     def test_v3_serverv3_layer(self):  # Req: F142——v3 传输层仅 contracts/adapter/domain＋application 服务（不 import storage/access——存储经 V3Stack 注入；board/doctor/消息形状经 adapter 翻译）；SQL 圈禁由 test_sql_confined_to_storage 自动覆盖
         assert_only("agorad/serverv3.py",
                     may_import=["agorad.domain", "agorad.contracts",

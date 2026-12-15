@@ -1,0 +1,336 @@
+"""Req: F379 — V4 生产装配栈（组合根）：P3 终态 68 动作面全接线。
+
+只做组合根：从 home 建 GitStore→服务/工作流全构造；构造期零网络监听/
+零后台线程/零 flock（GateResources 仅记路径，取锁在 acquire）。不切
+main 生产入口；依赖全构造注入（oc/gitx/clock/status_provider 可注桩）。
+
+host＝CompletionGate 生产宿主注入缝（必填关键字）：Task2 落
+ProductionCompletionHost 接 verify/integration/deliver 真效果；本单
+（F379）测试注桩——缺 host 即拒，禁缺省伪造宿主。
+
+SessionAdapter：DispatchEffectRunner/Recovery 网关鸭子面按 create(env,
+boot,model,harness) 四位置参调用（access.effect_runner 顶部契约注记），
+而 HarnessRouter.create 第三位置参是 title——直喂必错位；适配层对位
+（model/harness 转关键字），alive/inject/session/messages 直通。同一
+identity/适配器注入 IdentityService/Dispatch/Recovery/Response/Timer/
+Approval/Review 七处。
+
+status_provider 两层：构造 kwarg 只透传 P3OpsHttpV4（缺省 None＝http
+面落 system.status 完整 P3 形状）；SystemService 第三位 runtime
+provider 恒 None（缺供 None 禁伪造）——禁把 stack provider 错喂
+SystemService。
+
+V4Stack 生命周期：start() 仅 identity.bootstrap_root()（幂等）＋
+started 旗——零线程/零监听/零 flock，禁再动 registry（dispatch/
+recovery/response/completion 四 workflow 构造器已在构造期 register/
+activate）。health_tick() 扫 running 任务 dead 会话恢复（版本入
+operation id，逐任务 ApiError 竞态跳过）＋timer catch_up＋approval
+sweep 同 tick 驱动，禁时间/空闲启发。
+"""
+
+import contextlib
+import os
+import time
+
+from agorad.access.completion_gate import CompletionGate
+from agorad.access.dsh import HarnessRouter
+from agorad.access.gate_resources import GateResources
+from agorad.application.approval import ApprovalService
+from agorad.application.artifact import ArtifactService
+from agorad.application.event import EventService
+from agorad.application.identity import IdentityService
+from agorad.application.ledger import LedgerService
+from agorad.application.mailbox import MailboxService
+from agorad.application.operation import OperationService
+from agorad.application.plan import PlanService
+from agorad.application.repo import RepoService
+from agorad.application.review import ReviewService
+from agorad.application.system import SystemService
+from agorad.application.task import TaskService
+from agorad.application.timer import TimerService
+from agorad.application.wiki import WikiService
+from agorad.application.workflow import WorkflowService
+from agorad.gitstore import GitStore
+
+# ApiError 经 transport 白名单面取（compose_v4 许可域：access/application/
+# workflows/gitstore/transport——禁直 import agorad.api，架构守卫锁）
+from agorad.transport.http_v4 import ApiError, P3OpsHttpV4
+from agorad.workflows.approval import ApprovalWorkflow
+from agorad.workflows.completion import CompletionWorkflow
+from agorad.workflows.dispatch import DispatchWorkflow
+from agorad.workflows.recovery import RecoveryWorkflow
+from agorad.workflows.registry import WorkflowRegistry
+from agorad.workflows.response import ResponseWorkflow
+from agorad.workflows.timer import TimerWorkflow
+
+ROOT_PRINCIPAL_ID = (
+    "pr-root-bootstrap"  # identity.bootstrap_root 固定 pid（escalate 兜底收件人）
+)
+
+
+def gate_max_concurrent_from_env():
+    """Req: F206 F116 全局 gate 并行槽上限（同一 home 下异仓 gate 并行
+    数，AGORA_GATE_MAX_CONCURRENT 正整数）；缺省 1；坏值启动 fail-fast
+    （错误带变量名与原值，合法域可判读）。同仓并发恒 1 不可配，旋钮只
+    放宽异仓并行数。compose_v4 平移自 compose.gate_max_concurrent_from_env
+    （禁 import agorad.compose——v3 删除后本模块单源，行为零变化）。"""
+    raw = os.environ.get("AGORA_GATE_MAX_CONCURRENT", "1")
+    try:
+        v = int(raw)
+    except ValueError:
+        raise ValueError(
+            f"AGORA_GATE_MAX_CONCURRENT 须为正整数（收到 {raw!r}）"
+        ) from None
+    if v <= 0:
+        raise ValueError(f"AGORA_GATE_MAX_CONCURRENT 须为正整数（收到 {raw!r}）")
+    return v
+
+
+class SessionAdapter:
+    """create 四位置参→face 关键字对位（Req: F379）。
+
+    DispatchEffectRunner/Recovery 按 create(env,boot,model,harness) 四
+    位置参调网关，HarnessRouter.create 第三位置参是 title——适配层把
+    model/harness 归位关键字；alive/inject/session/messages 直通
+    （IdentityService 换绑闸/response 唤醒/review attestation 消费面）。"""
+
+    def __init__(self, face):
+        self._face = face
+
+    def create(self, env, boot, model=None, harness=None):
+        return self._face.create(env, boot, model=model, harness=harness)
+
+    def alive(self, session_id):
+        return self._face.alive(session_id)
+
+    def inject(self, session_id, text):
+        return self._face.inject(session_id, text)
+
+    def session(self, session_id):
+        return self._face.session(session_id)
+
+    def messages(self, session_id):
+        return self._face.messages(session_id)
+
+
+class _JoinUowStore:
+    """同线程 active uow 时 join 外层事务的 store 代理（Req: F379 组合根缝）。
+
+    Dispatch/Recovery 逐效果在 dispatch_effect/recovery_effect operation
+    的 uow 内调 identity（F341/F342 effect 管道），而真实 IdentityService
+    的 create_worker_identity/bind 各自开 uow——GitStore 单写者禁嵌套
+    （既有 workflow 测试以 FakeIdentity 掩盖此冲突）。仅对 identity（及
+    其专用 OperationService）注入本代理：同线程已有 active uow 即 join
+    （identity 写随 effect 单事务提交/回滚——「效果＋记录同事务」同语
+    义）；无 active uow 时直通原 uow。仅装配缝使用，业务服务禁仿。"""
+
+    def __init__(self, store):
+        self._store = store
+
+    def uow(self):
+        if self._store._in_uow():  # 只读谓词——join 而非嵌套
+            return contextlib.nullcontext(self._store)
+        return self._store.uow()
+
+    def __getattr__(self, name):
+        return getattr(self._store, name)
+
+
+class V4Stack:
+    """v4 全栈组合根（P3 终态面）：单实例＝单 home；零常驻线程。"""
+
+    def __init__(
+        self,
+        home,
+        *,
+        host,
+        oc=None,
+        gitx=None,
+        clock=None,
+        status_provider=None,
+        artifact_keep=50,
+    ):
+        if host is None:  # 生产宿主缝禁缺省伪造（Task2 落真件）
+            raise ValueError(
+                "host 须注入（CompletionGate 宿主缝；Task2 "
+                "ProductionCompletionHost，本单测试注桩）"
+            )
+        if home is None or not str(home).strip():
+            raise ValueError("home 须非空（AGORA_HOME 配置缺失）")
+        self.home = os.fspath(home)
+        # 旋钮先读（坏值 fail-fast 于开 journal 前任何动土——v3 compose 同位）
+        self.max_concurrent = gate_max_concurrent_from_env()
+        if (
+            isinstance(artifact_keep, bool)
+            or not isinstance(artifact_keep, int)
+            or artifact_keep <= 0
+        ):
+            raise ValueError(f"artifact_keep 须为正整数（收到 {artifact_keep!r}）")
+        self.clock = clock or (lambda: int(time.time() * 1000))
+        self.host = host
+        self.oc, self.gitx = oc, gitx
+        self.store = GitStore(os.path.join(self.home, "state"), clock=self.clock)
+        self.operations = OperationService(self.store, clock=self.clock)
+        self.gate_resources = GateResources(self.home, self.max_concurrent)
+        face = HarnessRouter(oc)
+        self.sessions = SessionAdapter(face)
+        # identity 走 join 代理＋专用 OperationService——effect uow 内真实
+        # identity 调用（create_worker_identity/bind 各自开 uow）join 外层
+        # 单事务而非嵌套（其余服务仍共享裸 store／同一 operations）
+        identity_store = _JoinUowStore(self.store)
+        self.identity = IdentityService(
+            identity_store,
+            OperationService(identity_store, clock=self.clock),
+            home=self.home,
+            clock=self.clock,
+            sessions=self.sessions,
+        )
+        self.review = ReviewService(
+            self.store, self.operations, clock=self.clock, sessions=self.sessions
+        )
+        gate = CompletionGate(
+            self.store, self.operations, gitx=gitx, host=host, clock=self.clock
+        )
+        self.registry = WorkflowRegistry(self.store, clock=self.clock)
+        self.completion = CompletionWorkflow(
+            self.registry, self.operations, self.review, gate, clock=self.clock
+        )
+        self.tasks = TaskService(
+            self.store,
+            self.operations,
+            clock=self.clock,
+            gate_state=gate.in_gate,
+            completion=self.completion,
+            ancestry=(gitx.is_ancestor if gitx is not None else None),
+            root_principal_id=ROOT_PRINCIPAL_ID,
+        )
+        self.mailbox = MailboxService(self.store, self.operations, clock=self.clock)
+        self.timer_service = TimerService(
+            self.store, self.operations, tasks=self.tasks, clock=self.clock
+        )
+        self.approval_service = ApprovalService(
+            self.store, self.operations, tasks=self.tasks, clock=self.clock
+        )
+        self.response = ResponseWorkflow(
+            self.registry,
+            self.operations,
+            identity=self.identity,
+            sessions=self.sessions,
+            clock=self.clock,
+        )
+        self.dispatch = DispatchWorkflow(
+            self.registry,
+            self.tasks,
+            self.operations,
+            gitx=gitx,
+            sessions=self.sessions,
+            identity=self.identity,
+            clock=self.clock,
+        )
+        self.recovery = RecoveryWorkflow(
+            self.registry,
+            self.tasks,
+            self.operations,
+            gitx=gitx,
+            sessions=self.sessions,
+            identity=self.identity,
+            clock=self.clock,
+        )
+        self.timer_workflow = TimerWorkflow(
+            self.store,
+            self.operations,
+            identity=self.identity,
+            sessions=self.sessions,
+            clock=self.clock,
+        )
+        self.approval_workflow = ApprovalWorkflow(
+            self.store,
+            self.operations,
+            self.approval_service,
+            identity=self.identity,
+            sessions=self.sessions,
+            clock=self.clock,
+        )
+        self.plan_service = PlanService(
+            self.store, self.operations, tasks=self.tasks, clock=self.clock
+        )
+        self.wiki_service = WikiService(self.store, self.operations, clock=self.clock)
+        self.repo_service = RepoService(self.store, self.operations, clock=self.clock)
+        self.artifact_service = ArtifactService(
+            os.path.join(self.home, "state", "gate-artifacts"),
+            self.tasks,
+            keep=artifact_keep,
+            clock=self.clock,
+        )
+        self.event_service = EventService(
+            self.store, self.operations, tasks=self.tasks, clock=self.clock
+        )
+        self.ledger_service = LedgerService(
+            self.store, self.home, self.operations, clock=self.clock
+        )
+        # runtime status provider 缺供 None 禁伪造（stack provider 只透传 http 面）
+        self.system_service = SystemService(
+            self.store, self.operations, None, clock=self.clock
+        )
+        self.workflow_service = WorkflowService(self.store)
+        self.http_app = P3OpsHttpV4(
+            service=self.identity,
+            task_service=self.tasks,
+            mailbox=self.mailbox,
+            review=self.review,
+            completion=self.completion,
+            workflow_service=self.workflow_service,
+            timer=self.timer_service,
+            approval=self.approval_service,
+            plan=self.plan_service,
+            wiki=self.wiki_service,
+            repo=self.repo_service,
+            artifact=self.artifact_service,
+            event=self.event_service,
+            ledger=self.ledger_service,
+            system=self.system_service,
+            store=self.store,
+            home=self.home,
+            status_provider=status_provider,
+            response=self.response,
+        )
+        self.started = False
+
+    def start(self):
+        """仅 bootstrap root（幂等，已有 live 原样返回）＋started 旗：
+        零线程/零监听/零 flock，禁再动 registry（workflow 构造器已在
+        构造期 register/activate）。"""
+        view = self.identity.bootstrap_root()
+        self.started = True
+        return view
+
+    def health_tick(self) -> dict:
+        """扫 tasks_v4_all 中 running 行：绑定 session 缺席（未 bind）或
+        alive 即跳过；仅 dead 才 recover（expected_version＝行版本、版本
+        入 operation id）；逐任务 try/except ApiError——竞态（窗口内终
+        态化/漂移）跳过本任务不炸整轮。timer catch_up 与 approval sweep
+        同 tick 驱动。禁时间/空闲启发。"""
+        recovered, skipped = [], []
+        for row in self.store.tasks_v4_all():
+            if row.get("state") != "running":
+                continue
+            tid = row["id"]
+            try:
+                old = self.identity.current_session(row.get("assignee_principal_id"))
+                if old is None or self.sessions.alive(old):
+                    continue
+                self.recovery.recover(
+                    tid,
+                    "session_dead",
+                    expected_version=row["version"],
+                    operation_id=f"health-{tid}-v{row['version']}",
+                )
+                recovered.append(tid)
+            except ApiError:
+                skipped.append(tid)
+        return {
+            "recovered": recovered,
+            "skipped": skipped,
+            "timer": self.timer_workflow.catch_up(),
+            "approval": self.approval_workflow.sweep(),
+        }

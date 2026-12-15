@@ -1,0 +1,422 @@
+"""Req: F379 — V4Stack 生产装配栈组合根测试。
+
+全属性装配（恰 25 属性）＋实例共享（同一 identity/sessions 适配器进
+七处；Timer/Approval tasks=tsvc；TaskService 接 gate_state/completion/
+ancestry/root principal）；http_app 终态恰 68 动作；status_provider 两
+层透传（http 面可覆盖、SystemService runtime 恒 None 禁伪造）；构造期
+零线程/零监听/零 flock/零 registry 再动；缺 home/坏旋钮/artifact_
+keep<=0 在开 journal 前拒；SessionAdapter 四位置参→关键字对位（title
+不吞 model）；health_tick 三锚（alive→零 recover、dead→恰一 run、
+未 bind→零 recover；版本入 op id；单任务 ApiError 竞态跳过不炸整
+轮）；start() 仅 bootstrap_root＋started 旗。
+"""
+
+import os
+import pathlib
+import threading
+import unittest
+from unittest import mock
+
+from agorad.api import ApiError
+from agorad.compose_v4 import (
+    ROOT_PRINCIPAL_ID,
+    SessionAdapter,
+    V4Stack,
+    gate_max_concurrent_from_env,
+)
+from agorad.model import TaskCreateSpec, WorkflowName, worker_principal_for_task
+from agorad.workflows.registry import SYSTEM_PRINCIPAL
+from tests import v3_harness as harness
+
+NOW = 1_700_000_000_000
+
+# V4Stack 属性清单（goal 断言锚：恰此 25 项全装配）
+STACK_ATTRS = (
+    "store",
+    "operations",
+    "identity",
+    "tasks",
+    "mailbox",
+    "review",
+    "registry",
+    "dispatch",
+    "response",
+    "completion",
+    "recovery",
+    "timer_service",
+    "timer_workflow",
+    "approval_service",
+    "approval_workflow",
+    "plan_service",
+    "wiki_service",
+    "repo_service",
+    "artifact_service",
+    "event_service",
+    "ledger_service",
+    "system_service",
+    "workflow_service",
+    "http_app",
+    "gate_resources",
+)
+
+
+class FakeFace:
+    """HarnessRouter 同形替身（经 oc 缝注入）：create 全参记录——title
+    槽是否吞 model 即 SessionAdapter 错位探针。"""
+
+    def __init__(self, alive_map=None):
+        self.calls = []
+        self.alive_map = dict(alive_map or {})
+
+    def create(self, env, boot, title=None, model=None, harness=None):
+        self.calls.append(
+            {
+                "env": env,
+                "boot": boot,
+                "title": title,
+                "model": model,
+                "harness": harness,
+            }
+        )
+        return "sess-new-1"
+
+    def alive(self, sid):
+        self.calls.append({"alive": sid})
+        return self.alive_map.get(sid, True)
+
+    def inject(self, sid, text):
+        self.calls.append({"inject": (sid, text)})
+        return True
+
+    def session(self, sid):
+        return {"sid": sid}
+
+    def messages(self, sid):
+        return []
+
+
+class FakeGitx:
+    """gitx 鸭子面最小替身：build_env/is_ancestor 记录即可。"""
+
+    def __init__(self):
+        self.envs = []
+
+    def build_env(self, project_dir, tid, branch=None):
+        self.envs.append((project_dir, tid))
+        return f"/envs/{tid}"
+
+    def is_ancestor(self, repo_dir, base, commit):
+        return True
+
+
+class FakeHost:
+    """gate 宿主替身（构造期零调用——效果面归 Task2 ProductionCompletionHost）。"""
+
+    def __init__(self):
+        self.calls = []
+
+    def verify_env(self, task_id, effect_id=None, **kw):
+        self.calls.append(("verify_env", task_id))
+        return "passed"
+
+
+class _StackBase(unittest.TestCase):
+    def setUp(self):
+        self.home = harness.TempAgoraHome()
+        self.addCleanup(self.home.cleanup)
+        self.face = FakeFace()
+        self.gitx = FakeGitx()
+        self.host = FakeHost()
+        self.threads_before = threading.active_count()
+        # 近真实钟（identity pointer 过期闸用真实钟——test_identity_bind 同款）
+        self.stack = V4Stack(
+            self.home.path, host=self.host, oc=self.face, gitx=self.gitx
+        )
+        self.stack.start()
+
+    def _running_task(self, tid="ag-t1", model=None, bind_sid=None, alive_map=None):
+        """running 任务＋可选 session 绑定（face 探活表同步）；返回
+        (task, scan 时行版本)——版本入 health op id 断言。"""
+        pid = worker_principal_for_task(tid)
+        with self.stack.store.uow():
+            self.stack.store.put_principal(pid, "worker")
+        proj = pathlib.Path(self.home.path) / f"proj-{tid}"
+        proj.mkdir(exist_ok=True)
+        execution = {"project_dir": str(proj)}
+        if model:
+            execution["model"] = model
+        t = self.stack.tasks.create(
+            ROOT_PRINCIPAL_ID,
+            "root",
+            TaskCreateSpec(goal="g", title="T", execution=execution),
+            f"op-{tid}",
+        )
+        self.stack.tasks.assign_for_dispatch(t.id, pid, t.version)
+        self.stack.tasks.start(pid, "worker", t.id, t.version + 1, f"op-{tid}-s")
+        if bind_sid:
+            if alive_map:
+                self.face.alive_map.update(alive_map)
+            with self.stack.store.uow():
+                self.stack.store.put_session_binding(pid, bind_sid, 1, active=True)
+        return t, self.stack.store.get_task_v4(t.id)["version"]
+
+    def _recovery_runs(self):
+        return [
+            r
+            for r in self.stack.store.workflow_runs_all()
+            if r["name"] == WorkflowName.RECOVERY.value
+        ]
+
+
+class TestAssembly(_StackBase):
+    def test_all_attributes_assembled(self):  # Req: F379
+        for name in STACK_ATTRS:
+            self.assertIsNotNone(getattr(self.stack, name), name)
+        self.assertFalse(
+            V4Stack(
+                self.home.path, host=self.host, oc=self.face, clock=lambda: NOW
+            ).started
+        )
+
+    def test_instances_shared(self):  # Req: F379——同一 identity/sessions 进七处
+        s = self.stack
+        adapter = s.identity._sessions
+        for consumer in (
+            s.dispatch,
+            s.recovery,
+            s.response,
+            s.timer_workflow,
+            s.approval_workflow,
+            s.review,
+        ):
+            self.assertIs(consumer._sessions, adapter, type(consumer))
+        for consumer in (
+            s.dispatch,
+            s.recovery,
+            s.response,
+            s.timer_workflow,
+            s.approval_workflow,
+        ):
+            self.assertIs(consumer._identity, s.identity, type(consumer))
+        # Timer/Approval 服务必须 tasks=tsvc
+        self.assertIs(s.timer_service._tasks, s.tasks)
+        self.assertIs(s.approval_service._tasks, s.tasks)
+        # TaskService 接 gate_state/completion delegate/ancestry/root principal
+        self.assertIs(s.tasks._completion, s.completion)
+        self.assertFalse(s.tasks._gate_state("ag-none"))  # gate.in_gate 面
+        self.assertEqual(s.tasks._ancestry, self.gitx.is_ancestor)
+        self.assertEqual(s.tasks._root_principal_id, ROOT_PRINCIPAL_ID)
+        # gate host 注入缝：completion._gate 即 tasks._gate_state 的宿主
+        self.assertIs(s.completion._gate._host, self.host)
+        self.assertEqual(s.completion._gate.in_gate, s.tasks._gate_state)
+        # http_app 注入面（抽查关键三）
+        self.assertIs(s.http_app._service, s.identity)
+        self.assertIs(s.http_app._system, s.system_service)
+        self.assertIs(s.http_app._response, s.response)
+        # identity 写走 join 代理（effect uow 缝），业务服务仍共享裸 store
+        self.assertIsNot(s.identity._store, s.store)
+        self.assertIs(s.identity._store._store, s.store)
+        # artifact root＝<home>/state/gate-artifacts；keep 透传
+        self.assertEqual(
+            s.artifact_service._root, pathlib.Path(s.home) / "state" / "gate-artifacts"
+        )
+        self.assertEqual(s.artifact_service._keep, 50)
+        self.assertEqual(s.gate_resources.max_concurrent, 1)
+
+    def test_catalog_68_before_task_dispatch(self):  # Req: F379
+        doc = self.stack.http_app.catalog_document()
+        self.assertEqual(doc["catalog_version"], 68)
+
+    def test_start_minimal_bootstrap_only(self):  # Req: F379
+        s = self.stack
+        self.assertTrue(s.started)
+        # 零线程/零 flock：构造后无线程增量、gate 锁目录未动土
+        self.assertEqual(threading.active_count(), self.threads_before)
+        self.assertFalse((pathlib.Path(s.home) / ".agora" / "gate").exists())
+        # bootstrap 恰一次：唯一 live root credential；幂等重放零重签
+        cred = s.store.credential_for_session(ROOT_PRINCIPAL_ID, None)
+        self.assertIsNotNone(cred)
+        s.start()
+        self.assertEqual(
+            s.store.credential_for_session(ROOT_PRINCIPAL_ID, None).version,
+            cred.version,
+        )
+        # start 禁再动 registry：active 版本表零变化
+        before = dict(s.registry._active)
+        s.start()
+        self.assertEqual(s.registry._active, before)
+        self.assertEqual(
+            set(before),
+            {
+                WorkflowName.DISPATCH,
+                WorkflowName.RECOVERY,
+                WorkflowName.RESPONSE,
+                WorkflowName.COMPLETION,
+            },
+        )
+
+    def test_status_provider_two_layers(self):  # Req: F379
+        s = self.stack
+        # 缺省：http 面落 system.status；SystemService runtime 恒 None 禁伪造
+        self.assertEqual(s.http_app.status_provider, s.system_service.status)
+        self.assertIsNone(s.system_service._status_provider)
+
+        # 显式注入：只透传 http 面，SystemService 仍 None
+        def mark():
+            return {"x": 1}
+
+        s2 = V4Stack(
+            self.home.path,
+            host=self.host,
+            oc=self.face,
+            clock=lambda: NOW,
+            status_provider=mark,
+        )
+        self.assertIs(s2.http_app.status_provider, mark)
+        self.assertIsNone(s2.system_service._status_provider)
+
+    def test_double_construction_same_home(self):  # Req: F379——装配幂等烟测
+        s2 = V4Stack(
+            self.home.path,
+            host=self.host,
+            oc=self.face,
+            gitx=self.gitx,
+            clock=lambda: NOW,
+        )
+        self.assertEqual(s2.http_app.catalog_document()["catalog_version"], 68)
+
+
+class TestFailFast(unittest.TestCase):
+    def setUp(self):
+        self.home = harness.TempAgoraHome()
+        self.addCleanup(self.home.cleanup)
+        self.host = FakeHost()
+
+    def _reject(self, **kw):
+        with self.assertRaises(ValueError):
+            V4Stack(kw.pop("home", self.home.path), host=self.host, **kw)
+        # 开 journal 前拒：state 目录零动土（无 journal.git）
+        self.assertNotIn("journal.git", os.listdir(self.home.state))
+
+    def test_missing_home(self):  # Req: F379
+        for bad in ("", "   ", None):
+            with self.assertRaises(ValueError):
+                V4Stack(bad, host=self.host)
+
+    def test_bad_knob_rejected_before_journal(self):  # Req: F379
+        for raw in ("0", "-1", "abc", "1.5"):
+            with mock.patch.dict(os.environ, {"AGORA_GATE_MAX_CONCURRENT": raw}):
+                self._reject()
+        # 合法域照常
+        with mock.patch.dict(os.environ, {"AGORA_GATE_MAX_CONCURRENT": "3"}):
+            s = V4Stack(self.home.path, host=self.host, clock=lambda: NOW)
+            self.assertEqual(s.gate_resources.max_concurrent, 3)
+
+    def test_bad_artifact_keep(self):  # Req: F379
+        for bad in (0, -1, True, 1.5, "3"):
+            self._reject(artifact_keep=bad)
+
+    def test_knob_unit(self):  # Req: F379
+        self.assertEqual(gate_max_concurrent_from_env(), 1)  # 缺省 1
+        with mock.patch.dict(os.environ, {"AGORA_GATE_MAX_CONCURRENT": "7"}):
+            self.assertEqual(gate_max_concurrent_from_env(), 7)
+        with mock.patch.dict(os.environ, {"AGORA_GATE_MAX_CONCURRENT": "x"}):
+            with self.assertRaises(ValueError) as ctx:
+                gate_max_concurrent_from_env()
+            self.assertIn("AGORA_GATE_MAX_CONCURRENT", str(ctx.exception))
+
+
+class TestSessionAdapter(unittest.TestCase):
+    def test_create_kwarg_alignment(self):  # Req: F379——title 不吞 model
+        face = FakeFace()
+        adapter = SessionAdapter(face)
+        adapter.create("/env", "boot-text", "prov/m", "dsh")
+        self.assertEqual(
+            face.calls,
+            [
+                {
+                    "env": "/env",
+                    "boot": "boot-text",
+                    "title": None,
+                    "model": "prov/m",
+                    "harness": "dsh",
+                }
+            ],
+        )
+        adapter.create("/env2", "b2")  # 缺省 None 不错位
+        self.assertIsNone(face.calls[1]["title"])
+        self.assertIsNone(face.calls[1]["model"])
+        # alive/inject/session/messages 直通
+        face.alive_map = {"sess-x": False}
+        self.assertFalse(adapter.alive("sess-x"))
+        self.assertTrue(adapter.inject("sess-x", "hi"))
+        self.assertEqual(adapter.session("sess-x"), {"sid": "sess-x"})
+        self.assertEqual(adapter.messages("sess-x"), [])
+
+
+class TestHealthTick(_StackBase):
+    def test_alive_binding_skips_recover(self):  # Req: F379
+        t, ver = self._running_task(bind_sid="sess-old", alive_map={"sess-old": True})
+        out = self.stack.health_tick()
+        self.assertEqual(out["recovered"], [])
+        self.assertEqual(self._recovery_runs(), [])
+        self.assertIsNone(
+            self.stack.store.get_operation(
+                SYSTEM_PRINCIPAL, "recovery_start", f"health-{t.id}-v{ver}"
+            )
+        )
+
+    def test_dead_binding_recovers_exactly_once(self):  # Req: F379
+        t, ver = self._running_task(
+            model="prov/m", bind_sid="sess-old", alive_map={"sess-old": False}
+        )
+        out = self.stack.health_tick()
+        self.assertEqual(out["recovered"], [t.id])
+        runs = self._recovery_runs()
+        self.assertEqual(len(runs), 1)  # 恰一 run
+        # 版本入 op id：health-<tid>-v<scan 时版本>
+        op = self.stack.store.get_operation(
+            SYSTEM_PRINCIPAL, "recovery_start", f"health-{t.id}-v{ver}"
+        )
+        self.assertIsNotNone(op)
+        # SessionAdapter 对位：model 走关键字，title 槽零污染
+        creates = [c for c in self.face.calls if "boot" in c]
+        self.assertEqual(len(creates), 1)
+        self.assertEqual(
+            (creates[0]["title"], creates[0]["model"], creates[0]["harness"]),
+            (None, "prov/m", None),
+        )
+        # 恢复后新号 alive：二轮 tick 零新增 run
+        self.stack.health_tick()
+        self.assertEqual(len(self._recovery_runs()), 1)
+
+    def test_unbound_task_skips_recover(self):  # Req: F379
+        self._running_task()  # 无绑定：current_session→None
+        out = self.stack.health_tick()
+        self.assertEqual(out["recovered"], [])
+        self.assertEqual(self._recovery_runs(), [])
+
+    def test_non_running_rows_ignored(self):  # Req: F379——只扫 running 行
+        t, _ = self._running_task()
+        row = self.stack.store.get_task_v4(t.id)
+        self.stack.tasks.cancel(
+            ROOT_PRINCIPAL_ID, "root", t.id, row["version"], "op-cancel"
+        )
+        out = self.stack.health_tick()
+        self.assertEqual(out["recovered"], [])
+
+    def test_api_error_race_skips_single_task(self):  # Req: F379
+        t1, _ = self._running_task(
+            tid="ag-r1", bind_sid="sess-old", alive_map={"sess-old": False}
+        )
+        t2, _ = self._running_task(
+            tid="ag-r2", bind_sid="sess-old", alive_map={"sess-old": False}
+        )
+        err = ApiError(code="state_conflict", message="窗口内终态化")
+        with mock.patch.object(
+            self.stack.recovery, "recover", side_effect=[err, {"task": t2, "run": None}]
+        ):
+            out = self.stack.health_tick()  # 不炸整轮
+        # task id 随机——扫描序不定：恰一任务吃了 ApiError、另一任务照常恢复
+        self.assertEqual(set(out["skipped"]) | set(out["recovered"]), {t1.id, t2.id})
+        self.assertFalse(set(out["skipped"]) & set(out["recovered"]))
