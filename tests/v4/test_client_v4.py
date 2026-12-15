@@ -141,6 +141,22 @@ class TestDiscoverPointerChain(unittest.TestCase):
         with self.assertRaises(ValueError) as cm:  # token 文件缺席点名
             discover(home=home)
         self.assertIn("bootstrap/absent.token", str(cm.exception))
+        for bad in ("/etc/hostname", "a/../../etc/hostname",
+                    "bootstrap\\win.path", "./rel.token"):
+            (home / ".agora" / "root.json").write_text(json.dumps(
+                {"version": 1, "principal_id": "pr-x", "session_id": None,
+                 "role": "root", "token_file": bad}), encoding="utf-8")
+            with self.assertRaises(ValueError) as cm:  # F321 同款禁用段闸
+                discover(home=home)  #（评审环 R1 C1：绝对/..段拒）
+            self.assertIn("root.json", str(cm.exception))
+
+    def test_token_trailing_whitespace_stripped(self):  # Req: F381 评审环R1 C2
+        home = self.sandbox / "h-ws"
+        home.mkdir()
+        _fabricate(home, 4700)
+        (home / _View.token_file).write_text(_TOKEN + "\r\n",
+                                             encoding="utf-8")
+        self.assertEqual(discover(home=home)["token"], _TOKEN)  # strip 后合法
 
     def test_session_id_passthrough_and_home_relative_token(self):  # Req: F381
         home = self.sandbox / "h-sess"
@@ -169,10 +185,18 @@ class _CaptureHandler(http.server.BaseHTTPRequestHandler):
         _CAPTURED.append(
             {"headers": {k.lower(): v for k, v in self.headers.items()},
              "body": body})
-        payload = json.dumps({"ok": True, "result": {"echo": True},
-                              "meta": {"request_id": body.get("request_id"),
-                                       "replayed": False}}).encode()
-        self.send_response(200)
+        if self.path.endswith("/boom-scalar"):  # JSON 非 dict 失败体
+            status, raw = 503, "null"
+        elif self.path.endswith("/boom-errstr"):  # error 键非 dict
+            status, raw = 503, json.dumps({"error": "plain-str",
+                                           "meta": None})
+        else:
+            status, raw = 200, json.dumps(
+                {"ok": True, "result": {"echo": True},
+                 "meta": {"request_id": body.get("request_id"),
+                          "replayed": False}})
+        payload = raw.encode()
+        self.send_response(status)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(payload)))
         self.end_headers()
@@ -191,8 +215,8 @@ class TestWireEnvelope(unittest.TestCase):
             ("127.0.0.1", 0), _CaptureHandler)
         threading.Thread(target=self.server.serve_forever,
                          daemon=True).start()
+        self.addCleanup(self.server.server_close)  # LIFO＝先 shutdown 后 close
         self.addCleanup(self.server.shutdown)
-        self.addCleanup(self.server.server_close)
         self.base = f"http://127.0.0.1:{self.server.server_address[1]}"
 
     def test_bearer_always_session_header_conditional(self):  # Req: F381
@@ -225,6 +249,23 @@ class TestWireEnvelope(unittest.TestCase):
         self.assertEqual((body["request_id"], body["operation_id"]),
                          ("rq-x", "op-y"))
 
+    def test_non_envelope_bodies_degrade_not_attributeerror(self):  # Req: F381
+        client = ClientV4(self.base, "tk-wire")  # 评审环 R1（A-F1/ocr/B-F2）
+        for path in ("task", "boom-scalar"), ("task", "boom-errstr"):
+            with self.assertRaises(ClientV4Error) as cm:
+                client.call(*path)
+            self.assertEqual((cm.exception.status, cm.exception.code),
+                             (503, "http-503"))
+
+    def test_connection_refused_wrapped_client_v4_error(self):  # Req: F381
+        client = ClientV4("http://127.0.0.1:1", "tk-dead")  # 评审环 R1 B-F1
+        with self.assertRaises(ClientV4Error) as cm:  # 端口 1 拒连（本机 RST）
+            client.call("task", "list", {})
+        self.assertEqual((cm.exception.status, cm.exception.code,
+                          cm.exception.request_id),
+                         (None, "unreachable", None))
+        self.assertNotIn("tk-dead", str(cm.exception))  # 异常文本零 token
+
 
 class TestClientV4RealStack(unittest.TestCase):
     """真生产路径夹具（照 test_server_v4.py:144-176）：真 F380 工件＋真账本。"""
@@ -245,31 +286,36 @@ class TestClientV4RealStack(unittest.TestCase):
         patcher = mock.patch("agorad.serverv4.make_server_v4", _spy)
         patcher.start()
         self.addCleanup(patcher.stop)
-        done = threading.Event()
+        box["error"] = None
 
         def _serve():
-            with redirect_stdout(out):
-                serve_forever_v4(self.stack, 0, health_interval=300,
-                                 timer_interval=30)
-            done.set()
+            try:  # 线程死因入盒（READY 前死≠空转 30s 无诊断）
+                with redirect_stdout(out):
+                    serve_forever_v4(self.stack, 0, health_interval=300,
+                                     timer_interval=30)
+            except BaseException as e:  # noqa: BLE001 ——夹具诊断面
+                box["error"] = e
 
         thread = threading.Thread(target=_serve, daemon=True)
         thread.start()
-        deadline = time.time() + 30
-        while time.time() < deadline and READY not in out.getvalue():
-            time.sleep(0.05)
-        self.assertIn(READY, out.getvalue(), out.getvalue())
-        line = next(l for l in out.getvalue().splitlines() if READY in l)
-        self.port = int(line.split("port=")[1].split()[0])
-        self.client = ClientV4(**discover(self.home))
 
-        def _cleanup():
+        def _cleanup():  # 断言失败路径也收口（先注册先保底）
             server = box.get("server")
             if server is not None:
                 server.shutdown()  # serve_forever 退出→finally 收 server/store
             thread.join(timeout=10)
             self.stack.store.close()  # 幂等 no-op——goal 钦定显式收口
         self.addCleanup(_cleanup)
+        deadline = time.time() + 30
+        while (time.time() < deadline and READY not in out.getvalue()
+               and thread.is_alive()):
+            time.sleep(0.05)
+        line = next((l for l in out.getvalue().splitlines() if READY in l),
+                    None)
+        self.assertIsNotNone(line, f"serve 线程未就绪/夭折: {box['error']!r} "
+                                   f"{out.getvalue()!r}")
+        self.port = int(line.split("port=")[1].split()[0])
+        self.client = ClientV4(**discover(self.home))
 
     def _mk_tasks(self, n):
         for i in range(n):

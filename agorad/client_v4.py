@@ -30,8 +30,9 @@ _ROOT_KEYS = {"version", "principal_id", "session_id", "role", "token_file"}
 
 
 class ClientV4Error(Exception):
-    """v4 失败信封投影：status/code/message/details/request_id 保留——
-    异常文本恒 message（token 只在 Authorization 头，永不入异常文本）。"""
+    """v4 失败信封投影＋连接面收口（status=None/code="unreachable"）：
+    code/message/details/request_id 保留——异常文本恒 message（token 只在
+    Authorization 头，永不入异常文本）。"""
 
     def __init__(self, status, code, message, details, request_id):
         super().__init__(message)
@@ -73,11 +74,22 @@ def _gated_json(path, keys, what):
     return raw
 
 
+def _safe_rel(path):
+    """home 相对路径闸（F321 _safe_rel 本地复刻）：非空 str、禁绝对路径
+    /..段/空段/反斜杠——client 侧无白名单推导面，取同款禁用段硬闸。"""
+    if (not isinstance(path, str) or not path
+            or os.path.isabs(path) or "\\" in path):
+        raise ValueError(f"路径须为 home 相对（禁绝对/反斜杠）: {path!r}")
+    if any(p in ("", ".", "..") for p in path.split("/")):
+        raise ValueError(f"路径段含禁用段（禁 .、..、空段）: {path!r}")
+    return path
+
+
 def discover(home=None):
     """读真 F380 工件：service.json 恰七键且 backend=="v4"（v3 形状即抛并
     点名文件）；root.json 恰五键 descriptor，token 取 home 相对
-    root["token_file"]（无 .agora/ 前缀假设），零 v3 root.token 回退。
-    返回 {base_url,token,session_id}。"""
+    root["token_file"]（无 .agora/ 前缀假设；F321 同款禁用段闸），零 v3
+    root.token 回退。返回 {base_url,token,session_id}。"""
     root_dir = Path(_resolve_home(home))
     service_path = root_dir / ".agora" / "service.json"
     service = _gated_json(service_path, _SERVICE_KEYS, "service.json")
@@ -86,17 +98,20 @@ def discover(home=None):
                          f"{service_path}")
     descriptor = _gated_json(root_dir / ".agora" / "root.json", _ROOT_KEYS,
                              "root.json")
-    token_file = descriptor["token_file"]
-    if not isinstance(token_file, str) or not token_file:
-        raise ValueError(f"root.json token_file 非法: "
-                         f"{root_dir / '.agora' / 'root.json'}")
+    try:  # 值语义闸：绝对/..段可把任意本地文件内容变外发凭据（评审环 C1）
+        token_file = _safe_rel(descriptor["token_file"])
+    except ValueError as e:
+        raise ValueError(f"root.json token_file 非法（{e}）: "
+                         f"{root_dir / '.agora' / 'root.json'}") from None
     token_path = root_dir / token_file
     try:
-        token = token_path.read_text(encoding="utf-8")
+        token = token_path.read_text(encoding="utf-8").strip()
     except OSError as e:
         raise ValueError(f"credential token 文件不可读: {token_path}"
                          f"（root.json token_file={token_file!r}；{e}）"
                          ) from None
+    # strip 后空＝空白文件；尾换行残迹同收（尾换行使 Bearer 头病态、token
+    # 整串入 http.client 异常文本——评审环 R1 C2；token_urlsafe 无空白零漂移）
     if not token:
         raise ValueError(f"credential token 文件为空: {token_path}")
     url = service["url"]
@@ -120,7 +135,9 @@ class ClientV4:
         """canonical envelope {request_id,operation_id,params}（op 缺省回退
         request_id——mutation 必带）；urlopen timeout=30；恒 Bearer，
         session_id 非 None 才发 X-Agora-Session-Id；返回完整 result/meta
-        信封；HTTPError 解析 body 为失败信封抛 ClientV4Error。"""
+        信封；HTTPError 解析 body 为失败信封抛 ClientV4Error（body 非对象
+        信封降级占位 http-<status>）；其余 OSError（URLError/超时/读断）
+        收口 code="unreachable"。"""
         rid = request_id or "rq-" + secrets.token_hex(8)
         body = json.dumps({"request_id": rid,
                            "operation_id": operation_id or rid,
@@ -140,9 +157,15 @@ class ClientV4:
             with urllib.request.urlopen(req, timeout=30) as resp:
                 return json.loads(resp.read().decode("utf-8"))
         except urllib.error.HTTPError as e:
-            try:  # 失败信封投影；body 非信封（代理 HTML 等）降级占位
-                raw = json.loads(e.read().decode("utf-8"))
-                err, meta = raw.get("error") or {}, raw.get("meta") or {}
+            try:  # 失败信封投影；body 非对象信封（代理 HTML/JSON 数组标量
+                raw = json.loads(e.read().decode("utf-8"))  # /error 非字典）
+                if not isinstance(raw, dict):  # 一律降级占位（评审环 A-F1）
+                    raw = {}
+                err, meta = raw.get("error"), raw.get("meta")
+                if not isinstance(err, dict):
+                    err = {}
+                if not isinstance(meta, dict):
+                    meta = {}
             except (ValueError, OSError):
                 err, meta = {}, {}
             raise ClientV4Error(
@@ -150,6 +173,10 @@ class ClientV4:
                 message=err.get("message") or str(e.reason),
                 details=err.get("details"),
                 request_id=meta.get("request_id")) from None
+        except OSError as e:  # URLError/超时/读断——error 面收口单类型
+            raise ClientV4Error(  #（HTTPError 已先行捕获；评审环 B-F1）
+                status=None, code="unreachable", message=str(e),
+                details=None, request_id=None) from None
 
     def all_pages(self, resource, action, params=None):
         """逐页收拢 items（keyset 分页）：仅字符串 page token——重复即
