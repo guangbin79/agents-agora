@@ -101,9 +101,9 @@ mkdir -p "$OC_DIR"
 if [ -n "$PKG" ]; then
   MCP_CMD='["agora-mcp"]'
 else
-  MCP_CMD="$(python3 -c 'import json,sys;print(json.dumps([sys.argv[1],sys.argv[2]]))' python3 "$REPO/agora_mcp.py")"
+  MCP_CMD="$(python3 -c 'import json,sys;print(json.dumps([sys.argv[1],sys.argv[2]]))' python3 "$REPO/agora_mcp_v4.py")"  # Req: F384 入口翻 v4 壳
 fi
-python3 - "$OC_DIR/opencode.json" "$REPO/agora_mcp.py" "$AGORA_HOME" "$MCP_CMD" <<'PY'
+python3 - "$OC_DIR/opencode.json" "$REPO/agora_mcp_v4.py" "$AGORA_HOME" "$MCP_CMD" <<'PY'
 import json, sys
 from pathlib import Path
 p, mcp_py, home = (Path(a) for a in sys.argv[1:4])

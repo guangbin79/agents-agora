@@ -151,12 +151,34 @@ chk "agorad.service 在位含 Restart=on-failure/StartLimit 60s3 刹车/RestartS
 chk "agorad.path 在位含 PathExists+PathModified/Unit/WantedBy 关键字段 (ag-3ee03d)" bash -c 'f="$1/.config/systemd/user/agorad.path"; grep -qx "PathExists=%h/.local/state/opencode/service.json" "$f" && grep -qx "PathModified=%h/.local/state/opencode/service.json" "$f" && grep -qx "Unit=agorad.service" "$f" && grep -qx "WantedBy=default.target" "$f"' _ "$H1"
 chk "systemctl 调用序（reload<disable<enable）＋agorad disabled/path enabled 形态（shim 模拟）(ag-3ee03d)" bash -c 'l="$1"; r="$(grep -nxe "--user daemon-reload" "$l" | head -1 | cut -d: -f1)"; d="$(grep -nxe "--user disable agorad" "$l" | head -1 | cut -d: -f1)"; e="$(grep -nxe "--user enable --now agorad.path" "$l" | head -1 | cut -d: -f1)"; [ -n "$r" ] && [ "$r" -lt "$d" ] && [ "$d" -lt "$e" ] && [ ! -L "$2/.config/systemd/user/default.target.wants/agorad.service" ] && [ -L "$2/.config/systemd/user/default.target.wants/agorad.path" ]' _ "$A1/.sysctl-calls.log" "$H1"
 
-chk "MCP 注册 agora＋指向本仓壳 (Req: F1)" python3 -c '
+chk "MCP 注册 agora＋指向本仓 v4 壳 (Req: F384)" python3 -c '
 import json, sys
 cfg = json.load(open(sys.argv[1]))
 a = cfg["mcp"]["agora"]
 assert a["type"] == "local", a
-assert a["command"][1] == sys.argv[2], a' "$OCJ" "$REPO/agora_mcp.py"
+assert a["command"][1] == sys.argv[2], a' "$OCJ" "$REPO/agora_mcp_v4.py"
+
+chk "v4 壳 service.json 发现运行时探针：initialize/tools/list (Req: F384)" python3 - "$A1" "$REPO/agora_mcp_v4.py" <<'PY'
+import json, os, re, subprocess, sys
+env = {k: v for k, v in os.environ.items() if k != "AGORAD_URL"}
+env["AGORA_HOME"] = sys.argv[1]
+feed = "\n".join(json.dumps(f) for f in (
+    {"jsonrpc": "2.0", "id": 1, "method": "initialize",
+     "params": {"protocolVersion": "2024-11-05"}},
+    {"jsonrpc": "2.0", "id": 2, "method": "tools/list"})) + "\n"
+p = subprocess.run([sys.executable, sys.argv[2]], input=feed,
+                   capture_output=True, text=True, env=env, timeout=30)
+out = [json.loads(l) for l in p.stdout.splitlines() if l.strip()]
+assert len(out) == 2 and all("result" in o for o in out), \
+    f"frames={p.stdout[:400]} stderr={p.stderr[:200]}"
+assert out[0]["result"]["serverInfo"]["name"] == "agora-mcp-v4", p.stdout[:200]
+tools = out[1]["result"]["tools"]
+names = {t["name"] for t in tools}
+assert tools and "system_status" in names, sorted(names)[:5]
+shape = re.compile(r"[a-z][a-z0-9]*(_[a-z][a-z0-9]*)+")  # resource_action 形（action 可 snake，零计数钉死）
+assert all(shape.fullmatch(n) for n in names), \
+    sorted(n for n in names if not shape.fullmatch(n))[:5]
+PY
 
 chk "插件复制 index.ts (Req: F1)" cmp -s "$REPO/agora-plugin/index.ts" "$H1/.config/opencode/plugins/agora/index.ts"
 chk "插件复制 core/lift.ts (Req: F176)"  cmp -s "$REPO/agora-plugin/core/lift.ts"  "$H1/.config/opencode/plugins/agora/core/lift.ts"
@@ -193,8 +215,9 @@ chk "install 稳定日志在位含 ready 行（不随 install 清理，gt-e38e41
 chk "install 稳定日志 0600（gt-e38e41）" [ "$(stat -c %a "$A1/.agora/install-agorad.log")" = 600 ]
 chk "日志不留 root 牌行（取牌即抹，gt-e38e41）" bash -c '! grep -q "^AGORA_ROOT_TOKEN: " "$1/.agora/install-agorad.log"' _ "$A1"
 chk "agorad 载荷随装（lift 独立安装解析位，Req: F4）" [ -f "$A1/.agora/agorad/main.py" ]
-chk "载荷含子包（漏包＝ModuleNotFoundError，Req: F4）" bash -c '
-for f in access/oc.py access/gitx.py gitstore.py compose.py serverv3.py; do
+chk "载荷含子包（漏包＝ModuleNotFoundError，Req: F4；v4 面三件 Req: F384，勿钉 client_v4.py——F381 在飞）" bash -c '
+for f in access/oc.py access/gitx.py gitstore.py compose.py serverv3.py \
+         compose_v4.py serverv4.py access/completion_host.py; do
   [ -f "$1/.agora/agorad/$f" ] || exit 1
 done
 [[ -z "$(find "$1/.agora/agorad" -name "__pycache__")" ]]' _ "$A1"

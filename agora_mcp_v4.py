@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """agora_mcp_v4 — API v4 MCP stdio 薄代理（Req: F323）。
 
-仅 stdlib＋agorad.api.errors.ERROR_MCP 单源；HTTP 薄代理（AGORAD_URL 注入，
-零 service.json 零生产、无 sleep 工具/重试退避）。stdio 按行 JSON-RPC：
+仅 stdlib＋agorad.api.errors.ERROR_MCP 单源；HTTP 薄代理（AGORAD_URL 注入
+优先，缺席时 service.json 自动发现——恰七键且 backend=="v4" 才收，
+fail-closed；无 sleep 工具/重试退避）。stdio 按行 JSON-RPC：
 initialize/tools/list/tools/call；params._meta.agora={token,session_id}
 带外鉴权（调用前剥离）；structuredContent 回完整信封；服务端 error.code→
 ERROR_MCP 单源映射，timeout/unavailable 由本壳映射 -32000；无永久工具
@@ -18,6 +19,7 @@ import uuid
 from agorad.api.errors import ERROR_MCP
 
 PROTOCOL_VERSION = "2024-11-05"
+_VERSION = "1.0.0"  # Req: F384 对齐 pyproject 单源（同 serverv4 字面量防再漂移）
 _TIMEOUT_S = 10
 _SHELL_CODES = {"timeout": -32000, "unavailable": -32000}
 
@@ -30,11 +32,42 @@ class _RpcError(Exception):
         self.data = data
 
 
+def _home():
+    # shortcut: home 解析是 v4 第三份副本（main.py/client_v4 同式），F381 合并后统一
+    env = os.environ.get("AGORA_HOME")
+    if env:
+        return env
+    try:
+        with open(os.path.expanduser("~/.agora-home"), encoding="utf-8") as f:
+            first = f.readline().strip()
+        if first:
+            return first
+    except OSError:
+        pass
+    return os.path.expanduser("~/.agents-agora-plaza")
+
+
 def _url():
     base = os.environ.get("AGORAD_URL", "").rstrip("/")
-    if not base:
-        raise _RpcError(-32603, "AGORAD_URL 未注入（v4 壳零生产回退）")
-    return base
+    if base:
+        return base
+    # Req: F384 service.json 自动发现：恰七键且 backend=="v4" 才收（fail-closed，
+    # 不读 root.json/token_file——鉴权恒走 _meta.agora 带外）；每调重读＝daemon 换口自愈
+    path = os.path.join(_home(), ".agora", "service.json")
+    try:
+        with open(path, encoding="utf-8") as f:
+            doc = json.load(f)
+    except (OSError, ValueError) as e:
+        raise _RpcError(-32603, f"服务发现失败：{path} 不可读（{e}）"
+                                "——agorad 未运行或 AGORA_HOME 指错；"
+                                "可改注入 AGORAD_URL") from None
+    if not (isinstance(doc, dict) and set(doc) == {
+            "backend", "api_version", "url", "port", "pid", "version",
+            "started_at_ms"} and doc["backend"] == "v4"):
+        raise _RpcError(-32603, f"{path} 非 v4 service.json"
+                                "（须恰七键且 backend==\"v4\"）"
+                                "——请升级/重启 agorad 后重试") from None
+    return str(doc["url"]).rstrip("/")
 
 
 def _http(method, path, payload=None, token=None, session_id=None):
@@ -156,7 +189,7 @@ def _dispatch(method, params):
                 "capabilities": {"tools": {"listChanged": False}},
                 "serverInfo": {"name": "agora-mcp-v4",
                                "title": "agora",
-                               "version": "4.0.0"}}
+                               "version": _VERSION}}
     if method == "tools/list":
         return _tools_document(_fetch_catalog())
     if method == "tools/call":

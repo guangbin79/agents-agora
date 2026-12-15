@@ -7,9 +7,9 @@ import re
 import unittest
 from pathlib import Path
 
+import agora_mcp_v4
 import agorad.installer
 import agorad.main
-import agora_mcp
 import board_tui
 
 REPO = Path(__file__).resolve().parent.parent
@@ -34,8 +34,12 @@ class PyprojectContractTest(unittest.TestCase):
         ＝main 装配引 serverv3，恒字面量对齐防再漂移）。"""
         from agorad import serverv3
         self.assertEqual(serverv3._VERSION, "1.0.0")
+        from agorad import serverv4  # Req: F380 M1
+        self.assertEqual(serverv4._VERSION, "1.0.0")
         import agora_mcp
         self.assertEqual(agora_mcp._VERSION, "1.0.0")
+        import agora_mcp_v4  # Req: F384
+        self.assertEqual(agora_mcp_v4._VERSION, "1.0.0")
 
     def test_installer_dist_name_matches_pyproject(self):
         # Req: F192——agora-install 运行时 dist 查找与 pyproject name 同源（防再漂移）；
@@ -51,10 +55,12 @@ class PyprojectContractTest(unittest.TestCase):
         for line in (
             'agorad = "agorad.main:main"',
             'agora-board = "board_tui:main"',
-            'agora-mcp = "agora_mcp:main"',
+            'agora-mcp = "agora_mcp_v4:main"',  # Req: F384 入口翻 v4 壳
             'agora-install = "agorad.installer:main"',
+            'py-modules = ["board_tui", "agora_mcp", "agora_mcp_v4"]',  # Req: F384 v4 壳随 wheel（agora_mcp 终删单再删）
         ):
             self.assertIn(line, self.text)  # Req: F31
+        self.assertNotIn('agora-mcp = "agora_mcp:main"', self.text)  # Req: F384 负锁：v3 入口不再注册
 
     def test_data_files_keys(self):
         for key in (
@@ -94,7 +100,7 @@ class PyprojectContractTest(unittest.TestCase):
         缺件，文本级 F176 锁盲区）。"""
         listed = re.findall(r'"(agora-plugin/[^"\n]+\.ts)"', self.text)
         mf = (REPO / "MANIFEST.in").read_text(encoding="utf-8")
-        for pruned in re.findall(r"^prune (\S+)", mf, re.M):
+        for pruned in re.findall(r"^prune (\S+)", mf, re.MULTILINE):
             prefix = pruned.rstrip("/") + "/"
             for path in listed:
                 if path.startswith(prefix):
@@ -105,10 +111,10 @@ class PyprojectContractTest(unittest.TestCase):
 
 
 class EntryPointsTest(unittest.TestCase):
-    """四 entry callable 可导入（Req: F31）。"""
+    """四 entry callable 可导入（Req: F31；agora-mcp 指向 v4 壳 Req: F384）。"""
 
     def test_entries_callable(self):
-        for mod in (agorad.main, agora_mcp, board_tui, agorad.installer):
+        for mod in (agorad.main, agora_mcp_v4, board_tui, agorad.installer):
             self.assertTrue(callable(mod.main), mod.__name__)
 
 

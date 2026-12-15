@@ -13,14 +13,14 @@ dynamic = ["version"]
 [project.scripts]
 agorad = "agorad.main:main"
 agora-board = "board_tui:main"
-agora-mcp = "agora_mcp:main"
+agora-mcp = "agora_mcp_v4:main"
 agora-install = "agorad.installer:main"
 
 [tool.setuptools.dynamic]
 version = { attr = "agorad.main._VERSION" }
 
 [tool.setuptools]
-py-modules = ["board_tui", "agora_mcp"]
+py-modules = ["board_tui", "agora_mcp", "agora_mcp_v4"]  # agora_mcp 终删单再删（Req: F384）
 
 [tool.setuptools.packages.find]
 include = ["agorad*"]
