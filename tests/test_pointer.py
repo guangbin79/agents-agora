@@ -3,7 +3,6 @@
 指针＝~/.agora-home 单行纯文本（Path.home() 认 HOME，测试沙箱化），桥 MCP 配置
 env → 无 env 组件统一发现；指针空白/换行 trim。
 """
-import json
 import os
 import subprocess
 import sys
@@ -12,7 +11,6 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-import board_tui
 from agorad.main import env_config
 
 REPO = Path(__file__).resolve().parent.parent
@@ -142,28 +140,8 @@ class PointerTest(unittest.TestCase):
         pointer = self.home / ".agora-home"
         self.assertEqual(pointer.read_text(encoding="utf-8"), str(plaza) + "\n")
 
-    # ---- c/d) board_tui.discover 同链 ----
-
-    def test_board_discover_pointer_trimmed(self):
-        # Req: gt-32c051
-        p = self.tmp / "plaza-p"
-        (p / ".agora").mkdir(parents=True)
-        (p / ".agora" / "service.json").write_text(json.dumps({"port": 1}), encoding="utf-8")
-        (p / ".agora" / "root.token").write_text("tok\n", encoding="utf-8")
-        self._pointer(f"  {p}  \n\n")
-        with mock.patch.dict(os.environ, {"HOME": str(self.home)}):
-            os.environ.pop("AGORA_HOME", None)
-            base, token = board_tui.discover()
-        self.assertEqual(base, "http://127.0.0.1:1")
-        self.assertEqual(token, "tok")
-
-    def test_board_discover_env_over_pointer(self):
-        # Req: gt-32c051
-        self._pointer(str(self.tmp / "plaza-p") + "\n")
-        with mock.patch.dict(os.environ, {"AGORA_HOME": str(self.tmp / "plaza-e"),
-                                          "HOME": str(self.home)}):
-            with self.assertRaises(OSError):  # env 胜出→指针未读→plaza-e 无账本文件
-                board_tui.discover()
+    # ---- c/d) board_tui.discover 两例已退役（F383：v3 discover 整支删除，
+    #      v4 指针链接位锚＝tests/v4/test_client_v4.py）----
 
 
 if __name__ == "__main__":

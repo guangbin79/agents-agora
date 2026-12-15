@@ -1,6 +1,7 @@
-"""T8 board_tui 模型层契约：build_rows 渲染模型＋handle_key 键位（纯函数，F10/F5）。
-
-curses 壳薄不可测，smoke 走 `--selftest` 一帧渲染（stub agorad 真进程）。
+"""board_tui v4 数据面契约（Req: F383）：build_rows 渲染模型＋handle_key
+键位（纯函数）＋client_v4 注入数据面（鸭子假 client，真栈契约归 F381
+test_client_v4 与 Task8）。curses 壳薄不可测，smoke 走 `--selftest` 一帧
+渲染（stub agorad 真 v4 信封进程）。
 """
 import fcntl
 import http.server
@@ -18,28 +19,69 @@ import termios
 import threading
 import time
 import types
+import typing
 import unittest
 import unittest.mock
 from pathlib import Path
 
 import board_tui
-from board_tui import (Action, Row, _flat, _row_text, build_rows, clamp_view,
-                       detail_page, doctor_page, draw_board, draw_page,
-                       handle_key, load_board, rel_time, run, session_titles,
-                       try_alarm, try_cancel, try_nudge)
+from board_tui import (
+    Action,
+    Row,
+    _flat,
+    _row_text,
+    build_rows,
+    clamp_view,
+    detail_page,
+    doctor_page,
+    draw_board,
+    draw_page,
+    handle_key,
+    load_board,
+    rel_time,
+    run,
+    session_titles,
+    try_cancel,
+    try_escalate,
+    try_nudge,
+)
 
 ROOT = Path(__file__).resolve().parent.parent
 NOW = 1000.0
 
 
-def trow(state="running", disp="main", worker="w1", title="目标", last_seen=940.0):
-    return {"title": title, "state": state, "dispatcher_sid": disp,
-            "worker_sid": worker, "created": 0.0, "last_seen": last_seen,
-            "chain_depth": 1, "fail_streak": 0}
+def trow(state="running", owner="pr-root", assignee="pr-w1", title="目标",
+         updated_at_ms=940_000, tid="t1", **kw):
+    """v4 summary 行形（tests/v4/test_read_model.py SUMMARY_KEYS 投影）。"""
+    t = {"id": tid, "state": state, "title": title, "owner_principal_id": owner,
+         "assignee_principal_id": assignee, "created_at_ms": 0,
+         "updated_at_ms": updated_at_ms, "project_dir": None, "model": None,
+         "delivery": None, "waiting_on": None}
+    t.update(kw)
+    return t
+
+
+def buckets(active=(), attention=(), done=(), merged=(), cancelled=()):
+    """服务端五键桶（TaskProjection.board_summary 键位顺序）。"""
+    return {"active": list(active), "attention": list(attention),
+            "done": list(done), "merged": list(merged),
+            "cancelled": list(cancelled)}
+
+
+def esc_msg(tid="t1", kind="escalate"):
+    """真实 v4 escalate 记录形（TaskService.escalate 写入面，
+    agorad/application/task.py system 通道 escalate 消息——词表真源）。"""
+    return {"id": "msg-" + tid, "sequence": 1, "channel": "system",
+            "kind": kind, "task_id": tid, "repo": None,
+            "from_principal_id": "pr-system", "to_principal_id": "pr-root",
+            "body": f"escalate：任务 {tid} 需 owner 处置", "tag": None,
+            "created_at_ms": 940_000, "wake": True}
 
 
 def snap(**tasks):
-    return {"tasks": tasks, "chain": list(tasks)}
+    """load_board 产物形：tasks/chain/parents/buckets/sessions。"""
+    return {"tasks": tasks, "chain": list(tasks), "parents": {},
+            "buckets": buckets(), "sessions": {}}
 
 
 def model(rows=(), sel=0, **kw):
@@ -55,148 +97,173 @@ def task_rows(rows):
     return [r for r in rows if r.kind == "task"]
 
 
+class Envelope(Exception):
+    """v4 失败信封形（鸭子 ClientV4Error：code/message/details）。"""
+
+    def __init__(self, code, message, details=None):
+        super().__init__(message)
+        self.code, self.message, self.details = code, message, details
+
+
+class FakeClient:
+    """鸭子类型 v4 client：记录取数序列，回 v4 形 {result: …} 信封。
+    results 值＝信封 dict／Exception（抛出）／callable(params)（动态）。"""
+
+    def __init__(self, results=None, base_url="http://127.0.0.1:1"):
+        self.calls = []
+        self._results = dict(results or {})
+        self.base_url = base_url
+
+    def call(self, resource, action, params=None, **kw):
+        self.calls.append((resource, action, params))
+        out = self._results[(resource, action)]
+        if isinstance(out, Exception):
+            raise out
+        return out(params) if callable(out) else out
+
+    def board(self):
+        return self.call("task", "list", {"view": "board"})["result"]
+
+    def doctor(self):
+        self.calls.append(("doctor",))
+        return self._results[("doctor",)]
+
+
+def board_env(items, bkts=None, forest=None):
+    """v4 board 信封：task.list(view=board) 恰 {items,next_page_token,
+    summary}（summary＝buckets/forest/counts）。"""
+    if forest is None:
+        forest = [{"id": t.get("id"), "children": []} for t in items]
+    return {"result": {"items": items, "next_page_token": None,
+                       "summary": {"buckets": bkts if bkts is not None
+                                   else buckets(), "counts": {},
+                                   "forest": forest}}}
+
+
+def std_results(extra=None, items=None, bkts=None, forest=None, bindings=()):
+    """run() 全帧缺省信封组：board＋session 绑定＋escalate 单页。"""
+    r = {("task", "list"): board_env(items if items is not None else [trow()],
+                                    bkts=bkts, forest=forest),
+         ("session", "list"): {"result": {"bindings": list(bindings)}},
+         ("message", "list"): {"result": {"items": [esc_msg()],
+                                          "next_page_token": None}}}
+    r.update(extra or {})
+    return r
+
+
+def task_wire(state="running", **kw):
+    """v4 task.get wire（TaskResource 键集）。"""
+    t = {"id": "t1", "version": 3, "state": state, "title": "目标",
+         "goal": "g", "owner_principal_id": "pr-root",
+         "assignee_principal_id": "pr-w1", "after": [], "project_dir": None,
+         "target_branch": None, "model": None, "group": None,
+         "review_policy": {"mode": "verify_only", "policy_version": 1},
+         "verify": {}, "delivery": {}, "created_at_ms": 0,
+         "updated_at_ms": 0, "harness": None, "req_id": None,
+         "parent_task_id": None, "create_operation_id": None,
+         "cancel_state": None, "cancel_reason": None,
+         "completion_result": None, "waiting_on": None}
+    t.update(kw)
+    return t
+
+
 class TestBuildRows(unittest.TestCase):
-    def test_chain_tree_indent(self):  # Req: F10
-        s = snap(t1=trow(disp="main", worker="w1"),
-                 t2=trow(disp="w1", worker="w2"),
-                 t3=trow(disp="w2", worker="w3"))
+    def test_chain_tree_indent(self):  # Req: F10/F383
+        s = snap(t1=trow(), t2=trow(), t3=trow())
+        s["parents"] = {"t2": "t1", "t3": "t2"}  # forest 拍平映射
         rows = build_rows(s, [], now=NOW, expanded={"t1", "t2"})  # 全展开看缩进
         self.assertEqual([(r.tid, r.depth) for r in task_rows(rows)],
                          [("t1", 0), ("t2", 1), ("t3", 2)])
 
-    def test_in_gate_done_shows_verifying(self):  # Req: F54
-        s = snap(t1=trow("done"), t2=dict(trow("done"), in_gate=True))
-        st = {r.tid: r.state for r in task_rows(build_rows(s, [], now=NOW))}
-        self.assertEqual(st, {"t1": "done", "t2": "done·验证中"})
+    def test_five_bucket_rows_server_keys(self):  # Req: F383
+        """桶行＝服务端五键 active/attention/done/merged/cancelled 配中文
+        标签，键位顺序跟服务端；计数恒服务端口径（零本地分类兜底）。"""
+        s = snap(t1=trow())
+        s["buckets"] = buckets(active=["a1", "a2", "a3", "a4", "a5"],
+                               attention=["n1"], done=["d1"],
+                               merged=["m1", "m2"], cancelled=["c1"])
+        buckets_ = [r for r in build_rows(s, [], now=NOW) if r.kind == "bucket"]
+        self.assertEqual([r.title for r in buckets_],
+                         ["1 在飞 5", "2 需关注 1", "3 已完成 1",
+                          "4 已合并 2", "5 已取消 1"])
 
-    def test_awaiting_external_shows_handoff_not_merged(self):  # Req: F101
-        """external handoff 驻留态独立显示＋commit/base 可见——不误判 merged
-        （着色域仍在飞）。"""
-        d = {"mode": "external_branch", "status": "awaiting_external",
-             "commit": "a1b2c3d4e5", "base": "9f8e7d6c5b", "attempt": 2}
-        s = snap(t1=trow("done"), t2=dict(trow("done"), delivery=d))
-        rows = {r.tid: r for r in task_rows(build_rows(s, [], now=NOW))}
-        self.assertEqual(rows["t1"].state, "done")
-        self.assertEqual(rows["t2"].state, "done·待外部")
-        self.assertEqual(rows["t2"].note, "@a1b2c3d←9f8e7d6#2")  # handoff 事实列
-        self.assertEqual(rows["t2"].domain, "fly")  # 不按 merged 着色
-        text = _row_text(rows["t2"])
-        self.assertIn("done·待外部", text)
-        self.assertIn("@a1b2c3d←9f8e7d6#2", text)
-
-    def test_five_bucket_rows(self):  # Req: F10
-        s = snap(t1=trow("merged"), t2=trow("closed"), t3=trow("verify_failed"),
-                 t4=trow("reopened"), t5=trow("dispatched"), t6=trow("done"),
-                 t7=trow("blocked"), t8=trow("cancelled"), t9=trow("todo"))
-        buckets = [r for r in build_rows(s, [], now=NOW) if r.kind == "bucket"]
-        self.assertEqual([r.title for r in buckets],
-                         ["1 Merged 2", "2 In-flight 5", "3 Failed 0",
-                          "4 Blocked 1", "5 Cancelled 1"])
-
-    def test_color_domain_verify_failed_reopened_in_flight(self):  # Req: F10
-        s = snap(t1=trow("verify_failed"), t2=trow("reopened"), t3=trow("running"),
-                 t4=trow("merged"), t5=trow("blocked"), t6=trow("cancelled"))
+    def test_color_domain_from_server_bucket_members(self):  # Req: F383
+        """_domain 着色按服务端桶成员查（TUI 零分类逻辑）。"""
+        s = snap(t1=trow(tid="t1"), t2=trow(tid="t2"), t3=trow(tid="t3"),
+                 t4=trow(tid="t4"), t5=trow(tid="t5"))
+        s["buckets"] = buckets(active=["t1"], attention=["t2"],
+                               done=["t3"], merged=["t4"], cancelled=["t5"])
         dom = {r.tid: r.domain for r in task_rows(build_rows(s, [], now=NOW))}
-        self.assertEqual(dom, {"t1": "fly", "t2": "fly", "t3": "fly",
-                               "t4": "merged", "t5": "blocked", "t6": "gone"})
+        self.assertEqual(dom, {"t1": "fly", "t2": "blocked", "t3": "fly",
+                               "t4": "merged", "t5": "gone"})
 
-    def test_bucket_failed_delivery_matches_server(self):  # Req: ag-419ad3
-        """客户端 _bucket 与 adapter.buckets 对齐：blocked＋
-        delivery.status=failed→失败（不再错显 Blocked 桶）。"""
-        b = board_tui._bucket
-        self.assertEqual(b({"state": "blocked", "delivery": {
-            "status": "failed"}}), "失败")
-        self.assertEqual(b({"state": "blocked"}), "阻塞")  # 无 delivery 键
-        self.assertEqual([b({"state": s, "delivery": None})
-                          for s in ("blocked", "merged", "cancelled",
-                                    "running")],
-                         ["阻塞", "已合并", "已取消", "在飞"])
-        self.assertEqual(board_tui._domain(
-            {"state": "blocked", "delivery": {"status": "failed"}}),
-            "blocked")  # 失败桶沿用 blocked 色
-        # 本地计数兜底端到端：失败条目归失败桶
-        s = snap(t1=dict(trow("blocked"), delivery={"status": "failed"}),
-                 t2=trow("blocked"))
-        buckets = [r.title for r in build_rows(s, [], now=NOW)
-                   if r.kind == "bucket"]
-        self.assertEqual(buckets, ["1 Merged 0", "2 In-flight 0",
-                                   "3 Failed 1", "4 Blocked 1",
-                                   "5 Cancelled 0"])
-
-    def test_f125_note_priority_escalate_wait_artifact(self):  # Req: F125 A7/H
-        """note 列最小产物观测：escalate > wait > art 优先；
-        gate artifact 显示 art:<phase>:<rc>（rc 必须保留）。"""
-        art = {"path": "state/gate-artifacts/t3/x", "phase": "verify", "rc": 1}
-        ga = dict(trow("done"), in_gate=True, gate_artifact=art)
-        s = snap(t1=dict(trow(), waiting_on="t9", gate_artifact=art),
-                 t2=dict(trow(), waiting_on="t9"),
-                 t3=ga)
-        ev = [{"event": "escalate", "task": "t1", "kind": "quality"}]
+    def test_note_priority_escalate_over_wait(self):  # Req: F125/F383
+        """note 列：escalate > wait；v4 无 in_gate/gate_artifact 投影
+        （dropped 记 F383）。"""
+        s = snap(t1=dict(trow(), waiting_on="t9"),
+                 t2=dict(trow(), waiting_on="t9"))
+        ev = [esc_msg("t1")]
         rows = {r.tid: r for r in task_rows(build_rows(s, ev, now=NOW))}
-        self.assertEqual(rows["t1"].note, "quality")  # escalate 最高
-        self.assertEqual(rows["t2"].note, "wait:t9")  # wait 压过 art
-        self.assertEqual(rows["t3"].note, "art:verify:1")
-        self.assertIn("art:verify:1", _row_text(rows["t3"]))  # rc 可见
-        # runner_exception 产物 rc=None：显示 '-' 不泄漏 Python None 字面量
-        none_rc = dict(trow("done"), in_gate=True,
-                       gate_artifact={"path": "p/a", "phase": "verify",
-                                      "rc": None})
-        rows = {r.tid: r for r in task_rows(
-            build_rows(snap(t4=none_rc), [], now=NOW))}
-        self.assertEqual(rows["t4"].note, "art:verify:-")
+        self.assertEqual(rows["t1"].note, "escalate")  # escalate 最高
+        self.assertEqual(rows["t2"].note, "wait:t9")   # wait 次之
 
-    def test_escalate_events_four_kinds_highlight(self):  # Req: F5
-        ev = [{"event": "escalate", "task": "t1", "kind": "quality"},
-              {"event": "escalate", "task": "t1", "kind": "dispatcher-dead"},
-              {"event": "escalate", "task": "t2", "kind": "stalled"},  # F5 僵态提醒
-              {"event": "dispatched", "task": "t1"},          # 非升级不亮
-              {"event": "escalate", "task": "t2", "kind": "no-such-kind"}]
-        rows = build_rows(snap(t1=trow(), t2=trow()), ev, now=NOW)
+    def test_done_row_note_projects_waiting_on_only(self):  # Req: F383
+        """done 行 note 投影 waiting_on；classification 不入 TUI（v4
+        summary 行无 classification 键，SUMMARY_KEYS 钉死——F383 记修正）。"""
+        s = snap(t1=dict(trow("done"), waiting_on="t9"))
+        s["buckets"] = buckets(done=["t1"])
+        rows = {r.tid: r for r in task_rows(build_rows(s, [], now=NOW))}
+        self.assertEqual(rows["t1"].note, "wait:t9")
+        self.assertNotIn("class", rows["t1"].note)
+
+    def test_escalate_messages_highlight(self):  # Req: F5/F383
+        """system/escalate 单页消息按 kind 过滤：仅 escalate 亮；非升级
+        kind 与板外任务不亮；kind 词表＝esc_msg 真源钉死。"""
+        ev = [esc_msg("t1"), esc_msg("t1"),
+              esc_msg("t2"),
+              esc_msg("t1", kind="note"),          # 非 escalate 不亮
+              esc_msg("t9")]                        # 板外任务不亮
+        rows = build_rows(snap(t1=trow(tid="t1"), t2=trow(tid="t2")),
+                          ev, now=NOW)
         events = [r for r in rows if r.kind == "event"]
         self.assertEqual([r.note for r in events],
-                         ["quality", "dispatcher-dead", "stalled"])
-        # F269 新收编三类：账本实存 70 unpublished／2 external-stale 曾不亮
-        ev2 = [{"event": "escalate", "task": "t1", "kind": k}
-               for k in ("zombie", "external-stale", "unpublished")]
-        rows = build_rows(snap(t1=trow()), ev2, now=NOW)
-        events = [r for r in rows if r.kind == "event"]
-        self.assertEqual([r.note for r in events],
-                         ["zombie", "external-stale", "unpublished"])
+                         ["escalate", "escalate", "escalate"])
         self.assertTrue(all(r.domain == "warn" for r in events))
         self.assertEqual(events[0].tid, "t1")  # 紧随其任务行
 
-    def test_last_seen_relative(self):  # Req: F5
+    def test_last_seen_relative(self):  # Req: F5/F383
         self.assertEqual(rel_time(None, NOW), "-")
         self.assertEqual(rel_time(NOW - 5, NOW), "5s")
         self.assertEqual(rel_time(NOW - 90, NOW), "1m")
         self.assertEqual(rel_time(NOW - 7200, NOW), "2h")
         self.assertEqual(rel_time(NOW - 172800, NOW), "2d")
-        s = snap(t1=trow(last_seen=940.0))
-        self.assertEqual(task_rows(build_rows(s, [], now=NOW))[0].last_seen, "1m")
+        s = snap(t1=trow(updated_at_ms=940_000))
+        self.assertEqual(task_rows(build_rows(s, [], now=NOW))[0].last_seen,
+                         "1m")  # updated_at_ms/1000 喂 rel_time
 
-    def test_task_line_fixed_columns(self):  # Req: F10
-        s = snap(t1=trow(last_seen=NOW - 5), t2=trow(last_seen=None))
+    def test_task_line_fixed_columns(self):  # Req: F10/F383
+        s = snap(t1=trow(updated_at_ms=int(NOW * 1000) - 5000),
+                 t2=trow(updated_at_ms=None))
         s["tasks"]["t1"]["project_dir"] = "/home/u/r1"
         s["tasks"]["t2"]["project_dir"] = "/home/u/r2"
         lines = [_row_text(r) for r in task_rows(build_rows(s, [], now=NOW))]
         self.assertEqual(lines[0].index("r1"), lines[1].index("r2"))  # repo 列起点与 last_seen 宽度无关
         c1 = lines[1].index("r2")
-        self.assertEqual(lines[1][c1 - 7:c1 - 2], "-    ")  # 缺失 last_seen 定宽 5
+        self.assertEqual(lines[1][c1 - 7:c1 - 2], "-    ")  # 缺失 updated 定宽 5
 
-    def test_buckets_server_global_and_local_fallback(self):  # Req: gt-6def73
-        s = {"tasks": {"t1": trow("merged")}, "chain": ["t1"],
-             "buckets": {"已合并": ["t1", "t9"], "在飞": ["t2"], "失败": [],
-                         "阻塞": [], "已取消": []}}
-        buckets = [r for r in build_rows(s, [], now=NOW) if r.kind == "bucket"]
-        self.assertEqual([r.title for r in buckets],
-                         ["1 Merged 2", "2 In-flight 1", "3 Failed 0",
-                          "4 Blocked 0", "5 Cancelled 0"])  # 服务端全局口径（含本地 tasks 外的 t9）
+    def test_buckets_server_global_counts(self):  # Req: gt-6def73/F383
+        """桶计数恒服务端全局口径（含本地 tasks 外的 t9）；本地兜底分支
+        已删除（F383）。"""
+        s = snap(t1=trow("merged", tid="t1"))
+        s["buckets"] = buckets(merged=["t1", "t9"])
+        buckets_ = [r for r in build_rows(s, [], now=NOW) if r.kind == "bucket"]
+        self.assertEqual([r.title for r in buckets_],
+                         ["1 在飞 0", "2 需关注 0", "3 已完成 0",
+                          "4 已合并 2", "5 已取消 0"])
 
-    def test_forest_multi_root_default_folded(self):  # Req: gt-6def73
-        s = {"tasks": {"A": trow(disp="main", worker="wa"),
-                       "B": trow(disp="other", worker="wb"),
-                       "A1": trow(disp="wa", worker="wa1")},
-             "chain": ["A", "B", "A1"]}  # forest 序：根层 A、B 两棵树
+    def test_forest_multi_root_default_folded(self):  # Req: gt-6def73/F383
+        s = snap(A=trow(tid="A"), B=trow(tid="B"), A1=trow(tid="A1"))
+        s["parents"] = {"A1": "A"}
         rows = build_rows(s, [], now=NOW)  # 默认折叠只显所有根行
         self.assertEqual([r.tid for r in task_rows(rows)], ["A", "B"])
         rows = build_rows(s, [], now=NOW, expanded={"A"})
@@ -213,12 +280,13 @@ class TestBuildRows(unittest.TestCase):
         repo = {r.tid: r.repo for r in task_rows(build_rows(s, [], now=NOW))}
         self.assertEqual(repo["t2"], "")  # 缺失空串
 
-    def test_detail_page_shows_project_dir(self):  # Req: gt-6def73
-        d = {"task": dict(trow(), project_dir="/home/u/myrepo"), "events": []}
+    def test_detail_page_shows_project_dir(self):  # Req: gt-6def73/F383
+        d = {"task": task_wire(project_dir="/home/u/myrepo"), "history": []}
         self.assertIn("project_dir: /home/u/myrepo", detail_page(d))
 
     def test_filter_substring(self):  # Req: F10
-        s = snap(t1=trow(title="登录页"), t2=trow(title="支付网关", state="blocked"),
+        s = snap(t1=trow(title="登录页"), t2=trow(title="支付网关",
+                                                 state="blocked"),
                  t3=trow(title="账务"))
         rows = build_rows(s, [], filt="支付", now=NOW)
         self.assertEqual([r.tid for r in task_rows(rows)], ["t2"])
@@ -226,46 +294,49 @@ class TestBuildRows(unittest.TestCase):
         rows = build_rows(s, [], filt="t3", now=NOW)
         self.assertEqual([r.tid for r in task_rows(rows)], ["t3"])
 
-    def test_bucket_view_filters_by_shared_mapping(self):  # Req: gt-6a26e5
-        s = snap(t1=trow("merged"), t2=trow("closed"), t3=trow("verify_failed"),
-                 t4=trow("blocked"), t5=trow("cancelled"))
-        rows = build_rows(s, [], now=NOW, bucket="已合并")
-        self.assertEqual([r.tid for r in task_rows(rows)],
-                         ["t1", "t2"])  # merged+closed 都归"已合并"视图
+    def test_bucket_view_filters_by_server_members(self):  # Req: gt-6a26e5/F383
+        s = snap(t1=trow(tid="t1"), t2=trow(tid="t2"), t3=trow(tid="t3"),
+                 t4=trow(tid="t4"))
+        s["buckets"] = buckets(merged=["t1", "t2"], active=["t3"],
+                               cancelled=["t4"])
+        rows = build_rows(s, [], now=NOW, bucket="merged")
+        self.assertEqual([r.tid for r in task_rows(rows)], ["t1", "t2"])
         self.assertEqual([r.tid for r in task_rows(
-            build_rows(s, [], now=NOW, bucket="在飞"))], ["t3"])
+            build_rows(s, [], now=NOW, bucket="active"))], ["t3"])
         self.assertEqual([r.tid for r in task_rows(
-            build_rows(s, [], now=NOW, bucket="阻塞"))], ["t4"])
-        self.assertEqual([r.tid for r in task_rows(
-            build_rows(s, [], now=NOW, bucket="已取消"))], ["t5"])
+            build_rows(s, [], now=NOW, bucket="cancelled"))], ["t4"])
 
-    def test_bucket_view_and_filter_overlap(self):  # Req: gt-6a26e5
-        s = snap(t1=trow(title="登录页"), t2=trow(title="登录重试", state="blocked"),
-                 t3=trow(title="账务", state="blocked"))
-        rows = build_rows(s, [], filt="登录", now=NOW, bucket="阻塞")  # AND：桶∩文本
-        self.assertEqual([r.tid for r in task_rows(rows)], ["t2"])
+    def test_bucket_view_and_filter_overlap(self):  # Req: gt-6a26e5/F383
+        s = snap(t1=trow(title="登录页"), t2=trow(title="登录重试"),
+                 t3=trow(title="账务"))
+        s["buckets"] = buckets(attention=["t2", "t3"])
+        rows = build_rows(s, [], filt="登录", now=NOW, bucket="attention")
+        self.assertEqual([r.tid for r in task_rows(rows)], ["t2"])  # AND
 
-    def test_bucket_view_keeps_counts_and_marks_active(self):  # Req: gt-6a26e5
-        s = snap(t1=trow("merged"), t2=trow("running"), t3=trow("blocked"))
-        rows = build_rows(s, [], now=NOW, bucket="在飞")   # 计数行不受视图切换影响
+    def test_bucket_view_keeps_counts_and_marks_active(self):  # Req: gt-6a26e5/F383
+        s = snap(t1=trow(tid="t1"), t2=trow(tid="t2"), t3=trow(tid="t3"))
+        s["buckets"] = buckets(merged=["t1"], active=["t2"], attention=["t3"])
+        rows = build_rows(s, [], now=NOW, bucket="active")  # 计数行不受视图切换影响
         self.assertEqual([r.title for r in rows if r.kind == "bucket"],
-                         ["1 Merged 1", "*2 In-flight 1", "3 Failed 0",
-                          "4 Blocked 1", "5 Cancelled 0"])
+                         ["*1 在飞 1", "2 需关注 1", "3 已完成 0",
+                          "4 已合并 1", "5 已取消 0"])
         rows = build_rows(s, [], now=NOW)
         self.assertEqual([r.title for r in rows if r.kind == "bucket"],
-                         ["1 Merged 1", "2 In-flight 1", "3 Failed 0",
-                          "4 Blocked 1", "5 Cancelled 0"])
+                         ["1 在飞 1", "2 需关注 1", "3 已完成 0",
+                          "4 已合并 1", "5 已取消 0"])
 
-    def test_bucket_view_penetrates_fold(self):  # Req: gt-6a26e5
-        s = snap(A=trow(disp="main", worker="wa"),
-                 A1=trow(disp="wa", worker="wa1", state="merged"))
-        rows = build_rows(s, [], now=NOW, bucket="已合并")  # 折叠下命中深层同行
+    def test_bucket_view_penetrates_fold(self):  # Req: gt-6a26e5/F383
+        s = snap(A=trow(tid="A"), A1=trow(tid="A1"))
+        s["parents"] = {"A1": "A"}
+        s["buckets"] = buckets(merged=["A1"])
+        rows = build_rows(s, [], now=NOW, bucket="merged")  # 折叠下命中深层同行
         self.assertEqual([r.tid for r in task_rows(rows)], ["A1"])
 
 
 class TestHandleKey(unittest.TestCase):
-    ROWS = [Row("bucket", title="在飞 1", domain="bucket"),
-            Row("task", "t1", 0, "running", "目标", "ses-9", "1m", "", "fly")]
+    ROWS: typing.ClassVar[list] = [
+        Row("bucket", title="在飞 1", domain="bucket"),
+        Row("task", "t1", 0, "running", "目标", "ses-9", "1m", "", "fly")]
 
     def test_motion_jk_gG_clamped(self):  # Req: F10
         m = model(self.ROWS, sel=0)
@@ -283,7 +354,8 @@ class TestHandleKey(unittest.TestCase):
 
     def test_jk_skip_bucket_headers(self):  # Req: F10
         rows = self.ROWS + [Row("bucket", title="失败 0", domain="bucket"),
-                            Row("task", "t2", 0, "failed", "二", "ses-8", "2m", "", "fail")]
+                            Row("task", "t2", 0, "failed", "二", "ses-8",
+                                "2m", "", "fly")]
         m = model(rows, sel=1)
         handle_key(m, "j")                 # 越过"失败"桶头直达 t2
         self.assertEqual(m["sel"], 3)
@@ -298,7 +370,7 @@ class TestHandleKey(unittest.TestCase):
         rows = [Row("bucket", title=f"桶 {i} 0", domain="bucket")
                 for i in range(5)] + [
                 Row("task", "t1", 0, "running", "目标", "ses-9", "1m", "", "fly"),
-                Row("task", "t2", 0, "done", "二", "ses-8", "2m", "", "done")]
+                Row("task", "t2", 0, "done", "二", "ses-8", "2m", "", "fly")]
         m = model(rows, sel=5)             # 首个任务行
         handle_key(m, "k")                 # 上方全为桶头：原地不动，不停桶头
         self.assertEqual(m["sel"], 5)
@@ -319,10 +391,19 @@ class TestHandleKey(unittest.TestCase):
         self.assertEqual((a.op, m["view"]), ("back", "board"))
         self.assertEqual(handle_key(model(self.ROWS, sel=0), "\n").op, "noop")
 
-    def test_l_tail_lowercase(self):  # Req: F132
+    def test_l_tail_lowercase(self):  # Req: F132/F383
         m = model(self.ROWS, sel=1)
         a = handle_key(m, "l")
-        self.assertEqual((a.op, a.arg), ("tail", "ses-9"))
+        self.assertEqual((a.op, a.arg), ("tail", "ses-9"))  # arg＝会话绑定 sid
+        self.assertEqual(m["view"], "tail")
+
+    def test_l_without_binding_enters_tail_with_none_arg(self):  # Req: F383
+        """无会话绑定也进 tail 页（降级提示行由 run 渲染），arg＝None。"""
+        m = model([Row("bucket", title="在飞 1", domain="bucket"),
+                   Row("task", "t1", 0, "running", "目标", None, "1m",
+                       "", "fly")], sel=1)
+        a = handle_key(m, "l")
+        self.assertEqual((a.op, a.arg), ("tail", None))
         self.assertEqual(m["view"], "tail")
         self.assertEqual(handle_key(model(self.ROWS, sel=0), "l").op, "noop")
 
@@ -337,7 +418,7 @@ class TestHandleKey(unittest.TestCase):
         self.assertEqual(handle_key(m, "q").op, "quit")
 
     def test_p_and_P_prompt_selected_task(self):  # Req: F73
-        """p 直发默认自检；P 进自定义输入，Enter 带 arg、Esc 清空取消。"""
+        """p 直发内置 nudge；P 进自定义输入，Enter 带 arg、Esc 清空取消。"""
         m = model(self.ROWS, sel=1)
         self.assertEqual(handle_key(m, "p"),
                          Action("nudge", "t1", None))
@@ -398,10 +479,11 @@ class TestHandleKey(unittest.TestCase):
         self.assertEqual(handle_key(m, "P").op, "noop")
         self.assertIs(m.get("prompt"), False)
 
-    def test_bang_alarm_selected_task(self):  # Req: F77
-        """! 手动拍僵选中任务；桶头/全屏页不武装（p/P 同款守卫）。"""
+    def test_bang_escalate_selected_task(self):  # Req: F77/F383
+        """! 手动升级选中任务（try_alarm 更名 try_escalate 随迁）；桶头/
+        全屏页不武装（p/P 同款守卫）。"""
         m = model(self.ROWS, sel=1)
-        self.assertEqual(handle_key(m, "!"), Action("alarm", "t1", None))
+        self.assertEqual(handle_key(m, "!"), Action("escalate", "t1", None))
         self.assertEqual(handle_key(model(self.ROWS, sel=0), "!").op, "noop")
         self.assertEqual(
             handle_key(model(self.ROWS, sel=1, view="detail"), "!").op,
@@ -461,17 +543,17 @@ class TestHandleKey(unittest.TestCase):
         self.assertEqual(handle_key(m, "v").op, "noop")  # z 已成折叠键，另取未知键
         self.assertEqual(m["sel"], 1)
 
-    def test_digit_keys_toggle_bucket_view(self):  # Req: gt-6a26e5
+    def test_digit_keys_toggle_bucket_view(self):  # Req: gt-6a26e5/F383
         m = model(self.ROWS, sel=1)
         a = handle_key(m, "2")
-        self.assertEqual((a.op, m["bucket"]), ("apply", "在飞"))
+        self.assertEqual((a.op, m["bucket"]), ("apply", "attention"))
         handle_key(m, "2")                 # 同键再按恢复全量
         self.assertIsNone(m["bucket"])
         handle_key(m, "5")
-        self.assertEqual(m["bucket"], "已取消")
+        self.assertEqual(m["bucket"], "cancelled")
         handle_key(m, "0")                 # 0＝项目分组模式开关（不清桶，可叠加）
         self.assertIs(m["proj"], True)
-        self.assertEqual(m["bucket"], "已取消")
+        self.assertEqual(m["bucket"], "cancelled")
         handle_key(m, "0")
         self.assertIs(m["proj"], False)    # 再按 0 退出分组模式
         self.assertEqual(handle_key(model(self.ROWS, sel=1, view="detail"), "2").op,
@@ -563,12 +645,11 @@ class TestClampView(unittest.TestCase):
 class TestFoldTree(unittest.TestCase):
     """链树折叠＋DFS 聚簇：链 [A,B,A1,B1,A2]（A1 子 A、A2 子 A1、B1 子 B）。"""
 
-    def _chain(self):  # Req: F10
-        return snap(A=trow(disp="main", worker="wa"),
-                    B=trow(disp="main", worker="wb"),
-                    A1=trow(disp="wa", worker="wa1"),
-                    B1=trow(disp="wb", worker="wb1"),
-                    A2=trow(disp="wa1", worker="wa2"))
+    def _chain(self):  # Req: F10/F383
+        s = snap(A=trow(tid="A"), B=trow(tid="B"), A1=trow(tid="A1"),
+                 B1=trow(tid="B1"), A2=trow(tid="A2"))
+        s["parents"] = {"A1": "A", "A2": "A1", "B1": "B"}
+        return s
 
     def test_dfs_cluster_order(self):  # Req: F10
         rows = build_rows(self._chain(), [], now=NOW, expanded={"A", "A1", "B"})
@@ -586,6 +667,13 @@ class TestFoldTree(unittest.TestCase):
         rows = build_rows(s, [], now=NOW, expanded={"A", "A1"})
         self.assertEqual([r.tid for r in task_rows(rows)],
                          ["A", "A1", "A2", "B"])  # B 未展开，B1 仍隐
+
+    def test_cycle_bounded_via_parent_map(self):  # Req: F10/F383
+        """环兜底不动：parents 环有界（显式栈＋seen），不触递归上限。"""
+        s = snap(x=trow(tid="x"), y=trow(tid="y"))
+        s["parents"] = {"x": "y", "y": "x"}
+        rows = build_rows(s, [], now=NOW, expanded={"x", "y"})
+        self.assertEqual([r.tid for r in task_rows(rows)], ["x", "y"])
 
     def test_z_toggles_expanded_in_place(self):  # Req: F10
         rows = [Row("bucket", title="在飞 1", domain="bucket"),
@@ -609,11 +697,10 @@ class TestFoldTree(unittest.TestCase):
         rows = build_rows(self._chain(), [], filt="A2", now=NOW)  # 折叠＋命中深层
         self.assertEqual([r.tid for r in task_rows(rows)], ["A2"])
 
-    def test_deep_chain_no_recursion_limit(self):  # Req: F10
+    def test_deep_chain_no_recursion_limit(self):  # Req: F10/F383
         n = 1500
-        s = {"tasks": {f"t{i}": trow(disp="main" if i == 0 else f"w{i - 1}",
-                                     worker=f"w{i}") for i in range(n)},
-             "chain": [f"t{i}" for i in range(n)]}
+        s = snap(**{f"t{i}": trow(tid=f"t{i}") for i in range(n)})
+        s["parents"] = {f"t{i}": f"t{i - 1}" for i in range(1, n)}
         rows = build_rows(s, [], now=NOW, expanded=set())
         self.assertEqual([r.tid for r in task_rows(rows)], ["t0"])  # 折叠只显根
         rows = build_rows(s, [], now=NOW, expanded=set(s["tasks"]))
@@ -624,15 +711,15 @@ class TestGroupMode(unittest.TestCase):
     """0 键项目分组视图＋z 组展开＋Z 全折全展（Req: gt-46ceb0）。"""
 
     def _snap(self):
-        return {"tasks": {
-            "a1": dict(trow(disp="main", worker="wa"), project_dir="/u/alpha",
-                       created=1.0),
-            "a2": dict(trow(disp="wa", worker="wa2"), project_dir="/u/alpha",
-                       created=3.0),          # a2 子 a1：组内保持 forest 近序
-            "b1": dict(trow(disp="main", worker="wb"), project_dir="/u/beta",
-                       created=2.0),
-            "n1": dict(trow(), created=9.0),  # 缺 project_dir 归 "?" 组
-        }, "chain": ["a1", "a2", "b1", "n1"]}
+        s = snap(a1=dict(trow(tid="a1"), project_dir="/u/alpha",
+                         created_at_ms=1),
+                 a2=dict(trow(tid="a2"), project_dir="/u/alpha",
+                         created_at_ms=3),
+                 b1=dict(trow(tid="b1"), project_dir="/u/beta",
+                         created_at_ms=2),
+                 n1=dict(trow(tid="n1"), created_at_ms=9))
+        s["parents"] = {"a2": "a1"}          # a2 子 a1：组内保持 forest 近序
+        return s
 
     def test_group_headers_only_sorted_by_latest_created(self):  # Req: gt-46ceb0
         rows = build_rows(self._snap(), [], now=NOW, group=True)  # 缺省全折叠
@@ -675,18 +762,20 @@ class TestGroupMode(unittest.TestCase):
         self.assertEqual(handle_key(model(rows, sel=1, view="detail"), "Z").op,
                          "noop")                           # 全屏页不折叠
 
-    def test_zero_exit_and_group_bucket_filter_overlap(self):  # Req: gt-46ceb0
+    def test_zero_exit_and_group_bucket_filter_overlap(self):  # Req: gt-46ceb0/F383
         m = model([], sel=0)
         self.assertEqual(handle_key(m, "0").op, "apply")
         self.assertIs(m["proj"], True)
         self.assertEqual(handle_key(m, "0").op, "apply")   # 再按 0 退出分组模式
         self.assertIs(m["proj"], False)
-        s = {"tasks": {
-            "m1": dict(trow("merged"), project_dir="/u/alpha", created=1.0),
-            "r1": dict(trow("running"), project_dir="/u/alpha", created=2.0),
-            "m2": dict(trow("merged"), project_dir="/u/beta", created=3.0),
-        }, "chain": ["m1", "r1", "m2"]}
-        rows = build_rows(s, [], now=NOW, group=True, bucket="已合并")
+        s = snap(m1=dict(trow(tid="m1", state="merged"), project_dir="/u/alpha",
+                         created_at_ms=1),
+                 r1=dict(trow(tid="r1"), project_dir="/u/alpha",
+                         created_at_ms=2),
+                 m2=dict(trow(tid="m2", state="merged"), project_dir="/u/beta",
+                         created_at_ms=3))
+        s["buckets"] = buckets(merged=["m1", "m2"], active=["r1"])
+        rows = build_rows(s, [], now=NOW, group=True, bucket="merged")
         self.assertEqual([r.tid for r in task_rows(rows)],
                          ["m2", "m1"])                     # AND 叠加穿透组折叠
         self.assertEqual([r.tid for r in rows if r.kind == "group"],
@@ -697,128 +786,135 @@ class TestGroupMode(unittest.TestCase):
 
 
 class TestSessionLayer(unittest.TestCase):
-    """F115 派发会话分组层：forest 根层 ≥2 派发会话按会话分组出头。
-
-    单会话不激活（现状形态）；titles 缺失退 sid 尾 8 位；session_titles
-    只读 opencode.db、任何失败降级 {}（板面优先于标题）。
+    """F115 派发会话分组层（v4：块键＝principal→session 绑定映射取根任务
+    owner 的绑定 sid）：titles 命中用标题；缺失退 sid 尾 8 位；
+    session_titles 只读 opencode.db、任何失败降级 {}（板面优先于标题）。
     """
 
-    def test_two_sessions_grouped_with_headers(self):  # Req: F115
-        s = {"tasks": {"A": trow(disp="main", worker="wa"),
-                       "A1": trow(disp="wa", worker="wa1"),
-                       "A2": trow(disp="wa1", worker="wa2"),
-                       "B": trow(disp="other", worker="wb")},
-             "chain": ["A", "A1", "A2", "B"]}
+    def test_two_sessions_grouped_with_headers(self):  # Req: F115/F383
+        s = snap(A=trow(tid="A"), A1=trow(tid="A1"), A2=trow(tid="A2"),
+                 B=trow(tid="B", owner="pr-other", assignee="pr-w2"))
+        s["parents"] = {"A1": "A", "A2": "A1"}
+        s["sessions"] = {"pr-root": "ses-main", "pr-other": "ses-other"}
         rows = build_rows(s, [], now=NOW, expanded={"A", "A1"},
-                          titles={"main": "主会话", "other": "外部池"})
+                          titles={"ses-main": "主会话", "ses-other": "外部池"})
         heads = [r for r in rows if r.kind == "session"]
         self.assertEqual([(h.tid, h.domain) for h in heads],
-                         [("main", "bucket"), ("other", "bucket")])  # 会话首现序
+                         [("ses-main", "bucket"), ("ses-other", "bucket")])
         self.assertTrue(heads[0].title.startswith("主会话")
                         and heads[0].title.endswith(" 1"))  # 名开头、可见根数结尾
         self.assertEqual({r.tid: r.depth for r in task_rows(rows)},
                          {"A": 1, "A1": 1, "A2": 2, "B": 1})
         # 根 depth+1 挂头下；嵌套保持任务树原深不重挂会话头（A1/A2 不动）
 
-    def test_single_session_not_activated(self):  # Req: F115
-        s = snap(A=trow(disp="main", worker="wa"),
-                 A1=trow(disp="wa", worker="wa1"))
+    def test_single_session_not_activated(self):  # Req: F115/F383
+        s = snap(A=trow(tid="A"), A1=trow(tid="A1"))
+        s["parents"] = {"A1": "A"}
+        s["sessions"] = {"pr-root": "ses-main"}
         rows = build_rows(s, [], now=NOW, expanded={"A"},
-                          titles={"main": "主会话"})
+                          titles={"ses-main": "主会话"})
         self.assertEqual([r.kind for r in rows if r.kind == "session"], [])
         self.assertEqual([(r.tid, r.depth) for r in task_rows(rows)],
                          [("A", 0), ("A1", 1)])  # 现状形态：无头、根 depth 0
 
-    def test_bucket_view_no_visible_roots_no_header(self):  # Req: F115
-        s = {"tasks": {"A": trow("running", disp="main", worker="wa"),
-                       "A1": trow("merged", disp="wa", worker="wa1"),
-                       "B": trow("merged", disp="other", worker="wb")},
-             "chain": ["A", "A1", "B"]}
-        rows = build_rows(s, [], now=NOW, bucket="已合并")
+    def test_bucket_view_no_visible_roots_no_header(self):  # Req: F115/F383
+        s = snap(A=trow(tid="A"), A1=trow(tid="A1", state="merged"),
+                 B=trow(tid="B", state="merged", owner="pr-other",
+                        assignee="pr-w2"))
+        s["parents"] = {"A1": "A"}
+        s["sessions"] = {"pr-root": "ses-main", "pr-other": "ses-other"}
+        s["buckets"] = buckets(merged=["A1", "B"])
+        rows = build_rows(s, [], now=NOW, bucket="merged")
         self.assertEqual([r.tid for r in rows if r.kind == "session"],
-                         ["other"])  # 无可见根任务的会话整组不出头
+                         ["ses-other"])  # 无可见根任务的会话整组不出头
         self.assertEqual([r.tid for r in task_rows(rows)],
                          ["A1", "B"])  # 子行照三闸显隐（桶穿透折叠）
 
-    def test_header_counts_visible_roots_not_total(self):  # Req: F115
-        s = {"tasks": {"A1": trow("running", disp="main", worker="wa"),
-                       "A2": trow("merged", disp="main", worker="wb"),
-                       "B": trow("running", disp="other", worker="wc")},
-             "chain": ["A1", "A2", "B"]}
-        full = build_rows(s, [], now=NOW, titles={"main": "主会话"})
+    def test_header_counts_visible_roots_not_total(self):  # Req: F115/F383
+        s = snap(A1=trow(tid="A1"), A2=trow(tid="A2", state="merged"),
+                 B=trow(tid="B", owner="pr-other", assignee="pr-w2"))
+        s["sessions"] = {"pr-root": "ses-main", "pr-other": "ses-other"}
+        s["buckets"] = buckets(merged=["A2"], active=["A1", "B"])
+        full = build_rows(s, [], now=NOW, titles={"ses-main": "主会话"})
         self.assertTrue(next(r for r in full if r.kind == "session"
-                             and r.tid == "main").title.endswith(" 2"))
-        fly = build_rows(s, [], now=NOW, bucket="在飞", titles={"main": "主会话"})
+                             and r.tid == "ses-main").title.endswith(" 2"))
+        fly = build_rows(s, [], now=NOW, bucket="merged",
+                         titles={"ses-main": "主会话"})
         self.assertTrue(next(r for r in fly if r.kind == "session"
-                             and r.tid == "main").title.endswith(" 1"))  # 命中其一计 1 非总数
+                             and r.tid == "ses-main").title.endswith(" 1"))
 
     def test_missing_title_falls_back_to_sid_tail(self):  # Req: F115
-        s = snap(S1=trow(disp="ses_xx_abcdefgh"), S2=trow(disp="ses_yy_ijklmnop"))
+        s = snap(S1=trow(tid="S1", owner="p1"),
+                 S2=trow(tid="S2", owner="p2", assignee="pr-w2"))
+        s["sessions"] = {"p1": "ses_xx_abcdefgh", "p2": "ses_yy_ijklmnop"}
         heads = [r.title for r in build_rows(s, [], now=NOW)
                  if r.kind == "session"]
         self.assertTrue(heads[0].startswith("abcdefgh"))  # titles 缺失退 sid 尾 8 位
         self.assertTrue(heads[1].startswith("ijklmnop"))
 
-    def test_synth_name_shown_whole(self):  # Req: F115
-        self.assertEqual(board_tui._sname("issue-agent", {}), "issue-agent")
-        s = snap(S1=trow(disp="issue-agent"), S2=trow(disp="ses_yy_ijklmnop"))
-        heads = [r.title for r in build_rows(s, [], now=NOW)
+    def test_unbound_owner_shows_question_mark(self):  # Req: F383
+        """owner 无绑定（sessions 映射缺）→ sid "?" 块；需一个绑定块激活
+        会话层（单块不激活）。"""
+        s = snap(S1=trow(tid="S1"), S2=trow(tid="S2", owner="pr-x",
+                                            assignee="pr-w2"),
+                 S3=trow(tid="S3", owner="pr-y", assignee="pr-w3"))
+        s["sessions"] = {"pr-y": "ses_yy_ijklmnop"}
+        heads = [r.tid for r in build_rows(s, [], now=NOW)
                  if r.kind == "session"]
-        self.assertTrue(heads[0].startswith("issue-agent"))  # 合成派发名整显
-        self.assertTrue(heads[1].startswith("ijklmnop"))
+        self.assertEqual(heads, [None, "ses_yy_ijklmnop"])  # 无绑定降级（tail 目标 None；题显 "?"）
 
-    def test_synth_real_sid_still_tail8(self):  # Req: F115
-        self.assertEqual(board_tui._sname("ses_abcdefgh", {}), "abcdefgh")
-        self.assertEqual(board_tui._sname("ses-abcdefgh", {}), "abcdefgh")
-
-    def test_z_on_session_header_folds_members(self):  # Req: F131
-        s = {"tasks": {"A": trow(disp="main", worker="wa"),
-                       "A1": trow(disp="wa", worker="wa1"),
-                       "B": trow(disp="other", worker="wb")},
-             "chain": ["A", "A1", "B"]}
+    def test_z_on_session_header_folds_members(self):  # Req: F131/F383
+        s = snap(A=trow(tid="A"), A1=trow(tid="A1"),
+                 B=trow(tid="B", owner="pr-other", assignee="pr-w2"))
+        s["parents"] = {"A1": "A"}
+        s["sessions"] = {"pr-root": "ses-main", "pr-other": "ses-other"}
         rows = build_rows(s, [], now=NOW, expanded={"A"},
-                          titles={"main": "主会话", "other": "外部池"})
-        m = model(rows, sel=[r.tid for r in rows].index("main"))
+                          titles={"ses-main": "主会话", "ses-other": "外部池"})
+        m = model(rows, sel=[r.tid for r in rows].index("ses-main"))
         a = handle_key(m, "z")
-        self.assertEqual((a.op, a.task), ("fold", "main"))
-        self.assertEqual(m["scollapsed"], {"main"})
+        self.assertEqual((a.op, a.task), ("fold", "ses-main"))
+        self.assertEqual(m["scollapsed"], {"ses-main"})
         rows2 = build_rows(s, [], now=NOW, expanded={"A"},
                            scollapsed=m["scollapsed"],
-                           titles={"main": "主会话", "other": "外部池"})
+                           titles={"ses-main": "主会话", "ses-other": "外部池"})
         self.assertEqual([r.tid for r in task_rows(rows2)], ["B"])  # 折叠藏组员
         self.assertEqual([r.tid for r in rows2 if r.kind == "session"],
-                         ["main", "other"])                         # 头恒在
+                         ["ses-main", "ses-other"])                 # 头恒在
         handle_key(m, "z")
         self.assertEqual(m["scollapsed"], set())                    # 再按展开
         self.assertEqual(handle_key(model(rows, sel=0), "z").op,
                          "noop")            # 桶头行不折叠（会话面同口径）
 
-    def test_session_fold_penetrated_by_filter_and_bucket(self):  # Req: F131
-        s = {"tasks": {"A": trow("running", disp="main", worker="wa"),
-                       "A1": trow("merged", disp="wa", worker="wa1"),
-                       "B": trow("running", disp="other", worker="wb")},
-             "chain": ["A", "A1", "B"]}
+    def test_session_fold_penetrated_by_filter_and_bucket(self):  # Req: F131/F383
+        s = snap(A=trow(tid="A"), A1=trow(tid="A1", state="merged"),
+                 B=trow(tid="B", owner="pr-other", assignee="pr-w2"))
+        s["parents"] = {"A1": "A"}
+        s["sessions"] = {"pr-root": "ses-main", "pr-other": "ses-other"}
+        s["buckets"] = buckets(merged=["A1"], active=["A", "B"])
         rows = build_rows(s, [], filt="a1", now=NOW,
-                          scollapsed={"main", "other"})
+                          scollapsed={"ses-main", "ses-other"})
         self.assertEqual([r.tid for r in task_rows(rows)], ["A1"])  # 文本穿透
-        rows = build_rows(s, [], now=NOW, bucket="已合并",
-                          scollapsed={"main", "other"})
+        rows = build_rows(s, [], now=NOW, bucket="merged",
+                          scollapsed={"ses-main", "ses-other"})
         self.assertEqual([r.tid for r in task_rows(rows)], ["A1"])  # 桶穿透
 
     def test_Z_folds_and_expands_sessions(self):  # Req: F131
-        rows = [Row("session", "main", title="主会话 1", domain="bucket"),
+        rows = [Row("session", "ses-main", title="主会话 1", domain="bucket"),
                 Row("task", "t1", 1, "running", "目标", "ses-9", "1m", "", "fly")]
-        m = model(rows, sel=0, expanded={"t1"}, sids={"main", "other"})
+        m = model(rows, sel=0, expanded={"t1"}, sids={"ses-main", "ses-other"})
         handle_key(m, "Z")                       # 有展开→全折（会话面同折）
-        self.assertEqual(m["scollapsed"], {"main", "other"})
-        m = model(rows, sel=0, gexpanded=set(), sids={"main", "other"},
-                  scollapsed={"main", "other"})
+        self.assertEqual(m["scollapsed"], {"ses-main", "ses-other"})
+        m = model(rows, sel=0, gexpanded=set(), sids={"ses-main", "ses-other"},
+                  scollapsed={"ses-main", "ses-other"})
         handle_key(m, "Z")                       # 全折→全展（会话面同展）
         self.assertEqual(m["scollapsed"], set())
 
-    def test_synth_title_hit_unchanged(self):  # Req: F115
+    def test_synth_name_shown_whole(self):  # Req: F115
+        self.assertEqual(board_tui._sname("issue-agent", {}), "issue-agent")
+        self.assertEqual(board_tui._sname("ses_abcdefgh", {}), "abcdefgh")
+        self.assertEqual(board_tui._sname("ses-abcdefgh", {}), "abcdefgh")
         self.assertEqual(board_tui._sname("issue-agent",
-                                         {"issue-agent": "标题"}), "标题")
+                                          {"issue-agent": "标题"}), "标题")
 
     def _db_home(self, with_db):
         home = Path(tempfile.mkdtemp())
@@ -885,7 +981,8 @@ class _TailDbCase(unittest.TestCase):
 
 
 class TestTailSessionParts(_TailDbCase):
-    """F170 session_part 主读：text/⚡tool/💭reasoning 渲染＋内联兜底归并。"""
+    """F170 session_part 主读：text/⚡tool/💭reasoning 渲染＋内联兜底归并。
+    sqlite 读适配器零改动（F383：仅 sid 来源改会话绑定）。"""
 
     def test_part_session_renders_all_kinds(self):  # Req: F170
         """纯 part 会话（envelope 空 content）：text/⚡tool/💭reasoning 全显，
@@ -967,335 +1064,178 @@ class TestTailSessionFreshText(_TailDbCase):
 
 
 class TestDoctorPage(unittest.TestCase):
-    def test_stale_candidates_section(self):  # Req: F5
-        v = {"age_rank": [["t1", 900.0]], "last_seen_rank": [["t1", 940.0]],
-             "stale_candidates": [["t1", 100.0], ["t2", 300.0]], "env": []}
+    def test_v4_sections_render(self):  # Req: F287/F383
+        """v4 doctor 四节：classification／task age（rel_time(age_seconds)）/
+        逾期 timer（due_at_ms 渲染）／system；v3 四节已 dropped（F383）。"""
+        v = {"classification": {"t1": "stale_candidate", "t2": None},
+             "age_rank": [["t1", 900], ["t2", 300]],
+             "timers_overdue": [{"id": "tm-abc", "task_id": "t1",
+                                 "due_at_ms": int((NOW - 200) * 1000)}],
+             "system": {"review_mode": "verify_only", "health": "ok"}}
         lines = doctor_page(v, now=NOW)
-        head = "---- stale candidates (in-flight >20min idle, up to owner) ----"
-        self.assertIn(head, lines)
-        i = lines.index(head)
-        self.assertEqual(lines[i + 1:i + 3], ["t1  15m", "t2  11m"])  # 最僵在前
-        self.assertLess(lines.index("---- last activity (stalest first) ----"), i)
-        self.assertEqual(doctor_page({}, now=NOW).count(head), 1)  # 无键也照常渲染空段
+        self.assertEqual(
+            lines[lines.index("---- classification ----") + 1:
+                  lines.index("---- task age ----")],
+            ["t1  stale_candidate", "t2  -"])
+        self.assertEqual(
+            lines[lines.index("---- task age ----") + 1:
+                  lines.index("---- overdue timers ----")],
+            ["t1  15m", "t2  5m"])             # 最老在前（rel_time(age)）
+        self.assertIn("tm-abc t1  overdue 200s", lines)
+        self.assertIn("review_mode=verify_only", lines)
+        joined = "\n".join(lines)
+        for head in ("---- last activity", "---- stale candidates",
+                     "---- envs ----", "---- verify hygiene ----"):
+            self.assertNotIn(head, joined)     # v3 四节无 v4 数据源
 
-    def test_overdue_and_hygiene_sections(self):  # Req: F287 断言c
-        v = {"age_rank": [], "last_seen_rank": [], "stale_candidates": [],
-             "env": [],
-             "timers_overdue": [["tm-abc", 200]],
-             "verify_hygiene_findings": [{"tid": "ag-000001",
-                                          "code": "ABSOLUTE_CD",
-                                          "fragment": "cd /tmp"}]}
-        lines = doctor_page(v, now=NOW)
-        self.assertIn("tm-abc  overdue 200s", lines)
-        self.assertIn("ag-000001  ABSOLUTE_CD: cd /tmp", lines)
-
-    def test_empty_projection_sections_render_placeholder(self):  # Req: F287 断言c
+    def test_empty_projection_sections_render_placeholder(self):  # Req: F383
         lines = doctor_page({}, now=NOW)
         self.assertEqual(
             lines[lines.index("---- overdue timers ----") + 1], "（无）")
-        self.assertEqual(
-            lines[lines.index("---- verify hygiene ----") + 1], "（无）")
+        self.assertEqual(lines[lines.index("---- system ----") + 1], "（无）")
 
 
-class _StubBoard(http.server.BaseHTTPRequestHandler):
-    def log_message(self, *a):
-        pass
+class TestLoadBoard(unittest.TestCase):
+    def test_three_calls_shape_and_mapping(self):  # Req: F48/F383
+        """恰三次取数：board 一次＋session.list 一次（principal→session
+        映射）＋message.list 一次（system/escalate 单页上限 50）。"""
+        c = FakeClient(std_results(
+            bindings=[{"principal_id": "pr-root", "session_id": "ses-root",
+                       "version": 1}]))
+        s, ev = load_board(c)
+        self.assertEqual(c.calls, [
+            ("task", "list", {"view": "board"}),
+            ("session", "list", {}),
+            ("message", "list", {"channel": "system", "kind": "escalate",
+                                 "limit": 50})])
+        self.assertEqual(s["chain"], ["t1"])
+        self.assertEqual(s["tasks"]["t1"]["state"], "running")
+        self.assertEqual(s["sessions"], {"pr-root": "ses-root"})
+        self.assertEqual([e["kind"] for e in ev], ["escalate"])
+        self.assertEqual(s["buckets"], buckets())
 
-    def do_POST(self):
-        n = int(self.headers.get("Content-Length", 0))
-        body = json.loads(self.rfile.read(n) or b"{}")
-        if "task" in body:
-            out = {"task": trow(), "events": [{"ts": NOW, "actor": "health",
-                                               "event": "escalate",
-                                               "task": body["task"],
-                                               "kind": "quality"}],
-                   "done_body": None}
-        else:
-            out = {"buckets": {}, "forest": ["t1"],
-                   "tasks": {"t1": trow()},
-                   "events": [{"ts": NOW, "actor": "health",
-                               "event": "escalate", "task": "t1",
-                               "kind": "quality"}]}
-        data = json.dumps(out).encode()
-        self.send_response(200)
-        self.send_header("Content-Length", str(len(data)))
-        self.end_headers()
-        self.wfile.write(data)
-
-
-class _CancelStub(http.server.BaseHTTPRequestHandler):
-    fail = False
-
-    def log_message(self, *a):
-        pass
-
-    def do_POST(self):
-        self.rfile.read(int(self.headers.get("Content-Length", 0)))
-        if self.path == "/task_cancel" and self.fail:
-            self.send_response(403)
-            self.send_header("Content-Length", "0")
-            self.end_headers()
-        else:
-            data = json.dumps({"cancelled": True}).encode()
-            self.send_response(200)
-            self.send_header("Content-Length", str(len(data)))
-            self.end_headers()
-            self.wfile.write(data)
-
-
-class TestDiscover(unittest.TestCase):
-    """F158 两形读牌：JSON 形非串/空 token 值带因拒——对齐 CLI F161/F159 ② 口径。"""
-
-    def _home(self, token):
-        home = Path(tempfile.mkdtemp())
-        self.addCleanup(shutil.rmtree, home, True)
-        (home / ".agora").mkdir(parents=True)
-        (home / ".agora" / "service.json").write_text(json.dumps({"port": 8080}))
-        (home / ".agora" / "root.token").write_text(token + "\n")
-        return home
-
-    def test_json_form_rejects_non_string_token(self):  # Req: F161 F158
-        for tok in ['{"token": null}', '{"token": 123}', '{"token": ""}',
-                    '{"token": {"a": 1}}', '{"token": [1]}']:
-            with self.subTest(token=tok):
-                with self.assertRaises(ValueError):
-                    board_tui.discover(self._home(tok))
-        self.assertEqual(  # 收紧不过度：串值形态照取（v2 纯文本同）
-            board_tui.discover(self._home("tok-plain"))[1], "tok-plain")
-        self.assertEqual(
-            board_tui.discover(self._home('{"token": "tok-v3"}'))[1], "tok-v3")
+    def test_forest_flattened_to_parent_map(self):  # Req: F383
+        """嵌套 summary.forest 拍平为 {task_id: parent_id}。"""
+        forest = [{"id": "A", "children": [{"id": "A1", "children": []}]},
+                  {"id": "B", "children": []}]
+        c = FakeClient(std_results(items=[trow(tid="A"), trow(tid="B"),
+                                          trow(tid="A1")], forest=forest))
+        s, _ = load_board(c)
+        self.assertEqual(s["parents"], {"A": None, "A1": "A", "B": None})
+        self.assertEqual(s["chain"], ["A", "B", "A1"])
 
 
 class TestTryCancel(unittest.TestCase):
-    def test_cancel_failure_is_not_offline(self):  # Req: F10/F11
-        srv = http.server.HTTPServer(("127.0.0.1", 0), _CancelStub)
-        threading.Thread(target=srv.serve_forever, daemon=True).start()
-        try:
-            base = f"http://127.0.0.1:{srv.server_address[1]}"
-            self.assertEqual(try_cancel(base, "tok", "t1"),
-                             "cancel t1: cancelled=True")
-            _CancelStub.fail = True
-            bad = try_cancel(base, "tok", "t1")
-            self.assertIn("cancel failed", bad)     # 取消失败≠离线
-            self.assertNotIn("offline", bad)
-        finally:
-            srv.shutdown()
-            srv.server_close()
+    def test_get_then_cancel_force_receipt(self):  # Req: F10/F11/F383
+        get = {"result": task_wire(version=3)}
+        done = {"result": task_wire(version=4, state="cancelled")}
+        c = FakeClient({("task", "get"): get, ("task", "cancel"): done})
+        self.assertEqual(try_cancel(c, "t1"), "cancel t1: cancelled=True")
+        self.assertEqual([x[:2] for x in c.calls],
+                         [("task", "get"), ("task", "cancel")])
+        self.assertEqual(c.calls[1][2],
+                         {"task_id": "t1", "expected_version": 3,
+                          "force": True})  # force＝y 确认行直透；先 get 取 version
 
-    def test_force_payload_and_receipt_texts(self):  # Req: ag-684ca9
-        with unittest.mock.patch("board_tui._call",
-                                 return_value={"cancelled": 2}) as c:
-            self.assertEqual(try_cancel("b", "t", "t1"),
-                             "cancel t1: cancelled=2")
-            self.assertIs(c.call_args.args[3]["force"], True)  # 探针：base 无此键必红
-        with unittest.mock.patch(
-                "board_tui._call",
-                return_value={"cancelled": 0, "reason": "worker_busy",
-                              "hint": "携 force:true 重试"}):
-            self.assertEqual(
-                try_cancel("b", "t", "t1"),
-                "cancel t1: 拒 worker_busy（携 force:true 重试）")
-        with unittest.mock.patch("board_tui._call",
-                                 return_value={"cancelled": 0}):
-            self.assertEqual(try_cancel("b", "t", "t1"), "cancel t1: 拒 noop")
-        with unittest.mock.patch("board_tui._call", side_effect=OSError("boom")):
-            self.assertIn("cancel failed: ", try_cancel("b", "t", "t1"))
+    def test_queued_receipt_text(self):  # Req: F287/F383（F267 门内排队＝受理）
+        get = {"result": task_wire(version=3, state="done")}
+        q = {"result": task_wire(version=4, state="done",
+                                 cancel_state="queued")}
+        c = FakeClient({("task", "get"): get, ("task", "cancel"): q})
+        self.assertEqual(try_cancel(c, "t1"),
+                         "cancel t1: queued（门走完由服务结算）")
 
-    def test_queued_receipt_texts(self):  # Req: F287 断言e（F267 门内排队取消＝受理）
-        with unittest.mock.patch("board_tui._call",
-                                 return_value={"cancelled": 0,
-                                               "reason": "queued"}):
-            self.assertEqual(try_cancel("b", "t", "t1"),
-                             "cancel t1: queued（门走完由服务结算）")
-        with unittest.mock.patch("board_tui._call",
-                                 return_value={"cancelled": 2,
-                                               "reason": "queued"}):
-            self.assertEqual(try_cancel("b", "t", "t1"),
-                             "cancel t1: cancelled=2 queued（门走完由服务结算）")
+    def test_worker_busy_envelope_maps_busy_text(self):  # Req: F383
+        get = {"result": task_wire(version=3)}
+        busy = Envelope("state_conflict", "worker 忙，拒绝取消（可 force）",
+                        {"reason": "worker_busy"})
+        c = FakeClient({("task", "get"): get, ("task", "cancel"): busy})
+        self.assertEqual(try_cancel(c, "t1"), "cancel t1: 拒 worker_busy")
 
+    def test_version_race_reports_without_retry(self):  # Req: F383
+        get = {"result": task_wire(version=3)}
+        race = Envelope("state_conflict", "cancel_state 已 queued",
+                        {"version": 3})
+        c = FakeClient({("task", "get"): get, ("task", "cancel"): race})
+        self.assertEqual(try_cancel(c, "t1"),
+                         "cancel t1: 拒 state_conflict（cancel_state 已 queued）")
+        self.assertEqual(len(c.calls), 2)  # 版本竞态只报不重试
 
-class _NudgeStub(http.server.BaseHTTPRequestHandler):
-    """task_nudge 契约桩：success/no_worker 形态直透状态栏。"""
-    result = {"nudged": True}
-
-    def log_message(self, *a):
-        pass
-
-    def do_POST(self):
-        n = int(self.headers.get("Content-Length", 0))
-        _NudgeStub.body = json.loads(self.rfile.read(n) or b"{}")
-        data = json.dumps(_NudgeStub.result).encode()
-        self.send_response(200)
-        self.send_header("Content-Length", str(len(data)))
-        self.end_headers()
-        self.wfile.write(data)
+    def test_connection_failure_is_not_offline(self):  # Req: F10/F11
+        c = FakeClient({("task", "get"): OSError("boom")})
+        self.assertIn("cancel failed", try_cancel(c, "t1"))
 
 
 class TestTryNudge(unittest.TestCase):
-    def setUp(self):
-        _NudgeStub.result = {"nudged": True}  # 类属性复位：前序 TestTryAlarm 残值不串扰
+    def test_p_builtin_nudge_receipt(self):  # Req: F73/F383
+        c = FakeClient({("task", "nudge"):
+                        {"result": {"nudged": True, "to": "pr-w1"}}})
+        self.assertEqual(try_nudge(c, "t1"), "prompt t1: sent")
+        self.assertEqual(c.calls, [("task", "nudge", {"task_id": "t1"})])
+        c = FakeClient({("task", "nudge"):
+                        {"result": {"nudged": False, "reason": "no_assignee"}}})
+        self.assertEqual(try_nudge(c, "t1"), "prompt t1: no_assignee")
 
-    def test_nudge_status_uses_service_reason(self):  # Req: F73
-        srv = http.server.HTTPServer(("127.0.0.1", 0), _NudgeStub)
-        threading.Thread(target=srv.serve_forever, daemon=True).start()
-        try:
-            base = f"http://127.0.0.1:{srv.server_address[1]}"
-            self.assertEqual(try_nudge(base, "tok", "t1"),
-                             "prompt t1: sent")
-            self.assertEqual(_NudgeStub.body, {"task": "t1"})
-            self.assertEqual(try_nudge(base, "tok", "t1", "先 check"),
-                             "prompt t1: sent")
-            self.assertEqual(_NudgeStub.body,
-                             {"task": "t1", "body": "先 check"})
-            _NudgeStub.result = {"nudged": False, "reason": "no_worker"}
-            self.assertEqual(try_nudge(base, "tok", "t1"),
-                             "prompt t1: no_worker")
-        finally:
-            srv.shutdown()
-            srv.server_close()
+    def test_p_custom_text_via_message_create(self):  # Req: F73/F383
+        """P 自定义文本＝message.create（channel=task、kind=note、task_id、
+        body 四参数）；wire schema 无 wake 键——wake 由服务端 channel=task
+        派生（F383 记录），不传即得。"""
+        c = FakeClient({("message", "create"):
+                        {"result": {"id": "msg-x", "sequence": 1}}})
+        self.assertEqual(try_nudge(c, "t1", "先 check"), "prompt t1: sent")
+        self.assertEqual(c.calls, [("message", "create",
+                                    {"channel": "task", "kind": "note",
+                                     "task_id": "t1", "body": "先 check"})])
+        c = FakeClient({("message", "create"):
+                        Envelope("invalid_argument", "缺 params 键: body")})
+        self.assertIn("prompt failed", try_nudge(c, "t1", "x"))
 
-
-class TestTryAlarm(unittest.TestCase):
-    def test_alarm_status_uses_service_reason(self):  # Req: F77
-        srv = http.server.HTTPServer(("127.0.0.1", 0), _NudgeStub)
-        threading.Thread(target=srv.serve_forever, daemon=True).start()
-        try:
-            base = f"http://127.0.0.1:{srv.server_address[1]}"
-            _NudgeStub.result = {"alarmed": True}
-            self.assertEqual(try_alarm(base, "tok", "t1"), "alarm t1: sent")
-            self.assertEqual(_NudgeStub.body, {"task": "t1"})
-            _NudgeStub.result = {"alarmed": False, "reason": "no_worker"}
-            self.assertEqual(try_alarm(base, "tok", "t1"),
-                             "alarm t1: no_worker")
-        finally:
-            srv.shutdown()
-            srv.server_close()
+    def test_connection_failure_is_not_offline(self):  # Req: F73
+        c = FakeClient({("task", "nudge"): OSError("boom")})
+        self.assertIn("prompt failed", try_nudge(c, "t1"))
 
 
-class _FlakyBoard(http.server.BaseHTTPRequestHandler):
-    """可翻转可用性：alive=False 后 /board 一律 500（err 语义回归用）。"""
-    alive = True
-
-    def log_message(self, *a):
-        pass
-
-    def do_POST(self):
-        n = int(self.headers.get("Content-Length", 0))
-        body = json.loads(self.rfile.read(n) or b"{}")
-        if not _FlakyBoard.alive:
-            self.send_response(500)
-            self.send_header("Content-Length", "0")
-            self.end_headers()
-            return
-        if "task" in body:
-            out = {"task": trow(), "events": [], "done_body": None}
-        else:
-            out = {"buckets": {}, "forest": ["t1"],
-                   "tasks": {"t1": trow()}, "events": []}
-        data = json.dumps(out).encode()
-        self.send_response(200)
-        self.send_header("Content-Length", str(len(data)))
-        self.end_headers()
-        self.wfile.write(data)
+class TestTryEscalate(unittest.TestCase):
+    def test_escalate_receipt_texts(self):  # Req: F77/F383
+        """task.escalate 回执键 escalated（alarmed 更名随迁）。"""
+        c = FakeClient({("task", "escalate"):
+                        {"result": {"escalated": True, "to": "pr-root"}}})
+        self.assertEqual(try_escalate(c, "t1"), "escalate t1: sent")
+        self.assertEqual(c.calls, [("task", "escalate", {"task_id": "t1"})])
+        c = FakeClient({("task", "escalate"):
+                        {"result": {"escalated": False,
+                                    "reason": "terminal_merged"}}})
+        self.assertEqual(try_escalate(c, "t1"), "escalate t1: terminal_merged")
+        c = FakeClient({("task", "escalate"):
+                        Envelope("unauthorized", "仅 root/owner dispatcher")})
+        self.assertEqual(try_escalate(c, "t1"),
+                         "escalate failed: unauthorized（仅 root/owner dispatcher）")
+        c = FakeClient({("task", "escalate"): OSError("boom")})
+        self.assertIn("escalate failed", try_escalate(c, "t1"))
 
 
-class _CountingBoard(http.server.BaseHTTPRequestHandler):
-    """full view＋明细计数桩：调用形态与次数取证（F48 N+1 根治）。"""
-    calls = []
+class TestDetailPage(unittest.TestCase):
+    def test_v4_keys_history_and_done_verdict(self):  # Req: gt-6def73/F383
+        """明细页＝v4 TaskResource 键集＋task.history 版本尾＋completion_result
+        结论投影（done_body 退役）。"""
+        d = {"task": task_wire(project_dir="/home/u/myrepo",
+                               completion_result={"kind": "commit",
+                                                  "sha": "abc"}),
+             "history": [{"version": 1, "state": "running", "updated_at_ms": 1},
+                         {"version": 2, "state": "done", "updated_at_ms": 5}]}
+        lines = detail_page(d)
+        self.assertIn("project_dir: /home/u/myrepo", lines)
+        self.assertIn("version: 3", lines)
+        self.assertIn("owner_principal_id: pr-root", lines)
+        self.assertIn("waiting_on: None", lines)
+        self.assertIn("---- history tail ----", lines)
+        self.assertTrue(any("v2 done" in ln for ln in lines))
+        self.assertEqual(lines[-2], "---- done verdict ----")
+        self.assertIn("commit", lines[-1])
 
-    def log_message(self, *a):
-        pass
-
-    def do_POST(self):
-        n = int(self.headers.get("Content-Length", 0))
-        body = json.loads(self.rfile.read(n) or b"{}")
-        _CountingBoard.calls.append(body)
-        if "task" in body:
-            out = {"task": trow(), "events": [], "done_body": None}
-        else:
-            out = {"buckets": {}, "forest": ["t1"],
-                   "tasks": {"t1": trow()},
-                   "events": [{"ts": NOW, "event": "escalate",
-                               "task": "t1", "kind": "quality"}]}
-        data = json.dumps(out).encode()
-        self.send_response(200)
-        self.send_header("Content-Length", str(len(data)))
-        self.end_headers()
-        self.wfile.write(data)
-
-
-class _DetailFailBoard(_CountingBoard):
-    """full view 可用、明细恒 500：懒取降级形态取证。"""
-
-    def do_POST(self):
-        n = int(self.headers.get("Content-Length", 0))
-        body = json.loads(self.rfile.read(n) or b"{}")
-        _DetailFailBoard.calls.append(body)
-        if "task" in body:
-            self.send_response(500)
-            self.send_header("Content-Length", "0")
-            self.end_headers()
-            return
-        data = json.dumps({"buckets": {}, "forest": ["t1"],
-                           "tasks": {"t1": trow()}, "events": []}).encode()
-        self.send_response(200)
-        self.send_header("Content-Length", str(len(data)))
-        self.end_headers()
-        self.wfile.write(data)
-
-
-class _FlipDetailBoard(http.server.BaseHTTPRequestHandler):
-    """F127 桩：明细首访 running、再访 done——进页/r 均取新帧的时序取证。"""
-    calls = []
-
-    def log_message(self, *a):
-        pass
-
-    def do_POST(self):
-        n = int(self.headers.get("Content-Length", 0))
-        body = json.loads(self.rfile.read(n) or b"{}")
-        _FlipDetailBoard.calls.append(body)
-        if "task" in body:
-            first = sum(1 for c in _FlipDetailBoard.calls
-                        if "task" in c) == 1
-            out = {"task": {**trow(), "state": "running" if first else "done"},
-                   "events": [], "done_body": None}
-        else:
-            out = {"buckets": {}, "forest": ["t1"],
-                   "tasks": {"t1": trow()}, "events": []}
-        data = json.dumps(out).encode()
-        self.send_response(200)
-        self.send_header("Content-Length", str(len(data)))
-        self.end_headers()
-        self.wfile.write(data)
-
-
-class _DetailDieBoard(http.server.BaseHTTPRequestHandler):
-    """F127 桩：明细首访 200、再访恒 500——进页首取失败必落降级提示。"""
-    calls = []
-
-    def log_message(self, *a):
-        pass
-
-    def do_POST(self):
-        n = int(self.headers.get("Content-Length", 0))
-        body = json.loads(self.rfile.read(n) or b"{}")
-        _DetailDieBoard.calls.append(body)
-        if "task" in body:
-            if sum(1 for c in _DetailDieBoard.calls if "task" in c) > 1:
-                self.send_response(500)
-                self.send_header("Content-Length", "0")
-                self.end_headers()
-                return
-            out = {"task": trow(), "events": [], "done_body": None}
-        else:
-            out = {"buckets": {}, "forest": ["t1"],
-                   "tasks": {"t1": trow()}, "events": []}
-        data = json.dumps(out).encode()
-        self.send_response(200)
-        self.send_header("Content-Length", str(len(data)))
-        self.end_headers()
-        self.wfile.write(data)
+    def test_no_verdict_no_section(self):  # Req: F383
+        lines = detail_page({"task": task_wire(), "history": []})
+        self.assertNotIn("---- done verdict ----", lines)
 
 
 class _FakeStdscr:
@@ -1368,53 +1308,49 @@ class _OneColStdscr(_FakeStdscr):
         raise RuntimeError("addnwstr ERR: write in 1-col window")
 
 
-class TestRunErrSemantics(unittest.TestCase):
+class _CursesStubCase(unittest.TestCase):
+    """无头环境跑 run()/draw_*：桩掉 curses 面（键全 <256，keyname 不可达）。"""
+
+    def setUp(self):
+        self._saved = board_tui.curses
+        board_tui.curses = types.SimpleNamespace(
+            curs_set=lambda n: None, has_colors=lambda: False,
+            color_pair=lambda i: 0, keyname=lambda k: b"KEY_NULL",
+            A_REVERSE=0, A_DIM=0, A_BOLD=0)
+
+    def tearDown(self):
+        board_tui.curses = self._saved
+
+
+class FlakyClient(FakeClient):
+    """可翻转可用性：alive=False 后 board 一律抛（err 语义回归用）。"""
+    alive = True
+
+    def board(self):
+        if not self.alive:
+            raise OSError("boom")
+        return super().board()
+
+
+class TestRunErrSemantics(_CursesStubCase):
     """err 语义＝轮询离线：缓存帧重建（apply/fold）不得洗掉离线横幅。"""
 
-    def setUp(self):
-        # 无头环境跑 run()：桩掉 curses 面（键全 <256，keyname 不可达）
-        self._saved = board_tui.curses
-        board_tui.curses = types.SimpleNamespace(
-            curs_set=lambda n: None, has_colors=lambda: False,
-            color_pair=lambda i: 0, keyname=lambda k: b"KEY_NULL",
-            A_REVERSE=0, A_DIM=0, A_BOLD=0)
-
-    def tearDown(self):
-        board_tui.curses = self._saved
-
-    def test_apply_on_stale_frame_keeps_offline_banner(self):
-        srv = http.server.HTTPServer(("127.0.0.1", 0), _FlakyBoard)
-        threading.Thread(target=srv.serve_forever, daemon=True).start()
-        try:
-            base = f"http://127.0.0.1:{srv.server_address[1]}"
-            _FlakyBoard.alive = True
-            keys = [-1,                     # 到点轮询：拉到首帧（成功）
-                    -1,                     # 服务翻转后轮询：置 err
-                    ord("/"), ord("x"), 13,  # 过滤输入态回车 apply：缓存帧重建
-                    ord("q")]
-            scr = _FlipStdscr(keys, flip=lambda: setattr(_FlakyBoard, "alive", False))
-            run(scr, base, "tok")
-            heads = [s for _, s in scr.lines if s.startswith(" agora board")]
-            self.assertTrue(heads)
-            self.assertIn("offline", heads[-1])  # apply 后横幅仍在：err 只由 poll 清
-        finally:
-            srv.shutdown()
-            srv.server_close()
+    def test_apply_on_stale_frame_keeps_offline_banner(self):  # Req: F10/F383
+        c = FlakyClient(std_results())
+        c.alive = True
+        keys = [-1,                     # 到点轮询：拉到首帧（成功）
+                -1,                     # 服务翻转后轮询：置 err
+                ord("/"), ord("x"), 13,  # 过滤输入态回车 apply：缓存帧重建
+                ord("q")]
+        scr = _FlipStdscr(keys, flip=lambda: setattr(c, "alive", False))
+        run(scr, c)
+        heads = [s for _, s in scr.lines if s.startswith(" agora board")]
+        self.assertTrue(heads)
+        self.assertIn("offline", heads[-1])  # apply 后横幅仍在：err 只由 poll 清
 
 
-class TestTinyGeometry(unittest.TestCase):
+class TestTinyGeometry(_CursesStubCase):
     """F177 矮窗契约：h≤2 底部提示行不再越界写（addnwstr ERR 不再逃逸）。"""
-
-    def setUp(self):
-        # 无头环境直调 draw_board：桩掉 curses 面（同 TestRunErrSemantics）
-        self._saved = board_tui.curses
-        board_tui.curses = types.SimpleNamespace(
-            curs_set=lambda n: None, has_colors=lambda: False,
-            color_pair=lambda i: 0, keyname=lambda k: b"KEY_NULL",
-            A_REVERSE=0, A_DIM=0, A_BOLD=0)
-
-    def tearDown(self):
-        board_tui.curses = self._saved
 
     def _m(self):  # 最小板面模型（照 selftest() 现形：一桶行＋一任务行）
         return {"rows": [Row("bucket", title="1 fly 1", domain="bucket"),
@@ -1433,19 +1369,8 @@ class TestTinyGeometry(unittest.TestCase):
         self.assertTrue(any(s.startswith(" j/k move") for _, s in scr.lines))
 
 
-class TestOneColGeometry(unittest.TestCase):
+class TestOneColGeometry(_CursesStubCase):
     """F188 单列窗契约：w<2 不写即返——addnwstr ERR 不再逃逸。"""
-
-    def setUp(self):
-        # 无头环境直调 draw_board/draw_page：桩掉 curses 面（同 TestTinyGeometry）
-        self._saved = board_tui.curses
-        board_tui.curses = types.SimpleNamespace(
-            curs_set=lambda n: None, has_colors=lambda: False,
-            color_pair=lambda i: 0, keyname=lambda k: b"KEY_NULL",
-            A_REVERSE=0, A_DIM=0, A_BOLD=0)
-
-    def tearDown(self):
-        board_tui.curses = self._saved
 
     def _m(self):  # 最小板面模型（照 selftest() 现形：一桶行＋一任务行）
         return {"rows": [Row("bucket", title="1 fly 1", domain="bucket"),
@@ -1519,142 +1444,101 @@ class TestDrawPageFlat(unittest.TestCase):
         self.assertNotIn("新行", shown)
 
 
-class TestFullViewLazyDetail(unittest.TestCase):
-    """F48 N+1 根治：load_board 单调用；明细进页取新（stub 计数取证）。"""
+class TestFullViewLazyDetail(_CursesStubCase):
+    """F48/F127：board 全帧单次取齐；明细进页取新（假 client 计数取证）。"""
 
-    def setUp(self):
-        # 无头环境跑 run()：桩掉 curses 面（同 TestRunErrSemantics）
-        self._saved = board_tui.curses
-        board_tui.curses = types.SimpleNamespace(
-            curs_set=lambda n: None, has_colors=lambda: False,
-            color_pair=lambda i: 0, keyname=lambda k: b"KEY_NULL",
-            A_REVERSE=0, A_DIM=0, A_BOLD=0)
+    def test_detail_refetched_on_reentry(self):  # Req: F127/F383
+        """进明细→回→再进同任务：task.get＋task.history 每进页各取一次。"""
+        hist = {"result": {"versions": [{"version": 1, "state": "running",
+                                         "updated_at_ms": 0}],
+                           "next_page_token": None}}
+        c = FakeClient(std_results({
+            ("task", "get"): {"result": task_wire()},
+            ("task", "history"): hist}))
+        keys = [ord("\r"), ord("h"), ord("\r"), ord("q")]
+        run(_FakeStdscr(keys), c)
+        gets = [x for x in c.calls if x[:2] == ("task", "get")]
+        hists = [x for x in c.calls if x[:2] == ("task", "history")]
+        self.assertEqual(len(gets), 2)     # 再进页必取新帧
+        self.assertEqual(len(hists), 2)
+        self.assertEqual(gets[0][2], {"task_id": "t1"})
 
-    def tearDown(self):
-        board_tui.curses = self._saved
-
-    def _serve(self, handler):
-        srv = http.server.HTTPServer(("127.0.0.1", 0), handler)
-        threading.Thread(target=srv.serve_forever, daemon=True).start()
-        self.addCleanup(srv.shutdown)
-        self.addCleanup(srv.server_close)
-        return f"http://127.0.0.1:{srv.server_address[1]}"
-
-    def test_load_board_one_call_no_per_task(self):  # Req: F48
-        _CountingBoard.calls = []
-        snap, events = load_board(self._serve(_CountingBoard), "tok")
-        self.assertEqual(_CountingBoard.calls, [{"view": "full"}])  # 恰 1 次，零逐任务
-        self.assertEqual(snap["chain"], ["t1"])
-        self.assertEqual(snap["tasks"]["t1"]["state"], "running")
-        self.assertEqual([e["kind"] for e in events], ["quality"])
-
-    def test_detail_refetched_on_reentry(self):  # Req: F127
-        _CountingBoard.calls = []
-        keys = [ord("\r"), ord("h"), ord("\r"), ord("q")]  # 进明细→回→再进同任务→退
-        run(_FakeStdscr(keys), self._serve(_CountingBoard), "tok")
-        self.assertEqual(_CountingBoard.calls,
-                         [{"view": "full"}, {"task": "t1"}, {"task": "t1"}])  # 再进页必取新帧
-
-    def test_r_on_detail_page_refetches_state(self):  # Req: F127
-        _FlipDetailBoard.calls = []
-        scr = _FakeStdscr([ord("\r"), ord("r"), ord("q")])  # 进明细→r 刷→退
-        run(scr, self._serve(_FlipDetailBoard), "tok")
-        self.assertTrue(any("state: done" in s for _, s in scr.lines))
-        self.assertEqual([c for c in _FlipDetailBoard.calls if "task" in c],
-                         [{"task": "t1"}, {"task": "t1"}])
-
-    def test_detail_reentry_fetch_fail_degrades(self):  # Req: F127
-        _DetailDieBoard.calls = []
-        scr = _FakeStdscr([ord("\r"), ord("\r"), ord("q")])  # 进明细→页内再进同任务（再访 500）→退
-        run(scr, self._serve(_DetailDieBoard), "tok")
-        self.assertTrue(any("detail unavailable" in s for _, s in scr.lines))
-
-    def test_detail_failure_degrades_to_hint(self):  # Req: F48
-        _DetailFailBoard.calls = []
+    def test_detail_pages_render_history_and_verdict(self):  # Req: F127/F383
+        c = FakeClient(std_results({
+            ("task", "get"): {"result": task_wire(
+                state="done", completion_result={"kind": "commit",
+                                                 "sha": "abc"})},
+            ("task", "history"): {"result": {"versions": [
+                {"version": 1, "state": "running", "updated_at_ms": 0}],
+                "next_page_token": None}}}))
         scr = _FakeStdscr([ord("\r"), ord("q")])
-        run(scr, self._serve(_DetailFailBoard), "tok")
+        run(scr, c)
+        shown = [s for _, s in scr.lines]
+        self.assertTrue(any("---- history tail ----" in s for s in shown))
+        self.assertTrue(any("---- done verdict ----" in s for s in shown))
+
+    def test_r_on_detail_page_refetches_state(self):  # Req: F127/F383
+        n = {"k": 0}
+
+        def get_res(params):
+            n["k"] += 1
+            return {"result": task_wire("running" if n["k"] == 1 else "done")}
+        c = FakeClient(std_results({
+            ("task", "get"): get_res,
+            ("task", "history"): {"result": {"versions": [],
+                                             "next_page_token": None}}}))
+        scr = _FakeStdscr([ord("\r"), ord("r"), ord("q")])  # 进明细→r 刷→退
+        run(scr, c)
+        self.assertTrue(any("state: done" in s for _, s in scr.lines))
+        self.assertEqual(len([x for x in c.calls
+                              if x[:2] == ("task", "get")]), 2)
+
+    def test_detail_failure_degrades_to_hint(self):  # Req: F48/F383
+        c = FakeClient(std_results({
+            ("task", "get"): Envelope("not_found", "task 不存在: t1")}))
+        scr = _FakeStdscr([ord("\r"), ord("q")])
+        run(scr, c)
         self.assertTrue(any("detail unavailable" in s for _, s in scr.lines))
 
 
-class _DoctorPathStub(http.server.BaseHTTPRequestHandler):
-    """doctor 取数路径取证桩：/board 全帧＋doctor 投影形（F287 迁移）。"""
-    paths = []
+class TestDoctorAction(_CursesStubCase):
+    """d 键走 client.doctor() 渲染四节（v3 doctor 路径退役）。"""
 
-    def log_message(self, *a):
-        pass
-
-    def do_POST(self):
-        n = int(self.headers.get("Content-Length", 0))
-        self.rfile.read(n)
-        _DoctorPathStub.paths.append(self.path)
-        if self.path == "/board":
-            out = {"buckets": {}, "forest": ["t1"], "tasks": {"t1": trow()},
-                   "events": []}
-        else:
-            out = {"age_rank": [], "last_seen_rank": [],
-                   "stale_candidates": [], "env": [],
-                   "timers_overdue": [["tm-abc", 200]],
-                   "verify_hygiene_findings": [{"tid": "ag-000001",
-                                                "code": "ABSOLUTE_CD",
-                                                "fragment": "cd /tmp"}]}
-        data = json.dumps(out).encode()
-        self.send_response(200)
-        self.send_header("Content-Length", str(len(data)))
-        self.end_headers()
-        self.wfile.write(data)
-
-
-class TestDoctorFetchPath(unittest.TestCase):
-    """F287 doctor 取数迁移：d 键走 /v3/doctor（超时器/卫生投影只有 v3 有）。"""
-
-    def setUp(self):
-        # 无头环境跑 run()：桩掉 curses 面（同 TestFullViewLazyDetail）
-        self._saved = board_tui.curses
-        board_tui.curses = types.SimpleNamespace(
-            curs_set=lambda n: None, has_colors=lambda: False,
-            color_pair=lambda i: 0, keyname=lambda k: b"KEY_NULL",
-            A_REVERSE=0, A_DIM=0, A_BOLD=0)
-
-    def tearDown(self):
-        board_tui.curses = self._saved
-
-    def _serve(self, handler):
-        srv = http.server.HTTPServer(("127.0.0.1", 0), handler)
-        threading.Thread(target=srv.serve_forever, daemon=True).start()
-        self.addCleanup(srv.shutdown)
-        self.addCleanup(srv.server_close)
-        return f"http://127.0.0.1:{srv.server_address[1]}"
-
-    def test_d_fetches_v3_doctor_and_renders_projections(self):  # Req: F287 断言c+d
-        _DoctorPathStub.paths = []
+    def test_d_fetches_client_doctor_and_renders(self):  # Req: F287/F383
+        c = FakeClient(std_results({("doctor",): {
+            "classification": {"t1": "fresh"},
+            "age_rank": [["t1", 900]],
+            "timers_overdue": [{"id": "tm-abc", "task_id": "t1",
+                                "due_at_ms": 0}],
+            "system": {"review_mode": "verify_only", "health": "ok"}}}))
         scr = _FakeStdscr([ord("d"), ord("q")])
-        run(scr, self._serve(_DoctorPathStub), "tok")
-        self.assertIn("/v3/doctor", _DoctorPathStub.paths)  # 取数缝路径断言
+        run(scr, c)
+        self.assertIn(("doctor",), c.calls)   # 取数缝断言
         shown = [s for _, s in scr.lines]
-        self.assertTrue(any("tm-abc" in s for s in shown))     # 超期 timer 可见
-        self.assertTrue(any("ag-000001" in s for s in shown))  # 卫生 finding 可见
+        self.assertTrue(any("tm-abc" in s for s in shown))    # 逾期 timer 可见
+        self.assertTrue(any("review_mode=verify_only" in s
+                            for s in shown))                  # system 节可见
+        self.assertTrue(any("t1  15m" in s for s in shown))   # age_rank 可见
+
+    def test_doctor_failure_degrades_to_hint(self):  # Req: F383
+        class _Boom(FakeClient):
+            def doctor(self):
+                self.calls.append(("doctor",))
+                raise OSError("boom")
+        c = _Boom(std_results())
+        scr = _FakeStdscr([ord("d"), ord("q")])
+        run(scr, c)
+        self.assertTrue(any("doctor unavailable" in s for _, s in scr.lines))
 
 
-class TestTailFollow(unittest.TestCase):
-    """F131 l tail 持续跟随：进页后轮询到点/r 同帧率取新＋尾端渲染（tail -f）。"""
+class TestTailFollow(_CursesStubCase):
+    """F131 l tail 持续跟随：进页后轮询到点/r 同帧率取新＋尾端渲染。
+    sid 来源＝principal→session 绑定（F383），sqlite 适配器零改动。"""
 
-    def setUp(self):
-        # 无头环境跑 run()：桩掉 curses 面（同 TestFullViewLazyDetail）
-        self._saved = board_tui.curses
-        board_tui.curses = types.SimpleNamespace(
-            curs_set=lambda n: None, has_colors=lambda: False,
-            color_pair=lambda i: 0, keyname=lambda k: b"KEY_NULL",
-            A_REVERSE=0, A_DIM=0, A_BOLD=0)
-
-    def tearDown(self):
-        board_tui.curses = self._saved
-
-    def _serve(self, handler):
-        srv = http.server.HTTPServer(("127.0.0.1", 0), handler)
-        threading.Thread(target=srv.serve_forever, daemon=True).start()
-        self.addCleanup(srv.shutdown)
-        self.addCleanup(srv.server_close)
-        return f"http://127.0.0.1:{srv.server_address[1]}"
+    def _bound(self, **kw):
+        return FakeClient(std_results(
+            bindings=[{"principal_id": "pr-w1", "session_id": "ses-w1",
+                       "version": 1}], **kw))
 
     def _tail_stub(self, frames):
         calls = []
@@ -1664,182 +1548,218 @@ class TestTailFollow(unittest.TestCase):
             return frames[min(len(calls) - 1, len(frames) - 1)]
         return calls, _fake
 
-    def test_tail_refollows_on_poll(self):  # Req: F131
+    def test_tail_refollows_on_poll(self):  # Req: F131/F383
         calls, fake = self._tail_stub(
             [["[a] 旧进展"], ["[a] 旧进展", "[b] 新进展"]])
         with unittest.mock.patch("board_tui.tail_session", fake):
             scr = _FakeStdscr([ord("l"), -1, ord("q")])  # 进 tail→到点轮询→退
-            run(scr, self._serve(_CountingBoard), "tok")
-        self.assertEqual(calls, ["w1", "w1"])            # 轮询同帧率取新
+            run(scr, self._bound())
+        self.assertEqual(calls, ["ses-w1", "ses-w1"])    # 轮询同帧率取新
         self.assertTrue(any("新进展" in s for _, s in scr.lines))
 
-    def test_tail_r_refetches(self):  # Req: F131
+    def test_tail_r_refetches(self):  # Req: F131/F383
         calls, fake = self._tail_stub(
             [["[a] 旧进展"], ["[a] 旧进展", "[b] 新进展"]])
         with unittest.mock.patch("board_tui.tail_session", fake):
             scr = _FakeStdscr([ord("l"), ord("r"), ord("q")])  # 进 tail→r 刷→退
-            run(scr, self._serve(_CountingBoard), "tok")
-        self.assertEqual(calls, ["w1", "w1"])            # r 亦取新帧
+            run(scr, self._bound())
+        self.assertEqual(calls, ["ses-w1", "ses-w1"])    # r 亦取新帧
         self.assertTrue(any("新进展" in s for _, s in scr.lines))
 
-    def test_tail_page_shows_tail_end(self):  # Req: F131
+    def test_tail_page_shows_tail_end(self):  # Req: F131/F383
         _, fake = self._tail_stub([[f"ln{i}" for i in range(40)]])
         with unittest.mock.patch("board_tui.tail_session", fake):
             scr = _FakeStdscr([ord("l"), ord("q")])
-            run(scr, self._serve(_CountingBoard), "tok")
+            run(scr, self._bound())
         shown = [s for _, s in scr.lines]
         self.assertIn("ln39", shown)          # 尾端恒可见（最新进展）
         self.assertNotIn("ln17", shown)       # 24 行屏 22 行窗：显 ln18..ln39
 
-
-def _drift_stub(title):
-    """F168 桩工厂：full 帧带可辨标题；alive=False 后 /board 一律 500。"""
-    class H(http.server.BaseHTTPRequestHandler):
-        alive = True
-
-        def log_message(self, *a):
-            pass
-
-        def do_POST(self):
-            n = int(self.headers.get("Content-Length", 0))
-            self.rfile.read(n)
-            if not H.alive:
-                self.send_response(500)
-                self.send_header("Content-Length", "0")
-                self.end_headers()
-                return
-            out = {"buckets": {}, "forest": ["t1"],
-                   "tasks": {"t1": trow(title=title)}, "events": []}
-            data = json.dumps(out).encode()
-            self.send_response(200)
-            self.send_header("Content-Length", str(len(data)))
-            self.end_headers()
-            self.wfile.write(data)
-    return H
+    def test_unbound_task_shows_degraded_hint(self):  # Req: F383
+        """principal 无绑定 → tail 页降级提示行（不进 sqlite 读）。"""
+        c = FakeClient(std_results())  # bindings 空
+        with unittest.mock.patch("board_tui.tail_session") as ts:
+            scr = _FakeStdscr([ord("l"), ord("q")])
+            run(scr, c)
+        ts.assert_not_called()
+        self.assertTrue(any("无会话绑定" in s for _, s in scr.lines))
 
 
-class TestPollSelfHeal(unittest.TestCase):
-    """Req: F168 轮询失败重读 service.json 自愈 base——daemon 重启换端口不僵死。"""
+class TestPollSelfHeal(_CursesStubCase):
+    """Req: F168/F383 轮询失败重新 discover 重建 client 自愈——base_url
+    漂移才切换；home 缺省不自愈。"""
 
-    def setUp(self):
-        # 无头环境跑 run()：桩掉 curses 面（同 TestRunErrSemantics）
-        self._saved = board_tui.curses
-        board_tui.curses = types.SimpleNamespace(
-            curs_set=lambda n: None, has_colors=lambda: False,
-            color_pair=lambda i: 0, keyname=lambda k: b"KEY_NULL",
-            A_REVERSE=0, A_DIM=0, A_BOLD=0)
+    def test_base_url_drift_heals_client_and_clears_banner(self):  # Req: F168/F383
+        old = FlakyClient(std_results(items=[trow(tid="t1", title="漂移前")]),
+                          base_url="http://127.0.0.1:1")
+        old.alive = True
+        new = FakeClient(std_results(items=[trow(tid="t1", title="漂移后")]),
+                         base_url="http://127.0.0.1:2")
 
-    def tearDown(self):
-        board_tui.curses = self._saved
-
-    def _serve(self, handler):
-        srv = http.server.HTTPServer(("127.0.0.1", 0), handler)
-        threading.Thread(target=srv.serve_forever, daemon=True).start()
-        self.addCleanup(srv.shutdown)
-        self.addCleanup(srv.server_close)
-        return f"http://127.0.0.1:{srv.server_address[1]}"
-
-    def _home_with(self, port):
-        home = Path(tempfile.mkdtemp())
-        self.addCleanup(shutil.rmtree, home, True)
-        (home / ".agora").mkdir(parents=True)
-        (home / ".agora" / "service.json").write_text(json.dumps({"port": port}))
-        (home / ".agora" / "root.token").write_text("tok\n")
-        return home
-
-    def test_port_drift_heals_base_and_clears_banner(self):  # Req: F168
-        old_h, new_h = _drift_stub("漂移前"), _drift_stub("漂移后")
-        old_base, new_base = self._serve(old_h), self._serve(new_h)
-        home = self._home_with(int(old_base.rsplit(":", 1)[1]))
-
-        def flip():  # daemon 重启换端口：旧端口死＋service.json 已指新端口
-            old_h.alive = False
-            (home / ".agora" / "service.json").write_text(json.dumps(
-                {"port": int(new_base.rsplit(":", 1)[1])}))
+        def flip():
+            old.alive = False
         scr = _FlipStdscr([-1, -1, ord("q")], flip=flip)
-        run(scr, old_base, "tok", home)
+        with unittest.mock.patch("board_tui._boot_client",
+                                 return_value=new) as bt:
+            run(scr, old, "/tmp/any-home")
         heads = [s for _, s in scr.lines if s.startswith(" agora board")]
         self.assertTrue(heads)
-        self.assertNotIn("offline", heads[-1])  # 换 base 重试成功即清横幅
-        self.assertTrue(any("漂移后" in s for _, s in scr.lines))  # 帧来自新端口
-        self.assertRegex(heads[-1], r"frame \d{2}:\d{2}:\d{2}")  # 末次成功帧时刻
+        self.assertNotIn("offline", heads[-1])  # 换 client 重试成功即清横幅
+        self.assertTrue(any("漂移后" in s for _, s in scr.lines))  # 帧来自新端点
+        self.assertRegex(heads[-1], r"frame \d{2}:\d{2}:\d{2}")   # 末次成功帧时刻
+        bt.assert_called_once_with("/tmp/any-home")
 
-    def test_no_drift_keeps_offline_banner_and_frame_time(self):  # Req: F168
-        h = _drift_stub("目标")
-        base = self._serve(h)
-        home = self._home_with(int(base.rsplit(":", 1)[1]))  # 端口不变＝真不可达
-        scr = _FlipStdscr([-1, -1, ord("q")], flip=lambda: setattr(h, "alive", False))
-        run(scr, base, "tok", home)
+    def test_no_drift_keeps_offline_banner_and_frame_time(self):  # Req: F168/F383
+        h = FlakyClient(std_results(), base_url="http://127.0.0.1:1")
+        same = FakeClient(std_results(), base_url="http://127.0.0.1:1")
+        scr = _FlipStdscr([-1, -1, ord("q")],
+                          flip=lambda: setattr(h, "alive", False))
+        with unittest.mock.patch("board_tui._boot_client", return_value=same):
+            run(scr, h, "/tmp/any-home")
         heads = [s for _, s in scr.lines if s.startswith(" agora board")]
-        self.assertIn("offline", heads[-1])  # 无漂移＝保旧帧＋离线横幅
+        self.assertIn("offline", heads[-1])  # base_url 未漂移＝保旧帧＋离线横幅
         self.assertRegex(heads[-1], r"frame \d{2}:\d{2}:\d{2}")  # 陈旧可感知
 
+    def test_home_none_disables_selfheal(self):  # Req: F168/F383
+        h = FlakyClient(std_results())
+        scr = _FlipStdscr([-1, -1, ord("q")],
+                          flip=lambda: setattr(h, "alive", False))
+        with unittest.mock.patch("board_tui._boot_client") as bt:
+            run(scr, h)                        # home 缺省＝不自愈
+        bt.assert_not_called()
+        heads = [s for _, s in scr.lines if s.startswith(" agora board")]
+        self.assertIn("offline", heads[-1])
 
-class _AlarmBoard(http.server.BaseHTTPRequestHandler):
-    """F77 run() 夹具：/board 全帧＋/task_alarm 记录请求回执。"""
-    calls = []
+
+class TestRunEscalateKey(_CursesStubCase):
+    """F77 `!` 全链（v4 更名）：help 行钉死顺序＋escalate 回执进状态栏。"""
+
+    def test_bang_wires_help_status_and_payload(self):  # Req: F77/F383
+        c = FakeClient(std_results({
+            ("task", "escalate"):
+                {"result": {"escalated": True, "to": "pr-root"}}}))
+        scr = _FakeStdscr([ord("!"), ord("q")])  # 首帧 sel 已落任务行 t1
+        run(scr, c)
+        self.assertTrue(any("p/P prompt | ! escalate | x cancel" in s
+                            for _, s in scr.lines))  # help 行钉死顺序
+        self.assertTrue(any("escalate t1: sent" in s for _, s in scr.lines))
+        self.assertIn(("task", "escalate", {"task_id": "t1"}), c.calls)
+
+    def test_bang_failure_receipt_shown(self):  # Req: F77/F383
+        c = FakeClient(std_results({
+            ("task", "escalate"):
+                {"result": {"escalated": False, "reason": "terminal_merged"}}}))
+        scr = _FakeStdscr([ord("!"), ord("q")])
+        run(scr, c)
+        self.assertTrue(any("escalate t1: terminal_merged" in s
+                            for _, s in scr.lines))
+
+
+class TestRunCancelAndNudge(_CursesStubCase):
+    """x→y cancel 与 p/P nudge 全链：回执进状态栏＋payload 取证。"""
+
+    def test_cancel_wires_status_and_payload(self):  # Req: F11/F383
+        c = FakeClient(std_results({
+            ("task", "get"): {"result": task_wire(version=3)},
+            ("task", "cancel"): {"result": task_wire(version=4,
+                                                     state="cancelled")}}))
+        scr = _FakeStdscr([ord("x"), ord("y"), ord("q")])
+        run(scr, c)
+        self.assertTrue(any("cancel t1: cancelled=True" in s
+                            for _, s in scr.lines))
+        self.assertIn(("task", "cancel",
+                       {"task_id": "t1", "expected_version": 3,
+                        "force": True}), c.calls)
+
+    def test_p_and_P_nudge_wires_status_and_payload(self):  # Req: F73/F383
+        c = FakeClient(std_results({
+            ("task", "nudge"): {"result": {"nudged": True, "to": "pr-w1"}},
+            ("message", "create"): {"result": {"id": "msg-x",
+                                               "sequence": 1}}}))
+        scr = _FakeStdscr([ord("p"), ord("q")])
+        run(scr, c)
+        self.assertTrue(any("prompt t1: sent" in s for _, s in scr.lines))
+        self.assertIn(("task", "nudge", {"task_id": "t1"}), c.calls)
+        scr = _FakeStdscr([ord("P"), ord("x"), 13, ord("q")])
+        run(scr, c)
+        self.assertIn(("message", "create",
+                       {"channel": "task", "kind": "note", "task_id": "t1",
+                        "body": "x"}), c.calls)
+
+
+class TestNoV3Endpoints(unittest.TestCase):
+    def test_v3_path_strings_absent(self):  # Req: F383
+        """源码与测试不再出现 v3 端点字样（字符串拼构避免自匹配）。"""
+        bad = ("/" + "board", "/" + "task_cancel", "/" + "task_nudge",
+               "/" + "task_alarm")
+        for path in (ROOT / "board_tui.py",
+                     ROOT / "tests" / "test_board_tui.py"):
+            src = path.read_text(encoding="utf-8")
+            for s in bad:
+                self.assertNotIn(s, src, f"{path.name} 残留 v3 端点字样: {s}")
+
+
+class _StubV4(http.server.BaseHTTPRequestHandler):
+    """v4 信封桩：task.list/session.list/message.list 三面（selftest 真
+    subprocess 全链用，全程离线不触真 daemon）。"""
 
     def log_message(self, *a):
         pass
 
     def do_POST(self):
         n = int(self.headers.get("Content-Length", 0))
-        body = json.loads(self.rfile.read(n) or b"{}")
-        if self.path == "/task_alarm":
-            _AlarmBoard.calls.append(body)
-            out = {"alarmed": True}
+        self.rfile.read(n)
+        if self.path.endswith("task/list"):
+            item = {"id": "t1", "state": "running", "title": "目标",
+                    "owner_principal_id": "pr-root",
+                    "assignee_principal_id": "pr-w1", "created_at_ms": 0,
+                    "updated_at_ms": 0, "project_dir": None, "model": None,
+                    "delivery": None, "waiting_on": None}
+            out = {"items": [item], "next_page_token": None,
+                   "summary": {"buckets": {"active": ["t1"], "attention": [],
+                                           "done": [], "merged": [],
+                                           "cancelled": []},
+                               "counts": {"running": 1},
+                               "forest": [{"id": "t1", "children": []}]}}
+        elif self.path.endswith("session/list"):
+            out = {"bindings": []}
+        elif self.path.endswith("message/list"):
+            out = {"items": [esc_msg()], "next_page_token": None}
         else:
-            out = {"buckets": {}, "forest": ["t1"],
-                   "tasks": {"t1": trow()}, "events": []}
-        data = json.dumps(out).encode()
+            out = {}
+        data = json.dumps({"ok": True, "result": out, "meta": {}}).encode()
         self.send_response(200)
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
         self.wfile.write(data)
 
 
-class TestRunAlarmKey(unittest.TestCase):
-    """F77 `!` 全链：help 行钉死顺序＋alarm 回执进状态栏。"""
-
-    def setUp(self):
-        # 无头环境跑 run()：桩掉 curses 面（同 TestRunErrSemantics）
-        self._saved = board_tui.curses
-        board_tui.curses = types.SimpleNamespace(
-            curs_set=lambda n: None, has_colors=lambda: False,
-            color_pair=lambda i: 0, keyname=lambda k: b"KEY_NULL",
-            A_REVERSE=0, A_DIM=0, A_BOLD=0)
-
-    def tearDown(self):
-        board_tui.curses = self._saved
-
-    def test_bang_wires_help_status_and_payload(self):  # Req: F77
-        srv = http.server.HTTPServer(("127.0.0.1", 0), _AlarmBoard)
-        threading.Thread(target=srv.serve_forever, daemon=True).start()
-        try:
-            base = f"http://127.0.0.1:{srv.server_address[1]}"
-            _AlarmBoard.calls = []
-            scr = _FakeStdscr([ord("j"), ord("!"), ord("q")])  # j 越桶头选中 t1
-            run(scr, base, "tok")
-            self.assertTrue(any("p/P prompt | ! alarm | x cancel" in s
-                                for _, s in scr.lines))  # help 行钉死顺序
-            self.assertTrue(any("alarm t1: sent" in s for _, s in scr.lines))
-            self.assertEqual(_AlarmBoard.calls, [{"task": "t1"}])
-        finally:
-            srv.shutdown()
-            srv.server_close()
+def _v4_home(port):
+    """F380 工件沙箱：七键 service.json＋五键 root.json＋token 文件。"""
+    home = Path(tempfile.mkdtemp())
+    (home / ".agora").mkdir(parents=True)
+    (home / ".agora" / "service.json").write_text(json.dumps(
+        {"backend": "v4", "api_version": "4.0",
+         "url": f"http://127.0.0.1:{port}", "port": port, "pid": 0,
+         "version": "test", "started_at_ms": 0}), encoding="utf-8")
+    (home / ".agora" / "root.json").write_text(json.dumps(
+        {"version": 1, "principal_id": "pr-root", "session_id": None,
+         "role": "root", "token_file": "credentials/root.token"}),
+        encoding="utf-8")
+    (home / "credentials").mkdir()
+    (home / "credentials" / "root.token").write_text("tok-smoke",
+                                                     encoding="utf-8")
+    return home
 
 
 class TestSmoke(unittest.TestCase):
-    def test_selftest_one_frame_against_stub_agorad(self):  # Req: F10/F5
-        srv = http.server.HTTPServer(("127.0.0.1", 0), _StubBoard)
+    def test_selftest_one_frame_against_stub_agorad(self):  # Req: F10/F5/F383
+        srv = http.server.HTTPServer(("127.0.0.1", 0), _StubV4)
         threading.Thread(target=srv.serve_forever, daemon=True).start()
-        home = Path(tempfile.mkdtemp())
         mfd, sfd = pty.openpty()  # curses 需真 tty：pty 哑端
+        home = None
         try:
-            (home / ".agora").mkdir(parents=True)
-            (home / ".agora" / "root.token").write_text("tok-smoke\n")
-            (home / ".agora" / "service.json").write_text(
-                json.dumps({"port": srv.server_address[1]}))
+            home = _v4_home(srv.server_address[1])
             env = dict(os.environ, AGORA_HOME=str(home), TERM="xterm",
                        AGORA_BOARD_INTERVAL="1")
             p = subprocess.Popen(
@@ -1870,16 +1790,13 @@ class TestSmoke(unittest.TestCase):
 class TestOneColPty(unittest.TestCase):
     """F188 pty E2E：1 列窗跑 --selftest 全链不崩（修复前 rc==2）。"""
 
-    def test_selftest_one_col_window_against_stub_agorad(self):  # Req: F188
-        srv = http.server.HTTPServer(("127.0.0.1", 0), _StubBoard)
+    def test_selftest_one_col_window_against_stub_agorad(self):  # Req: F188/F383
+        srv = http.server.HTTPServer(("127.0.0.1", 0), _StubV4)
         threading.Thread(target=srv.serve_forever, daemon=True).start()
-        home = Path(tempfile.mkdtemp())
         mfd, sfd = pty.openpty()  # curses 需真 tty：pty 哑端
+        home = None
         try:
-            (home / ".agora").mkdir(parents=True)
-            (home / ".agora" / "root.token").write_text("tok-smoke\n")
-            (home / ".agora" / "service.json").write_text(
-                json.dumps({"port": srv.server_address[1]}))
+            home = _v4_home(srv.server_address[1])
             fcntl.ioctl(mfd, termios.TIOCSWINSZ,
                         struct.pack("HHHH", 24, 1, 0, 0))  # 1 列窗＝溢出源
             env = dict(os.environ, AGORA_HOME=str(home), TERM="xterm",

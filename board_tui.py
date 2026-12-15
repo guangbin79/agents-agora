@@ -1,12 +1,15 @@
 #!/usr/bin/env python3
-"""board_tui——Agent View（F10/F5）：curses 链树仪表盘，vi motion（less 形态）。
+"""board_tui——Agent View（F10/F5/F383）：curses 链树仪表盘，vi motion（less 形态）。
 
 模型层纯函数与 curses 壳分离：build_rows（五桶计数行＋链树任务行＋升级事件
 行）与 handle_key（键位表→Action）可测；壳只拉数据、画行、执行 Action。
-数据面＝agorad HTTP /board（五桶＋链＋逐任务明细）；root 牌自动读
-$AGORA_HOME/.agora/root.token，端口读 .agora/service.json；会话 tail 只读
-$XDG_DATA_HOME/opencode/opencode.db（sqlite ro，失败降级为提示行）。
-边界：无模式切换（less 同款）；p/P 手动 worker 提示；x 取消须 y 确认行；:命令行不做。
+数据面＝client_v4（task.list view=board 恰一次＋session.list 绑定映射＋
+message.list system/escalate 单页）；root 牌经 client_v4.discover 读 F380
+工件（七键 service.json＋五键 root.json），端口漂移自愈比较 base_url；
+会话 tail 只读 $XDG_DATA_HOME/opencode/opencode.db（sqlite ro，失败降级
+为提示行）。桶归属/着色全按服务端 buckets 成员查，TUI 零分类逻辑。
+边界：无模式切换（less 同款）；p/P 手动 worker 提示；x 取消须 y 确认行；
+:命令行不做。
 """
 import curses
 import json
@@ -16,21 +19,23 @@ import sqlite3
 import sys
 import time
 import unicodedata
-import urllib.request
 from collections import namedtuple
 from pathlib import Path
 
-# 升级事件类别（与 agorad/domain.py DeliveryPolicy.ESCALATES 逐项一致，
-# 测试互锁 tests/test_escalate_kinds.py——独立命令不 import agorad；F269）
-_KINDS = frozenset(("quality", "reinject-fail", "dispatcher-dead",
-                    "stalled", "env-gone", "verify-dead", "verify-infra",
-                    "external-stale", "unpublished", "zombie"))
+# 升级词表（F383）：v4 唯一 escalate kind＝"escalate"（真源 TaskService.
+# escalate 落 system 通道 escalate 消息，agorad/application/task.py），本单
+# 测试钉住；v3 十类词表随 v3 看板事件面退役（F383 dropped）。
+_KINDS = frozenset(("escalate",))
 
-# 五桶固序（计数行与数字键 1-5 同序）；桶归属映射 _bucket 单点，禁两套口径
-_BUCKETS = ("已合并", "在飞", "失败", "阻塞", "已取消")
-# 桶显示名（gt-c05d6e）：内部键＝服务端 buckets 中文键，仅渲染层映射
-_LABELS = {"已合并": "Merged", "在飞": "In-flight", "失败": "Failed",
-           "阻塞": "Blocked", "已取消": "Cancelled"}
+# 五桶固序＝服务端键位（TaskProjection.board_summary 单源）；桶归属＝
+# 服务端 buckets 成员查（零本地分类兜底，F383）
+_BUCKETS = ("active", "attention", "done", "merged", "cancelled")
+# 桶显示名（中文标签，键位顺序跟服务端）
+_LABELS = {"active": "在飞", "attention": "需关注", "done": "已完成",
+           "merged": "已合并", "cancelled": "已取消"}
+# 桶→着色域（attention 沿用 v3 blocked 色；done 保持 v3 在飞青色）
+_DOMAIN = {"active": "fly", "attention": "blocked", "done": "fly",
+           "merged": "merged", "cancelled": "gone"}
 
 Action = namedtuple("Action", "op task arg")
 Action.__new__.__defaults__ = (None, None)
@@ -64,23 +69,13 @@ def _flat(lines):
                 out.append(seg)
     return out
 
-def _bucket(t):
-    """桶归属唯一口径（同 adapter.buckets 逐支对齐）：merged/closed→已合并；
-    blocked＋delivery.status=failed→失败，其余 blocked→阻塞；cancelled→已取消；
-    其余（dispatched/running/done/verify_failed/reopened…）→在飞。"""
-    state = t["state"]
-    if state in ("merged", "closed"):
-        return "已合并"
-    if state == "blocked":
-        return ("失败" if (t.get("delivery") or {}).get("status") == "failed"
-                else "阻塞")
-    return "已取消" if state == "cancelled" else "在飞"
 
-
-def _domain(t):
-    """状态着色域：失败桶沿用 blocked 色，其余同五桶口径。"""
-    return {"已合并": "merged", "在飞": "fly", "失败": "blocked",
-            "阻塞": "blocked", "已取消": "gone"}[_bucket(t)]
+def _domain(tid, sbuckets):
+    """状态着色域（F383）：按服务端桶成员查，零本地分类逻辑。"""
+    for name in _BUCKETS:
+        if tid in (sbuckets or {}).get(name, ()):
+            return _DOMAIN[name]
+    return "fly"
 
 
 def _gkey(t):
@@ -116,25 +111,27 @@ def build_rows(snap, events, filt="", now=None, expanded=None, bucket=None,
                group=None, gexpanded=None, titles=None, scollapsed=None):
     """渲染模型：五桶计数行＋链树任务行（缩进/着色域/相对时间）＋升级事件行。
 
-    snap＝HTTP /board 汇合（tasks 全集＋chain 根链 BFS 序）；events 全量审计
-    行，只取各 escalate 类紧随其任务行高亮；filt 子串滤（tid/title/state，
-    桶行恒在）；bucket＝激活桶视图（数字键 1-5）：只显该桶任务行，与文本
-    过滤 AND 叠加、同样穿透折叠，计数行恒全局口径；桶行带键位数字前缀
-    （"N Label count"，gt-87f3c2），激活桶头并置 "*"。
+    snap＝client_v4 board 汇合（tasks 全集＋chain 序＋parents 森林拍平映射
+    ＋服务端 buckets＋sessions principal→session 绑定）；events＝system/
+    escalate 单页消息，按 kind 过滤紧随其任务行高亮；filt 子串滤（tid/
+    title/state，桶行恒在）；bucket＝激活桶视图（数字键 1-5）：只显该桶
+    （服务端成员集）任务行，与文本过滤 AND 叠加、同样穿透折叠，计数行恒
+    全局口径；桶行带键位数字前缀（"N Label count"，gt-87f3c2），激活桶头
+    并置 "*"。
     group＝项目分组视图（0 键）：按 _gkey（仓 basename）分组渲染，组头行
-    （kind="group"，题＝标签＋组员数，样式同桶行）按组内最新 created 降序，
-    组员保持 forest DFS 近序；gexpanded＝组展开集，缺省空＝全折叠只显组头，
-    文本/桶过滤与分组叠加且穿透组折叠（命中组员照显，组头恒在）；组展开即
-    全显组员（组折叠语义取代子树折叠）。
-    链深按 worker→dispatcher 边上溯，环有界。行序 DFS 子树聚簇
-    （子代紧随父代，同层保持 chain 原序）；expanded＝展开集，任务行仅当全部
-    严格祖先都在其中才显示（空集＝默认折叠只显根层），escalate 事件行随任务
-    行同显隐；过滤非空时穿透折叠，命中行照常显示。
-    titles（F115）＝sid→会话标题映射：forest 根层 ≥2 派发会话时按派发会话
-    分组出头（会话名＋可见根任务数，根任务 depth+1 挂头下、嵌套不重挂），
-    单会话不激活板面不变。
-    scollapsed（F131）＝折叠会话头集：缺省空＝全展开（保 F115 既有板面）；过滤/
-    桶视图穿透会话折叠、会话头恒在（同组折叠语义）。
+    （kind="group"，题＝标签＋组员数，样式同桶行）按组内最新 created_at_ms
+    降序，组员保持 forest DFS 近序；gexpanded＝组展开集，缺省空＝全折叠
+    只显组头，文本/桶过滤与分组叠加且穿透组折叠（命中组员照显，组头恒在）；
+    组展开即全显组员（组折叠语义取代子树折叠）。
+    链深按 parents 映射上溯，环有界。行序 DFS 子树聚簇（子代紧随父代，
+    同层保持 chain 原序）；expanded＝展开集，任务行仅当全部严格祖先都在
+    其中才显示（空集＝默认折叠只显根层），escalate 事件行随任务行同显隐；
+    过滤非空时穿透折叠，命中行照常显示。
+    titles（F115）＝sid→会话标题映射：forest 根层 ≥2 绑定会话时按绑定
+    会话分组出头（会话名＋可见根任务数，根任务 depth+1 挂头下、嵌套不重
+    挂），单会话不激活板面不变；owner 无绑定归 "?" 块（tail 目标 None）。
+    scollapsed（F131）＝折叠会话头集：缺省空＝全展开（保 F115 既有板面）；
+    过滤/桶视图穿透会话折叠、会话头恒在（同组折叠语义）。
     """
     now = time.time() if now is None else now
     expanded = expanded if expanded is not None else set()
@@ -142,20 +139,19 @@ def build_rows(snap, events, filt="", now=None, expanded=None, bucket=None,
     scol = scollapsed if scollapsed is not None else set()
     tasks = snap.get("tasks", {})
     chain = [tid for tid in snap.get("chain", []) if tid in tasks]
+    parents = snap.get("parents") or {}       # forest 拍平（load_board 单源）
+    sessions = snap.get("sessions") or {}     # principal→session 绑定
+    sb = snap.get("buckets") or {}            # 服务端五键桶成员
     esc = {}
     for e in events:
-        if (e.get("event") == "escalate" and e.get("kind") in _KINDS
-                and e.get("task") in chain):
-            esc.setdefault(e["task"], []).append(e["kind"])
-    parent = {tid: next((p for p in chain if tasks[p].get("worker_sid")
-                         == tasks[tid].get("dispatcher_sid")), None)
-              for tid in chain}
+        if e.get("kind") in _KINDS and e.get("task_id") in chain:
+            esc.setdefault(e["task_id"], []).append(e["kind"])
     depth = {}
     for tid in chain:
         seen, d, cur = set(), 0, tid
         while cur not in seen:
             seen.add(cur)
-            up = parent.get(cur)
+            up = parents.get(cur)
             if up is None:
                 break
             d, cur = d + 1, up
@@ -163,7 +159,7 @@ def build_rows(snap, events, filt="", now=None, expanded=None, bucket=None,
     kids = {tid: [] for tid in chain}
     roots = []
     for tid in chain:
-        (roots if parent[tid] is None else kids[parent[tid]]).append(tid)
+        (roots if parents.get(tid) is None else kids[parents[tid]]).append(tid)
     order = []
     stack = roots[::-1]
     while stack:                       # 显式栈 DFS：链深由远端 JSON 定，不触递归上限
@@ -173,21 +169,15 @@ def build_rows(snap, events, filt="", now=None, expanded=None, bucket=None,
     order += [tid for tid in chain if tid not in set(order)]  # 环上孤岛 DFS 不可达，保链序兜底
 
     def _shown(tid):
-        cur, seen = parent.get(tid), set()
+        cur, seen = parents.get(tid), set()
         while cur is not None and cur not in seen:
             seen.add(cur)
             if cur not in expanded:
                 return False
-            cur = parent.get(cur)
+            cur = parents.get(cur)
         return True
 
-    sb = snap.get("buckets")
-    if sb is not None:      # 服务端全局五桶口径（gt-6def73）
-        buckets = {name: len(sb.get(name, [])) for name in _BUCKETS}
-    else:                   # 旧响应无 buckets：本地计数兜底（同 _bucket 口径）
-        buckets = dict.fromkeys(_BUCKETS, 0)
-        for t in tasks.values():
-            buckets[_bucket(t)] += 1
+    buckets = {name: len(sb.get(name, [])) for name in _BUCKETS}
     rows = [Row("bucket", title=f"{'*' if name == bucket else ''}"
                 f"{_BUCKETS.index(name) + 1} {_LABELS.get(name, name)} {n}",
                 domain="bucket")  # 数字前缀＝键位 1-5 可发现性（gt-87f3c2）
@@ -196,44 +186,28 @@ def build_rows(snap, events, filt="", now=None, expanded=None, bucket=None,
 
     def _emit(out, tid):
         t = tasks[tid]
-        # F54 验证中间态列上可见；过滤/桶/着色仍用原始 state，口径不动。
-        # Req: F101 awaiting_external 驻留态独立显示＋handoff commit/base 入
-        # note 列（不误判 merged——着色域仍按原始 state 归在飞）。
-        state, handoff = t["state"], ""
-        if state == "done" and t.get("in_gate"):
-            state = "done·验证中"
-        elif state == "done" and (t.get("delivery") or {}).get(
-                "status") == "awaiting_external":
-            d = t.get("delivery") or {}
-            state = "done·待外部"
-            handoff = "".join(filter(None, [
-                f"@{(d.get('commit') or '')[:7]}" if d.get("commit") else "",
-                f"←{(d.get('base') or '')[:7]}" if d.get("base") else "",
-                f"#{d.get('attempt')}" if d.get("attempt") else ""]))
-        # Req: F124 受控等待入 note 列（状态列定宽 13 放不下 tid）；升级标记优先；
-        # Req: F125 最小产物观测 art:<phase>:<rc> 兜底（escalate>handoff>wait>art）；
-        # rc=None（runner_exception 产物）显示 '-'，不泄漏 Python None 字面量
-        wait = f"wait:{t['waiting_on']}" if t.get("waiting_on") else ""
-        ga = t.get("gate_artifact") or {}
-        rc = ga.get("rc")
-        art = (f"art:{ga.get('phase')}:{'-' if rc is None else rc}"
-               if ga.get("path") else "")
-        note = " ".join(esc.get(tid, [])) or handoff or wait or art
-        out.append(Row("task", tid, depth[tid], state, t.get("title", ""),
-                       t.get("worker_sid"), rel_time(t.get("last_seen"), now),
-                       note, _domain(t),
+        # note 列（F383）：escalate > waiting_on；v4 无 in_gate/
+        # gate_artifact/awaiting_external 投影（dropped 记 F383）。
+        note = " ".join(esc.get(tid, [])) or (
+            f"wait:{t['waiting_on']}" if t.get("waiting_on") else "")
+        out.append(Row("task", tid, depth[tid], t["state"], t.get("title", ""),
+                       sessions.get(t.get("assignee_principal_id")),
+                       rel_time(t["updated_at_ms"] / 1000
+                                if t.get("updated_at_ms") else None, now),
+                       note, _domain(tid, sb),
                        Path(t["project_dir"]).name if t.get("project_dir")
                        else ""))
         for kind in esc.get(tid, []):
             out.append(Row("event", tid, depth[tid] + 1, "",
-                           f"↑ escalate[{kind}]", note=kind, domain="warn"))
+                           "↑ escalate", note=kind, domain="warn"))
 
-    if group:                  # 0 键分组视图：组头＝组内最新 created 降序
+    if group:                  # 0 键分组视图：组头＝组内最新 created_at_ms 降序
         gmap = {}
         for tid in order:
             gmap.setdefault(_gkey(tasks[tid]), []).append(tid)
-        keys = sorted(gmap, key=lambda k: max(tasks[t].get("created") or 0.0
-                                              for t in gmap[k]), reverse=True)
+        keys = sorted(gmap, key=lambda k: max(tasks[t].get("created_at_ms")
+                                              or 0 for t in gmap[k]),
+                      reverse=True)
         for k in keys:
             members = gmap[k]
             rows.append(Row("group", k, title=f"{k} {len(members)}",
@@ -244,7 +218,7 @@ def build_rows(snap, events, filt="", now=None, expanded=None, bucket=None,
                 t = tasks[tid]
                 if f and f not in f"{tid} {t.get('title', '')} {t['state']}".lower():
                     continue
-                if bucket is not None and _bucket(t) != bucket:
+                if bucket is not None and tid not in sb.get(bucket, ()):
                     continue
                 _emit(rows, tid)
         return rows
@@ -254,22 +228,22 @@ def build_rows(snap, events, filt="", now=None, expanded=None, bucket=None,
         t = tasks[tid]
         if f and f not in f"{tid} {t.get('title', '')} {t['state']}".lower():
             return False    # 过滤穿透折叠：命中行全部照常显示，不看 expanded
-        if bucket is not None and _bucket(t) != bucket:
-            return False    # 桶视图同语义穿透折叠（口径与计数行同源）
+        if bucket is not None and tid not in sb.get(bucket, ()):
+            return False    # 桶视图同语义穿透折叠（口径＝服务端成员集）
         return bool(f) or bucket is not None or _shown(tid)
 
     sess_tids, cur = {}, None
-    for tid in order:       # 会话块（F115）：根开块（键＝dispatcher_sid）子归当前块
-        if parent[tid] is None:
-            cur = tasks[tid].get("dispatcher_sid")
+    for tid in order:  # 会话块（F115/F383）：根开块（键＝owner 绑定 sid）子归当前块
+        if parents.get(tid) is None:
+            cur = sessions.get(tasks[tid].get("owner_principal_id"))
         sess_tids.setdefault(cur, []).append(tid)
 
     if len(sess_tids) > 1:  # 多派发会话才分组；单会话走既有循环形态不变
         for tid in order:
-            if parent[tid] is None:
+            if parents.get(tid) is None:
                 depth[tid] += 1     # 根挂会话头下；嵌套保持任务树不重挂
         for sid, block in sess_tids.items():
-            nroot = sum(1 for t in block if parent[t] is None and _vis(t))
+            nroot = sum(1 for t in block if parents.get(t) is None and _vis(t))
             if nroot:               # 无可见根任务（桶/过滤）的会话整组不出头
                 rows.append(Row("session", sid, domain="bucket",
                                 title=f"{_pad(_sname(sid, titles), 28)} {nroot}"))
@@ -322,7 +296,7 @@ def handle_key(m, key):
     """vi 键位→Action，model 就地演进（less 形态，无模式切换）。
 
     键位：j/k 移动（桶头只作分隔不停驻） g/G 跳顶底 Enter 明细 h 返回 l 会话 tail d doctor
-    p 自检 P 自定义提示（任务锁定） ! 手动拍僵（root，F77） x cancel（y/n 确认行） z 折叠/展开（任务子树/组头成员/会话块）
+    p 内置提示 P 自定义提示（任务锁定） ! 手动升级（root） x cancel（y/n 确认行） z 折叠/展开（任务子树/组头成员/会话块）
     Z 全折全展 / 过滤（单行输入态） 1-5 桶视图（同键复原） 0 项目分组模式 r 即刷 q 退出。
     """
     if m.get("input") is not None:            # 过滤/提示单行输入态
@@ -379,8 +353,8 @@ def handle_key(m, key):
             m["view"] = "board"
             return Action("back")
         return Action("noop")
-    if key == "l":                              # F133：l 专 tail，L 退役
-        if r and r.kind == "task" and r.worker:
+    if key == "l":                              # F133/F383：l 专 tail，arg＝绑定 sid（可 None＝降级提示）
+        if r and r.kind == "task":
             m["view"] = "tail"
             return Action("tail", arg=r.worker)
         return Action("noop")
@@ -399,7 +373,7 @@ def handle_key(m, key):
         return Action("noop")
     if key == "!":
         if m.get("view") == "board" and r and r.kind == "task":
-            return Action("alarm", task=r.tid)  # F77：root 手动拍僵（服务端细授权）
+            return Action("escalate", task=r.tid)  # F77/F383：root 手动升级（服务端细授权）
         return Action("noop")
     if key == "x":
         if m.get("view") == "board" and r and r.kind == "task":
@@ -451,7 +425,8 @@ def handle_key(m, key):
     return Action("noop")                      # 非引导键忽略
 
 
-# ---------------- 数据面（agorad HTTP＋会话 tail 只读） ----------------
+# ---------------- 数据面（client_v4＋会话 tail 只读） ----------------
+
 
 def _pointer_home():
     """~/.agora-home 指针回退（gt-32c051：MCP 壳/install 写入的统一发现桥）；缺失/空白＝无。"""
@@ -463,92 +438,115 @@ def _pointer_home():
 
 
 def _home_path(home=None):
-    """home 解析链单点（discover 与 run 失败自愈共用，Req: F168）：
+    """home 解析链单点（main 启动与 run 失败自愈共用，Req: F168/F383）：
     显式 home → $AGORA_HOME → ~/.agora-home 指针 → 缺省 plaza。"""
     return Path(home or os.environ.get("AGORA_HOME") or _pointer_home()
                 or Path.home() / ".agents-agora-plaza")
 
 
-def discover(home=None):
-    """root 牌＋端口：$AGORA_HOME/.agora/{root.token,service.json}。"""
-    home = _home_path(home)
-    sj = json.loads((home / ".agora" / "service.json").read_text(encoding="utf-8"))
-    token = (home / ".agora" / "root.token").read_text(encoding="utf-8").strip()
-    if token.startswith("{"):  # Req: F158 v3 authsvc 落 JSON 形（v2 install 纯文本）——两形同读
-        try:
-            tok = json.loads(token)["token"]
-            if not isinstance(tok, str) or not tok:  # Req: F161 对齐 CLI（F159 ②）：非串/空值＝坏形，勿 str 强转
-                raise ValueError("token 键须为非空字符串值")  # 不回显值——牌面防漏
-            token = tok
-        except (ValueError, KeyError, TypeError) as e:
-            raise ValueError(f"root.token JSON 坏形或缺 token 键: {e}") from None
-    return f"http://127.0.0.1:{sj['port']}", token
+def _boot_client(home=None):
+    """v4 client 引导（F383，repo/pkg/载荷三安装形态）：本文件所在目录入
+    sys.path——repo 根/site-packages 根/载荷目录三处 agorad 包均与本文件
+    同层；client_v4.discover 读真 F380 工件（七键 service.json＋五键
+    root.json，零 v3 root.token 回退）建 ClientV4。"""
+    d = str(Path(__file__).resolve().parent)
+    if d not in sys.path:
+        sys.path.insert(0, d)
+    from agorad.client_v4 import ClientV4, discover
+    info = discover(home)
+    return ClientV4(info["base_url"], info["token"], info["session_id"])
 
 
-def _call(base, token, path, body, timeout=5):
-    req = urllib.request.Request(
-        base + path, data=json.dumps(body).encode(),
-        headers={"Content-Type": "application/json", "X-Agora-Token": token},
-        method="POST")
-    with urllib.request.urlopen(req, timeout=timeout) as r:
-        return json.loads(r.read().decode())
+def load_board(client):
+    """board 全量（F48/F383）：client.board() 恰一次 task.list(view=board)
+    ＋一次 session.list（root 作用域建 principal→session 绑定映射，供
+    tail 目标与会话头）＋一次 message.list（system/escalate 单页上限
+    50，int token 恒单页不经 all_pages）。summary.forest 就地拍平为
+    {task_id: parent_id}；离线由壳兜住。"""
+    top = client.board()
+    parents = {}
+
+    def _walk(nodes, up):
+        for n in nodes or ():
+            parents[n["id"]] = up
+            _walk(n.get("children"), n["id"])
+
+    _walk((top.get("summary") or {}).get("forest"), None)
+    items = top.get("items", [])
+    bindings = client.call("session", "list", {})["result"].get("bindings", [])
+    escalates = client.call("message", "list",
+                            {"channel": "system", "kind": "escalate",
+                             "limit": 50})["result"].get("items", [])
+    return {"tasks": {t["id"]: t for t in items},
+            "chain": [t["id"] for t in items],
+            "parents": parents,
+            "buckets": (top.get("summary") or {}).get("buckets") or {},
+            "sessions": {b["principal_id"]: b["session_id"]
+                         for b in bindings}}, escalates
 
 
-def load_board(base, token):
-    """board 全量（F48）：单次 {"view":"full"} 取齐五桶＋森林序＋投影任务＋事件。
-
-    旧形态逐任务明细 N+1 全库扫退役；明细页改 detail action 懒取单次
-    {"task": tid}。离线由壳兜住。
-    """
-    top = _call(base, token, "/board", {"view": "full"})
-    order = top.get("forest", top.get("chain", []))
-    return {"tasks": top.get("tasks", {}), "chain": order,
-            "buckets": top.get("buckets")}, top.get("events", [])
-
-
-def try_cancel(base, token, task):
-    """task_cancel 一次并回状态文本：取消失败≠离线（离线只由轮询上报）。"""
+def try_cancel(client, task):
+    """task.get→task.cancel 两跳并回状态文本（F383）：force 直透（x→y
+    确认行已是人为破坏性门，等价 CLI --force）；版本竞态只报不重试。
+    取消失败≠离线（离线只由轮询上报）。"""
     try:
-        # force 直透：x→y 确认行已是人为破坏性门，等价 CLI --force
-        r = _call(base, token, "/task_cancel", {"task": task, "force": True})
-        if r.get("reason") == "queued":  # Req: F287（F267 门内排队取消＝受理非拒）
-            n = r.get("cancelled")
-            return (f"cancel {task}: cancelled={n} queued（门走完由服务结算）"
-                    if n else f"cancel {task}: queued（门走完由服务结算）")
-        if r.get("cancelled"):
-            return f"cancel {task}: cancelled={r.get('cancelled')}"
-        # 无 reason 即 noop 竞态（已冻结）；hint 缺省不渲染悬空括号
-        reason = r.get("reason") or "noop"
-        hint = r.get("hint")
-        return (f"cancel {task}: 拒 {reason}（{hint}）" if hint
-                else f"cancel {task}: 拒 {reason}")
+        cur = client.call("task", "get", {"task_id": task})["result"]
+        r = client.call("task", "cancel",
+                        {"task_id": task,
+                         "expected_version": cur["version"],
+                         "force": True})["result"]
+        if r.get("cancel_state") == "queued":  # F330 门内排队＝受理非拒
+            return f"cancel {task}: queued（门走完由服务结算）"
+        if r.get("state") == "cancelled":
+            return f"cancel {task}: cancelled=True"
+        return f"cancel {task}: 拒 noop"
     except Exception as e:
+        d = getattr(e, "details", None)
+        if isinstance(d, dict) and d.get("reason") == "worker_busy":
+            return f"cancel {task}: 拒 worker_busy"
+        code = getattr(e, "code", None)
+        if code:  # 失败信封（state_conflict 版本竞态/not_found/…）直显不重试
+            return f"cancel {task}: 拒 {code}（{getattr(e, 'message', '')}）"
         return f"cancel failed: {e}"
 
 
-def try_nudge(base, token, task, body=None):
-    """task_nudge 一次并回状态文本：发送失败≠离线（离线只由轮询上报）。"""
-    payload = {"task": task}
-    if body is not None:
-        payload["body"] = body
+def try_nudge(client, task, body=None):
+    """提示一次并回状态文本（F383）：内置 p＝task.nudge（无正文）；P 自
+    定义文本＝message.create（channel="task"、kind="note"、task_id、body
+    ——wake 由服务端 channel=task 派生，wire schema 无 wake 键）。发送
+    失败≠离线（离线只由轮询上报）。"""
     try:
-        r = _call(base, token, "/task_nudge", payload)
-        if r.get("nudged"):
+        if body is None:
+            r = client.call("task", "nudge", {"task_id": task})["result"]
+            ok, why = r.get("nudged"), r.get("reason")
+        else:
+            r = client.call("message", "create",
+                            {"channel": "task", "kind": "note",
+                             "task_id": task, "body": body})["result"]
+            ok, why = bool(r.get("id")), None
+        if ok:
             return f"prompt {task}: sent"
-        return f"prompt {task}: {r.get('reason', 'failed')}"
+        return f"prompt {task}: {why or 'failed'}"
     except Exception as e:
+        code = getattr(e, "code", None)
+        if code:
+            return f"prompt failed: {code}（{getattr(e, 'message', '')}）"
         return f"prompt failed: {e}"
 
 
-def try_alarm(base, token, task):
-    """task_alarm 一次并回状态文本：发送失败≠离线（离线只由轮询上报）。"""
+def try_escalate(client, task):
+    """task.escalate 一次并回状态文本（F77/F383，try_alarm 更名随迁）：
+    发送失败≠离线（离线只由轮询上报）。"""
     try:
-        r = _call(base, token, "/task_alarm", {"task": task})
-        if r.get("alarmed"):
-            return f"alarm {task}: sent"
-        return f"alarm {task}: {r.get('reason', 'failed')}"
+        r = client.call("task", "escalate", {"task_id": task})["result"]
+        if r.get("escalated"):
+            return f"escalate {task}: sent"
+        return f"escalate {task}: {r.get('reason', 'failed')}"
     except Exception as e:
-        return f"alarm failed: {e}"
+        code = getattr(e, "code", None)
+        if code:
+            return f"escalate failed: {code}（{getattr(e, 'message', '')}）"
+        return f"escalate failed: {e}"
 
 
 def _tail_clock(tc):
@@ -648,40 +646,46 @@ def session_titles(sids):
     return {i: t for i, t in found if t}
 
 
+# v4 TaskResource 明细列（F383：v3 dispatcher_sid/worker_sid/created/
+# last_seen/env_dir/fail_streak/chain_depth 键集随 v3 面退役）
+_DETAIL_KEYS = ("id", "version", "state", "title", "owner_principal_id",
+                "assignee_principal_id", "parent_task_id", "req_id",
+                "created_at_ms", "updated_at_ms", "project_dir", "model",
+                "group", "waiting_on", "cancel_state")
+
+
 def detail_page(d):
-    """明细页文本：全字段＋事件尾＋done 结论。"""
+    """明细页文本（F383）：TaskResource 全字段＋task.history 版本尾＋
+    completion_result 结论投影（v3 done_body 退役）。"""
     t = d.get("task", {})
-    lines = [f"{k}: {t.get(k)}" for k in
-             ("title", "state", "dispatcher_sid", "worker_sid", "created",
-              "last_seen", "env_dir", "project_dir", "fail_streak",
-              "chain_depth")]
-    lines.append("---- events tail ----")
-    lines += [f"{e.get('ts', 0):.0f} {e.get('actor')} {e.get('event')}"
-              f" {e.get('kind', '')}".rstrip() for e in d.get("events", [])[-10:]]
-    if d.get("done_body"):
-        lines += ["---- done verdict ----", str(d["done_body"])[:2000]]
+    lines = [f"{k}: {t.get(k)}" for k in _DETAIL_KEYS]
+    lines.append("---- history tail ----")
+    lines += [f"v{h.get('version')} {h.get('state')} @{h.get('updated_at_ms')}"
+              for h in (d.get("history") or [])[-10:]]
+    if t.get("completion_result"):
+        lines += ["---- done verdict ----", str(t["completion_result"])[:2000]]
     return lines
 
 
 def doctor_page(v, now=None):
-    """doctor 页文本：年龄排行/最后活动排行/僵态候选/环境在盘性。"""
+    """doctor 页文本（F383）：分类／任务龄排行（rel_time(age_seconds)）／
+    逾期 timer（due_at_ms 渲染）／系统态。v3 last_seen_rank/
+    stale_candidates/env/verify_hygiene_findings 四节无 v4 数据源已
+    dropped（记 F383）。"""
     now = time.time() if now is None else now
-    lines = ["---- task age ----"]
-    lines += [f"{tid}  {rel_time(now - age, now)}" for tid, age in v.get("age_rank", [])]
-    lines.append("---- last activity (stalest first) ----")
-    lines += [f"{tid}  {rel_time(ts, now)}" for tid, ts in v.get("last_seen_rank", [])]
-    lines.append("---- stale candidates (in-flight >20min idle, up to owner) ----")
-    lines += [f"{tid}  {rel_time(ts, now)}" for tid, ts in v.get("stale_candidates", [])]
-    lines.append("---- envs ----")
-    lines += [f"{e['tid']} {'on-disk' if e['on_disk'] else 'missing'} {e['env_dir']}"
-              for e in v.get("env", [])]
-    # Req: F287 两读投影可见（timers_overdue 只有 /v3 doctor 带）
+    lines = ["---- classification ----"]
+    lines += [f"{tid}  {cls if cls is not None else '-'}"
+              for tid, cls in (v.get("classification") or {}).items()]
+    lines.append("---- task age ----")
+    lines += [f"{tid}  {rel_time(now - age, now)}"
+              for tid, age in v.get("age_rank", [])]
     lines.append("---- overdue timers ----")
-    lines += [f"{tid}  overdue {sec}s" for tid, sec in v.get("timers_overdue", [])] \
+    lines += [f"{t.get('id')} {t.get('task_id')}  overdue "
+              f"{max(0, int((now * 1000 - (t.get('due_at_ms') or 0)) // 1000))}s"
+              for t in v.get("timers_overdue", [])] or ["（无）"]
+    lines.append("---- system ----")
+    lines += [f"{k}={s}" for k, s in sorted((v.get("system") or {}).items())] \
         or ["（无）"]
-    lines.append("---- verify hygiene ----")
-    lines += [f"{f['tid']}  {f['code']}: {f['fragment']}"
-              for f in v.get("verify_hygiene_findings", [])] or ["（无）"]
     return lines
 
 
@@ -707,7 +711,7 @@ def _color(domain):
 
 def _row_text(r):
     """任务/事件行文本：列全部定宽，last_seen 宽度浮动不漂移 repo 列。
-    note（Req: F101 awaiting_external 的 handoff 事实）仅任务行渲染。"""
+    note（升级/受控等待事实）仅任务行渲染。"""
     return (f"{'  ' * r.depth}{r.tid}: {_pad(r.title or '', 32)}"
             f"     {_pad(r.state, 13)} {_pad(r.last_seen or '-', 5)}"
             + (f"  {r.repo}" if r.repo else "")
@@ -742,7 +746,7 @@ def draw_board(stdscr, m, status="", err=None):
     if h >= 3:  # F177 矮窗守卫：行 h-3/h-2 不存在时 addnstr 即 addnwstr ERR
         stdscr.addnstr(h - 3, 0,
                        " j/k move | g/G jump | Enter detail | l tail | d doctor"
-                       " | p/P prompt | ! alarm | x cancel | r refresh | z/Z fold"
+                       " | p/P prompt | ! escalate | x cancel | r refresh | z/Z fold"
                        " | q quit",
                        w - 1, curses.A_DIM)
     if h >= 2:
@@ -776,10 +780,11 @@ def draw_page(stdscr, title, lines, follow=False):
     stdscr.refresh()
 
 
-def run(stdscr, base, token, home=None):
+def run(stdscr, client, home=None):
     """主循环：画→getch 阻塞 interval（AGORA_BOARD_INTERVAL 可配）；按键即时用
     内存模型重画，仅超时 -1 或 r 才 poll 拉 HTTP（避免每键 N+1 卡顿）。
-    home 在手时轮询失败重读 service.json 自愈 base（Req: F168）；缺省不自愈。"""
+    home 在手时轮询失败重新 discover 重建 client 自愈（Req: F168/F383，
+    base_url 漂移才切换）；缺省不自愈。"""
     interval = max(0.2, float(os.environ.get("AGORA_BOARD_INTERVAL", "5")))
     curses.curs_set(0)
     _init_colors()
@@ -796,32 +801,34 @@ def run(stdscr, base, token, home=None):
     def _fetch():
         """单次取帧入模型；成功才清离线横幅（缓存重建不洗掉 err）。"""
         nonlocal snap, events, err, last_ok
-        snap, events = load_board(base, token)
+        snap, events = load_board(client)
         last_ok = time.time()
-        m["titles"] = session_titles(  # F115 会话头标题：只读降级，板面优先
-            {t.get("dispatcher_sid") for t in snap.get("tasks", {}).values()}
-            - {None, "root"})
+        m["titles"] = session_titles(  # F115/F383 会话头标题：owner 绑定 sid
+            {snap.get("sessions", {}).get(t.get("owner_principal_id"))
+             for t in snap.get("tasks", {}).values()} - {None})
         _rebuild()
         err = None                     # 仅新帧成功才清离线横幅；缓存重建不洗掉 err
 
     def poll():
         """拉一帧刷新内存模型；失败保旧行置 err（err 语义＝轮询离线）。
-        Req: F168 端口漂移自愈：home 在手时失败重读 service.json，base 变了
-        即换新端点重试一次（daemon 重启换端口即恢复）；端口未漂移或
-        service.json 不可读＝真不可达，仍保旧帧＋离线横幅。"""
-        nonlocal err, base, token
+        Req: F168/F383 自愈：home 在手时失败重新 discover 重建 client，
+        base_url 漂移即换新端点重试一次（daemon 重启换端口即恢复）；未漂移
+        或工件不可读＝真不可达，仍保旧帧＋离线横幅。"""
+        nonlocal err, client
         try:
             _fetch()
             return
         except Exception as e:                 # 离线/坏帧：保旧行＋报因
             err = str(e)
+        if home is None:
+            return                             # 缺省不自愈
         try:
-            nb, nt = discover(home) if home is not None else (None, None)
+            nb = _boot_client(home)
         except Exception:
-            return                             # service.json 坏/缺＝真离线
-        if nb is None or nb == base:
+            return                             # 工件坏/缺＝真离线
+        if nb.base_url == client.base_url:
             return                             # 端口未漂移＝真不可达
-        base, token = nb, nt
+        client = nb
         try:
             _fetch()
         except Exception as e:
@@ -836,8 +843,9 @@ def run(stdscr, base, token, home=None):
                                scollapsed=m.get("scollapsed"))
         m["tids"] = set(snap.get("tasks", {}))     # Z 全展宇宙：tid 与分组键全集
         m["groups"] = {_gkey(t) for t in snap.get("tasks", {}).values()}
-        m["sids"] = {t.get("dispatcher_sid")       # F131 Z 全折宇宙（嵌套派发
-                     for t in snap.get("tasks", {}).values()}  # 超集，折空块无副作用）
+        m["sids"] = {snap.get("sessions", {}).get(   # F131 Z 全折宇宙（绑定
+            t.get("owner_principal_id"))             # 超集，折空块无副作用）
+            for t in snap.get("tasks", {}).values()}
         m["sel"] = min(m["sel"], max(0, len(m["rows"]) - 1))
         _skip_bucket(m, down=True)
         status = (f"{len(m['rows'])} rows  poll {interval:g}s"
@@ -846,19 +854,24 @@ def run(stdscr, base, token, home=None):
                      if last_ok is not None else ""))
 
     def _pull_detail():
-        """F127 明细取新帧：失败保旧页，空页降级提示（doctor/tail 同款）。"""
+        """F127 明细取新帧（F383：task.get＋task.history 两跳）：失败保旧
+        页，空页降级提示（doctor/tail 同款）。"""
         nonlocal page
         try:
-            page = detail_page(_call(base, token, "/board", {"task": page_tid}))
+            t = client.call("task", "get", {"task_id": page_tid})["result"]
+            h = client.call("task", "history",
+                            {"task_id": page_tid, "limit": 10})["result"]
+            page = detail_page({"task": t, "history": h.get("versions", [])})
         except Exception as e:
             if not page:
                 page = [f"detail unavailable: {e}"]
 
     def _pull_tail():
-        """F131 tail 取新帧：失败保旧页，空页降级提示（同 _pull_detail）。"""
+        """F131/F383 tail 取新帧：无绑定降级提示行；失败保旧页，空页降级
+        提示（同 _pull_detail）。"""
         nonlocal page
         try:
-            page = tail_session(page_sid)
+            page = tail_session(page_sid) if page_sid else ["（无会话绑定）"]
         except Exception as e:
             if not page:
                 page = [f"session tail unavailable: {e}"]
@@ -882,16 +895,16 @@ def run(stdscr, base, token, home=None):
         if a.op == "quit":
             return
         if a.op == "cancel":
-            msg = try_cancel(base, token, a.task)
+            msg = try_cancel(client, a.task)
             poll()                                 # cancel 本就发 HTTP，顺势刷一帧
             status = msg                           # 保住取消回执不被轮询状态覆盖
         elif a.op == "nudge":
-            msg = try_nudge(base, token, a.task, a.arg)
+            msg = try_nudge(client, a.task, a.arg)
             poll()                                 # 提示已发 HTTP，顺势刷一帧
             status = msg
-        elif a.op == "alarm":
-            msg = try_alarm(base, token, a.task)
-            poll()                                 # 拍僵已发 HTTP，顺势刷一帧
+        elif a.op == "escalate":
+            msg = try_escalate(client, a.task)
+            poll()                                 # 升级已发 HTTP，顺势刷一帧
             status = msg
         elif a.op == "refresh":
             poll()                                 # r 手动刷：立即拉一帧
@@ -911,7 +924,7 @@ def run(stdscr, base, token, home=None):
             _pull_detail()
         elif a.op == "doctor":
             try:
-                page = doctor_page(_call(base, token, "/v3/doctor", {}))
+                page = doctor_page(client.doctor())
             except Exception as e:
                 page = [f"doctor unavailable: {e}"]
         elif a.op == "tail":
@@ -924,10 +937,9 @@ def run(stdscr, base, token, home=None):
 
 def selftest():
     """smoke：真连一次＋curses 画一帧即退（0＝帧成）。"""
-    base, token = discover()
     err = None
     try:
-        snap, events = load_board(base, token)
+        snap, events = load_board(_boot_client())
         rows = build_rows(snap, events)
     except Exception as e:
         rows, err = [], str(e)
@@ -956,9 +968,9 @@ def main(argv=None):
         _tty_setup()
         if "--selftest" in argv:
             return selftest()
-        home = _home_path()   # Req: F168：解析一次传 run，轮询失败自愈重读 service.json
-        base, token = discover(home)
-        curses.wrapper(run, base, token, home)
+        home = _home_path()   # Req: F168/F383：解析一次传 run，轮询失败自愈重 discover
+        client = _boot_client(home)
+        curses.wrapper(run, client, home)
         return 0
     except KeyboardInterrupt:
         return 0

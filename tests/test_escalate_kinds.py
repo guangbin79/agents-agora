@@ -1,16 +1,14 @@
-"""失控类别单源互锁（Req: F269）——board_tui 是不 import agorad 的
-独立命令，字面量保留；此处用测试把 _KINDS 钉死到 DeliveryPolicy.ESCALATES。"""
+"""失控类别单源互锁（Req: F269/F383）——v3 时代 board_tui._KINDS 与
+DeliveryPolicy.ESCALATES 的互锁半边已退役（F383：board_tui 数据面切
+client_v4，escalate 词表唯一 kind 由本单测试钉 TaskService.escalate 真
+源）；healthsvc/domain 互锁原样保留。"""
 import unittest
 
 import agorad.domain as domain
 import agorad.healthsvc as healthsvc
-import board_tui
 
 
 class TestEscalateKindsInterlock(unittest.TestCase):  # Req: F269
-    def test_board_tui_kinds_equals_delivery_escalates(self):
-        self.assertEqual(board_tui._KINDS, domain.DeliveryPolicy.ESCALATES)
-
     def test_gatefiles_dead_member_removed(self):
         self.assertNotIn("gatefiles", domain.DeliveryPolicy.ESCALATES)
 
