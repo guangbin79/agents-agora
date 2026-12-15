@@ -471,6 +471,24 @@ class TestSwitch(_Base):
         self.svc.switch(self.PRINCIPAL, "root", self.head, str(new), "sw-f")
         self.assertEqual(self.fresh().tx_count, self.txs0 + 1)  # 恰审计一笔
 
+    def test_switch_cross_gen_opid_idempotency_not_crash(self):  # Req: F376
+        # A→B→A→B 同 op_id 跨代重试：settle 面 execute 转译裸 frozen
+        # ApiError 直穿围栏 CM＝FrozenInstanceError 崩溃——必须接壳转出
+        # 结构化 idempotency_conflict（不崩、零半账）
+        new, head1, txs1 = self.switched("sw-x")
+        self.svc.rollback(self.PRINCIPAL, "root", head1, str(new),
+                          "rb-x")  # 回到 A（A 账＋rollback 审计）
+        head_a2 = self.fresh().head
+        with self.assertRaises(ApiError) as ctx:  # 同 op_id 三段重试
+            self.svc.switch(self.PRINCIPAL, "root", head_a2, str(new),
+                            "sw-x")  # B 账旧 record canonical 不符
+        self.assertEqual(ctx.exception.code, "idempotency_conflict")
+        st2 = self.fresh()
+        self.assertEqual(st2.tx_count, txs1)  # 撞账零新写（seg1 record 原样）
+        self.assertIsNotNone(st2.get_operation(self.PRINCIPAL, A_SWITCH,
+                                               "sw-x"))
+        self.assertTrue((self.home.path / SWITCH_MANIFEST).is_file())
+
 
 class TestRollback(_Base):
     def test_rollback_success_restores_old_home(self):  # Req: F376
@@ -554,6 +572,46 @@ class TestRollback(_Base):
         self.assertTrue((new / SWITCH_MANIFEST).is_file())  # 零重换
         nh = self.fresh(new)
         self.assertEqual((nh.head, nh.tx_count), (head1, txs1))
+
+    def test_rollback_fs_failure_mapped_zero_action(self):  # Req: F376
+        # 互换第一跳 os.rename 裸 OSError（new 父目录缺席）→state_conflict
+        # 双侧零动作（防丢门已过、改名未行）
+        _new, head1, _txs1 = self.switched()
+        bad = str(self.home.path.parent / "no-such-parent" / "x")
+        swapped = Path(str(self.home.path) + ".swapped")
+        manifest_raw = (self.home.path / SWITCH_MANIFEST).read_bytes()
+        with self.assertRaises(ApiError) as ctx:
+            self.svc.rollback(self.PRINCIPAL, "root", head1, bad, "rb-fs")
+        self.assertEqual(ctx.exception.code, "state_conflict")
+        self.assertEqual((self.home.path / SWITCH_MANIFEST).read_bytes(),
+                         manifest_raw)
+        self.assertTrue(swapped.is_dir())  # 零动作
+        self.assertIsNone(self.fresh().get_operation(
+            self.PRINCIPAL, A_ROLLBACK, "rb-fs"))
+
+    def test_switch_reanchor_os_error_mapped_fail_closed(self):  # Req: F376
+        # 重锚清单落盘 OSError（ENOSPC 族）→state_conflict；审计已落、
+        # manifest 停前移前＝fail-closed 留人工路径（错误面不再裸 500）
+        new = self.new_home()
+        real = ledger_module._write_switch_manifest
+
+        def enospc(home, head, txs):
+            raise OSError(28, "No space left on device")
+
+        ledger_module._write_switch_manifest = enospc
+        self.addCleanup(_restore, ledger_module, "_write_switch_manifest",
+                        real)
+        with self.assertRaises(ApiError) as ctx:
+            self.svc.switch(self.PRINCIPAL, "root", self.head, str(new),
+                            "sw-en")
+        self.assertEqual(ctx.exception.code, "state_conflict")
+        self.assertTrue((self.home.path / SWITCH_MANIFEST).is_file())
+        st2 = self.fresh()
+        self.assertEqual(st2.tx_count, self.txs0 + 1)  # 审计已落
+        manifest = json.loads(
+            (self.home.path / SWITCH_MANIFEST).read_text("utf-8"))
+        self.assertEqual((manifest["head"], manifest["txs"]),
+                         (self.head, self.txs0))  # 清单停前移前（fail-closed）
 
 
 class TestRejections(_Base):

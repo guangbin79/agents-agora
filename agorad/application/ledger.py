@@ -137,6 +137,13 @@ def _map_storage(exc: StorageError):
                     message=str(exc))
 
 
+def _map_os(exc: OSError):
+    """FS 家族裸逃收口（互换第一跳改名/清单落盘 ENOSPC 等）——契约：
+    失败面归 state_conflict（审计已落而重锚缺失等半态＝fail-closed 留
+    人工路径，错误面不再裸 500）。"""
+    return ApiError(code="state_conflict", message=f"fs: {exc}")
+
+
 def _write_json_private(path, payload):
     _atomic_write_bytes(path, json.dumps(payload, ensure_ascii=False,
                                          sort_keys=True,
@@ -233,6 +240,8 @@ class LedgerService:
                     raise _map_cutover(exc) from exc
                 except StorageError as exc:
                     raise _map_storage(exc) from exc
+                except OSError as exc:
+                    raise _map_os(exc) from exc
             try:
                 fresh = _fresh_at(self._home)
                 try:
@@ -254,6 +263,8 @@ class LedgerService:
                 raise r.err from None
             except StorageError as exc:
                 raise _map_storage(exc) from exc
+            except OSError as exc:
+                raise _map_os(exc) from exc
 
     def _do_export(self, head, dest):
         """execute 的 mutate（注入 store UoW 内运行——本线程已被守卫换
@@ -374,6 +385,8 @@ class LedgerService:
                 raise r.err from None
             except StorageError as exc:
                 raise _map_storage(exc) from exc
+            except OSError as exc:
+                raise _map_os(exc) from exc
 
     def _switch_recover(self, principal, op_id, payload, head):
         """证据面（围栏内）：current home SWITCH_MANIFEST 锚合法＋journal
@@ -406,14 +419,17 @@ class LedgerService:
         fresh = GitStore(self._state)  # 新 home 账本（互换后路径易主）
         try:
             tmp = OperationService(fresh, clock=self._clock)
-            out = tmp.execute(
-                action=_ACTION_SWITCH, principal_id=principal,
-                operation_id=op_id, payload=payload,
-                expected_version=head,
-                # 版本闸虚位：expected_head 已在互换前对面探过；canonical
-                # 恒等要求 expected_version 入参一致（重放判据）。
-                current_version=lambda: head,
-                mutate=lambda: _switch_result(self._home, manifest))
+            try:
+                out = tmp.execute(
+                    action=_ACTION_SWITCH, principal_id=principal,
+                    operation_id=op_id, payload=payload,
+                    expected_version=head,
+                    # 版本闸虚位：expected_head 已在互换前对面探过；canonical
+                    # 恒等要求 expected_version 入参一致（重放判据）。
+                    current_version=lambda: head,
+                    mutate=lambda: _switch_result(self._home, manifest))
+            except ApiError as exc:  # execute 转译面裸 ApiError——围栏 CM
+                raise _Reject(exc) from None  # 内禁 frozen 直穿，接壳外转
             _write_switch_manifest(self._home, fresh.head, fresh.tx_count)
             return out.result
         finally:
@@ -459,6 +475,8 @@ class LedgerService:
                 raise r.err from None
             except StorageError as exc:
                 raise _map_storage(exc) from exc
+            except OSError as exc:
+                raise _map_os(exc) from exc
 
     def _rollback_recover(self, principal, op_id, payload, head, new_home):
         """证据面（围栏内）：current 无清单＋new_home 有清单（锚合法、
@@ -492,11 +510,15 @@ class LedgerService:
         fresh = GitStore(self._state)
         try:
             tmp = OperationService(fresh, clock=self._clock)
-            return tmp.execute(
-                action=action, principal_id=principal, operation_id=op_id,
-                payload=payload, expected_version=head,
-                current_version=lambda: head,  # 闸虚位——同 canonical 判据
-                mutate=lambda: result).result
+            try:
+                return tmp.execute(
+                    action=action, principal_id=principal,
+                    operation_id=op_id, payload=payload,
+                    expected_version=head,
+                    current_version=lambda: head,  # 闸虚位——同 canonical 判据
+                    mutate=lambda: result).result
+            except ApiError as exc:  # 围栏 CM 内禁 frozen ApiError 直穿
+                raise _Reject(exc) from None
         finally:
             fresh.close()
 
