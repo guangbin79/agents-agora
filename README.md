@@ -26,7 +26,7 @@ Ledger stack: agorad runs the v3 git-only backend — an append-only git journal
 
 The difference in one line: **the LLM holds the steering wheel; the machine holds the brakes.** Orchestration — what to run, in what order, when to replan — stays in your conversation, so mid-flight intent (*"now apply the same fix to repoB and repoC"*) becomes a new schedule on the spot. And agents don't grade their own homework here: the verify command runs under the service, not the worker — green means the tests actually passed on the exact commit being merged.
 
-> **Super Agent pillars**: this repo is the dispatch pillar (Router). The other two: [silicon-memory](https://github.com/guangbin79/silicon-memory) (memory/state separation) and [coding-gates](https://github.com/guangbin79/coding-gates) (quality supervision gates). Together they form the super agent implementation.
+> **Super Agent pillars**: this repo is the orchestration pillar (dispatch Router / lifecycle / terminal verification). The other two: [silicon-memory](https://github.com/guangbin79/silicon-memory) (memory) and [coding-gates](https://github.com/guangbin79/coding-gates) (discipline). Together they form the super agent implementation: memory feeds decisions, discipline produces acceptance, orchestration strings the loop.
 
 ## Quick Start
 
