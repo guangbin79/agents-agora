@@ -213,8 +213,9 @@ class MessagingService:
         return self._deliver(msg, decision, self._export_path(msg))
 
     def mail_transition(self, tid, to, text, task):
-        """Req: F207 (F63/F171) 终态邮件必达：终态迁移（merged/closed/
-        blocked——cancelled 已随 F241 除名，一律零邮件不发不占窗）外呼一封，
+        """Req: F207 (F63/F171) 终态邮件必达：终态迁移（merged/blocked
+        ——closed 已随 F374 除名（收口零邮件，tasksvc result 消息 notify
+        面照旧），cancelled 已随 F241 除名，一律零邮件不发不占窗）外呼一封，
         正文经 mail.human_mail 人话渲染（会话行 text 逐字节不变——渲染只进
         邮件面）。Req: F241 收件判据：仅主会话任务（str(root_sid or "") 以
         "ses" 开头）发——子代理/root 面终态静默；F237 abnormal_only 旋钮
@@ -222,7 +223,8 @@ class MessagingService:
         未登记/落库 I/O 败不吞邮件兜底（必达恰在故障场景兑现——调用方在
         结算路径无条件调用）。(tid,60s) 窗只吞 merged→closed 门尾相邻对
         （merged 发信才占窗；mailer 返 False＝确认败不占窗，closed 可重试）
-        ，其余终态互不吞；(tid,to,updated_ms) 键重放去重——同迁移重放恰一
+        ，其余终态互不吞——F374 后 closed 不入缝，窗写不消费（机制保留）；
+        (tid,to,updated_ms) 键重放去重——同迁移重放恰一
         封、跨迁移照发（键在外呼成功后才占：失败重放可重试，比 v2 先占键
         多一次必达机会——见 docs/reqs/entries/F207.md 有意差异声明）。
         外缝异常不抛：邮件面尽力而为，不得断裂终态门链。

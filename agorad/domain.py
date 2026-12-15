@@ -56,8 +56,10 @@ TERMINAL_TASK_STATES = frozenset({"cancelled", "closed"})
 # 与 TERMINAL_TASK_STATES 语义不同（真子集，merged 可逆转 closed）勿并
 FROZEN_TASK_STATES = frozenset({"merged", "closed", "cancelled"})
 # Req: F270 终态邮件集单源：F241 后 cancelled 一律零邮件（死成员已删）——
-# messaging.TERMINAL_MAIL 与 DeliveryPolicy.TERMINAL_EMAIL_STATES 引用同一对象
-TERMINAL_MAIL_STATES = frozenset({"merged", "closed", "blocked"})
+# messaging.TERMINAL_MAIL 与 DeliveryPolicy.TERMINAL_EMAIL_STATES 引用同一对象。
+# Req: F374 closed 除名——收口零邮件（无行动项，tasksvc result 消息 notify
+# 面照旧）；60s 窗机制保留但 closed 不再入缝（写窗无消费）
+TERMINAL_MAIL_STATES = frozenset({"merged", "blocked"})
 # Req: F265 可重建状态集（死会话重建续作）单源：在跑两态＋续修两态，
 # Recover._REINJECTABLE 与 health tick 重注入判定共用同一对象
 REBUILDABLE_TASK_STATES = frozenset({"dispatched", "running",

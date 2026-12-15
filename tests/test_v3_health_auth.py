@@ -913,6 +913,20 @@ class TestEscalate(_Base):  # 断言8
             self.assertTrue(posted and f"失控[{kind}]" in posted[-1], kind)
             self.assertIn("escalate", self.events("ag-e"))  # 审计照旧
 
+    def test_ext_stale_issue_agent_muted_by_client_key(self):  # Req: F374
+        self.seed("ag-ia", state="running", worker_sid=WORKER,
+                  client_key="titannavi-issue-agent:issue-437:note-1")
+        self.health.escalate(KIND_EXT_STALE, "ag-ia")
+        self.assertEqual(self.emails, [])  # issue-agent 域 external-stale 零邮件
+        self.assertIn("escalate", self.events("ag-ia"))  # 审计照旧
+        posted = [b for k, b in self.bodies(DISPATCHER) if k == "escalate"]
+        self.assertTrue(posted and "失控[external-stale]" in posted[-1])
+        self.seed("ag-oth", state="running", worker_sid=WORKER,
+                  client_key="webapp:issue-12:note-3")
+        self.health.escalate(KIND_EXT_STALE, "ag-oth")
+        self.assertEqual(len(self.emails), 1)  # 非 issue-agent 域照发
+        self.assertEqual(self.emails[0][0], "ag-oth")
+
     def test_non_quiet_wakes_without_email(self):
         self.seed("ag-e", state="running", worker_sid=WORKER)
         self.health.escalate(KIND_REINJECT, "ag-e")

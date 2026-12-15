@@ -129,7 +129,7 @@ class TestSingleSource(unittest.TestCase):
         self.assertIs(domain.DeliveryPolicy.TERMINAL_EMAIL_STATES,
                       domain.TERMINAL_MAIL_STATES)
         self.assertEqual(set(domain.TERMINAL_MAIL_STATES),
-                         {"merged", "closed", "blocked"})
+                         {"merged", "blocked"})  # Req: F374 closed 除名
 
     def test_after_ok_same_values_distinct_semantics(self):
         # Req: F270 裁定3——_AFTER_OK（前驱放行态）与冻结集同值不同义：

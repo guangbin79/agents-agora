@@ -77,6 +77,11 @@ QUIET_ESCALATES = frozenset({KIND_STALLED, KIND_ENV_GONE, KIND_VERIFY_DEAD,
 MAIL_ESCALATES = frozenset({KIND_ZOMBIE, KIND_VERIFY_DEAD,
                             KIND_VERIFY_INFRA, KIND_EXT_STALE})
 
+# Req: F374 issue-agent 域 external-stale 定向静默：client_key 首段以此结尾
+# 的任务零邮件（既有裁定：issue-agent 任何问题走 issue 面板沟通不发邮件；
+# 审计＋notify post 照旧）
+EXT_STALE_MAIL_MUTE_SUFFIX = "issue-agent"
+
 KIND_NOTE = {
     KIND_STALLED: "在飞超 20min 无活动（僵态候选），请人工关注",
     KIND_ENV_GONE: "任务环境已不在盘——项目仓仍在则重派可重建 env（F71），"
@@ -1286,7 +1291,11 @@ class HealthService:
                                escalate_kind=kind)
             except Exception:
                 pass
-        if kind in MAIL_ESCALATES and self._emailer is not None:  # Req: F241 白名单
+        muted = (kind == KIND_EXT_STALE
+                 and (t.client_key or "").split(":", 1)[0].endswith(
+                     EXT_STALE_MAIL_MUTE_SUFFIX))  # Req: F374 定向静默
+        if (kind in MAIL_ESCALATES and not muted
+                and self._emailer is not None):  # Req: F241 白名单
             try:
                 self._emailer(tid, body)
             except Exception:

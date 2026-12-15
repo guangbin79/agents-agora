@@ -1354,6 +1354,7 @@ class TestApprovalMail(_F236):  # Req: F241——审批邮件面降噪（即时�
         self.assertEqual(len(stub.calls), 1)
         self.assertEqual(stub.calls[0][0], "ag-t01")
         self.assertIn("审批未决", stub.calls[0][1])
+        self.assertIn("「t」", stub.calls[0][1])  # Req: F374 任务标题入题
         self.assertIn("180s 无人批", stub.calls[0][1])
         self.assertIn("deploy-prod", stub.calls[0][1])  # ba 前 200 字
         self.assertEqual(len(self.events("approval_stale_nag")), 1)
@@ -1384,6 +1385,7 @@ class TestApprovalMail(_F236):  # Req: F241——审批邮件面降噪（即时�
         self.svc.sweep()
         self.assertEqual(len(stub.calls), 1)  # 恰一封过期补拍
         self.assertIn("审批已过期", stub.calls[0][1])
+        self.assertIn("「t」", stub.calls[0][1])  # Req: F374 任务标题入题
         self.assertEqual(self.events("approval_stale_nag"), [])  # 无未决双拍
 
     def test_auto_approved_zero_mail(self):  # Req: F236 断言保留（F241 边界）

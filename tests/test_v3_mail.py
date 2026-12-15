@@ -13,9 +13,10 @@ TestHumanMail；test_notification_refs.py 全部（A/A2/A3/C/D/E/F＋触发
 测试四象限：正常（email.json 在→终态邮件出＋人话字段；digest 头带引用）；
 负路径（email.json 缺/坏 JSON→静默跳过；发送失败/外缝异常→吞异常不断链
 ）；崩溃恢复（邮件失败不阻断消息落库——消息行先落库不变式）；幂等
-（60s 窗 merged→closed 邻对恰一封＋(tid,to,updated) 重放去重——F144 口径
-保持）。v3 有意差异：origin_ahead 投影缺席→merged 恒「本地已同步」
-（push 提醒归 F110 unpublished 升级承担，见 docs/reqs/entries/F207.md）。
+（(tid,to,updated) 重放去重恰一封——F144 口径保持；60s 窗机制随 F374
+closed 除名后写而不消费）。v3 有意差异：origin_ahead 投影缺席→merged
+恒「本地已同步」（push 提醒归 F110 unpublished 升级承担，见
+docs/reqs/entries/F207.md）。
 """
 import json
 import os
@@ -215,8 +216,8 @@ class TestSendEmail(_Base):
 
 class TestTerminalMailGrading(_Base):
     """Req: F237 终态邮件分级旋钮＋Req: F241 收件判据：abnormal_only=True
-    时 merged/closed 不发不占窗；cancelled 一律零邮件（不发不占窗，F241
-    已从 TERMINAL_MAIL 除名）；blocked/merged/closed 仅主会话任务
+    时 merged 不发不占窗；cancelled/closed 一律零邮件（不发不占窗，F241/
+    F374 已从 TERMINAL_MAIL 除名）；blocked/merged 仅主会话任务
     （root_sid=ses*）发。缺省 all 的 60s 窗语义不动（锚在 TestTerminalMail）。
     未知值＝all 属 compose 装配映射，锚在 TestComposeOptIn。"""
 
@@ -262,18 +263,18 @@ class TestTerminalMailGrading(_Base):
 
 class TestTerminalMail(_Base):
     """F63 终态邮件必达（test_core_msg.py TestLifecycleNotify F63 段移植
-    ——经 messaging.mail_transition）：人话渲染、60s 窗只吞 merged→closed
-    门尾邻对、(tid,to,updated) 重放去重、外缝异常吞。"""
+    ——经 messaging.mail_transition）：人话渲染、(tid,to,updated) 重放
+    去重、外缝异常吞（60s 窗随 F374 closed 除名后写而不消费）。"""
 
-    def test_terminal_mail_humanized(self):
+    def test_terminal_mail_humanized(self):  # Req: F374 改锚 closed→blocked
         self._svc().mail_transition(
-            self.TID, "closed", "任务 t1 已 closed；commit=abc", self._task())
+            self.TID, "blocked", "任务 t1 已 closed；commit=abc", self._task())
         self.assertEqual(len(self.mailed), 1)
         mail = self.mailed[0][1]
         self.assertTrue(mail.startswith(
-            f"[agora] 已收口：{SUMMARY}（{self.TID}）\n\n"))  # Req: F171 主题行
+            f"[agora] 受阻：{SUMMARY}（{self.TID}）\n\n"))  # Req: F171 主题行
         lines = mail.splitlines()
-        self.assertIn("任务收口（环境已回收）。", lines)
+        self.assertIn("任务受阻——需重派（dispatch）或取消（cancel）。", lines)
         self.assertIn("· 仓库/分支：opencode-agora · main（提交 678f691）",
                       lines)  # 事实行（sha 在案）
         self.assertIn("· 原始通知：任务 t1 已 closed；commit=abc", lines)
@@ -290,14 +291,14 @@ class TestTerminalMail(_Base):
         svc.mail_transition(self.TID, "blocked", "任务受阻", task)
         self.assertEqual(len(self.mailed), 1)  # 同 (tid,to,updated) 恰一封
 
-    def test_merged_then_closed_window_single_email(self):
+    def test_merged_then_closed_window_single_email(self):  # Req: F374 改锚
         task = self._task()
         svc = self._svc()
         svc.mail_transition(self.TID, "merged", "@abc1234", task)
         svc.mail_transition(self.TID, "closed", "commit=abc1234", task)
         self.assertEqual([b.splitlines()[0] for _, b in self.mailed],
                          [f"[agora] 已合并：{SUMMARY}（{self.TID}）"
-                          ])  # 恰一封（窗吞 closed）
+                          ])  # closed 零邮件：收口不再入缝，恰一封 merged
 
     def test_blocked_then_merged_same_window_both_sent(self):
         task = self._task()
@@ -310,27 +311,29 @@ class TestTerminalMail(_Base):
                           f"[agora] 已合并：{SUMMARY}（{self.TID}）"
                           ])  # 窗不跨终态对吞：两封各达
 
-    def test_window_expiry_refires_after_60s(self):
+    def test_window_expiry_refires_after_60s(self):  # Req: F374 改锚
         task = self._task()
         svc = self._svc()
         svc.mail_transition(self.TID, "merged", "@abc1234", task)
         self.clock.advance(30_000)
-        svc.mail_transition(self.TID, "closed", "commit=abc1234", task)  # 窗内吞
+        svc.mail_transition(self.TID, "closed", "commit=abc1234", task)  # 窗内零邮件
         self.clock.advance(31_000)
         later = self._task(updated_ms=(task.updated_ms or 0) + 61_000)
+        svc.mail_transition(self.TID, "closed", "commit=abc1234", later)  # 窗外零邮件
         svc.mail_transition(self.TID, "blocked", "请重派或取消", later)
         self.assertEqual([b.splitlines()[-1] for _, b in self.mailed],
                          ["· 原始通知：@abc1234", "· 原始通知：请重派或取消"])
+                         # closed 窗内外均零邮件：收口恒静默（F374）
 
     def test_failed_send_window_not_consumed_retry_on_next(self):
         attempts, results = [], iter([False, True])
         svc = self._svc(
             mailer=lambda tid, b: attempts.append(b) or next(results))
         task = self._task()
-        svc.mail_transition(self.TID, "merged", "@abc1234", task)  # 败：窗不占
-        svc.mail_transition(self.TID, "closed", "commit=abc1234",
-                            task)  # 窗未占：重试再发
-        self.assertEqual(len(attempts), 2)  # 第二封未被窗吞
+        svc.mail_transition(self.TID, "merged", "@abc1234", task)  # 败：键不占
+        svc.mail_transition(self.TID, "merged", "@abc1234",
+                            task)  # 重放重试（F374 后窗无 closed 消费方，重试走键不占语义）
+        self.assertEqual(len(attempts), 2)  # 第二封未被吞
 
     def test_mailer_exception_swallowed(self):
         def boom(tid, body):

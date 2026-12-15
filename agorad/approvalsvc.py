@@ -376,6 +376,13 @@ class ApprovalService:
         except Exception:
             pass
 
+    def _task_lead(self, tid):
+        """Req: F374 拍人邮件主题带头：任务 <tid>「<title>」——title 缺省
+        退化为裸 <tid>（不出空括号）。"""
+        t = self._store.get_task(tid)
+        title = (t.title if t is not None else None) or ""
+        return f"任务 {tid}「{title}」" if title else f"任务 {tid}"
+
     # ---- approval_reply ----
 
     def reply(self, actor_sid, role, approval_id, decision,
@@ -662,8 +669,8 @@ class ApprovalService:
                 now, "agorad", EV_ORPHANED, fresh.task_id,
                 {"approval": fresh.id, "reason": reason}))
         self._msg.dispatch(msg.id)
-        self._mail(fresh.task_id,  # Req: F236 失联补拍
-                   f"任务 {fresh.task_id} 审批失联\n\n"
+        self._mail(fresh.task_id,  # Req: F236 失联补拍；F374 标题入题
+                   f"{self._task_lead(fresh.task_id)}审批失联\n\n"
                    f"审批 {fresh.id} 失联（{reason}）")
         return True
 
@@ -714,8 +721,8 @@ class ApprovalService:
                     siblings.append(sib.id)
                 n += 1 + len(siblings)
             self._msg.dispatch(primary.id)
-            self._mail(fresh.task_id,  # Req: F236 过期补拍
-                       f"任务 {fresh.task_id} 审批已过期\n\n"
+            self._mail(fresh.task_id,  # Req: F236 过期补拍；F374 标题入题
+                       f"{self._task_lead(fresh.task_id)}审批已过期\n\n"
                        f"审批 {fresh.id} 过期无人应答")
             for m in sib_msgs:  # 兄弟通知同走在线注入（OCR round2）
                 self._msg.dispatch(m.id)
@@ -744,8 +751,8 @@ class ApprovalService:
                 self._store.append_event(self._ev(
                     now, "agorad", EV_STALE, fresh.task_id,
                     {"approval": fresh.id}))
-            self._mail(fresh.task_id,
-                       f"任务 {fresh.task_id} 审批未决"
+            self._mail(fresh.task_id,  # Req: F374 标题入题
+                       f"{self._task_lead(fresh.task_id)}审批未决"
                        f"（{APPROVAL_STALE_NAG_MS // 1000}s 无人批）\n\n"
                        f"{(fresh.question or '')[:200]}")
             n += 1
