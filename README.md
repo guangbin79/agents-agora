@@ -28,6 +28,8 @@ The difference in one line: **the LLM holds the steering wheel; the machine hold
 
 > **Super Agent pillars**: this repo is the dispatch pillar (Router). The other two: [silicon-memory](https://github.com/guangbin79/silicon-memory) (memory/state separation) and [coding-gates](https://github.com/guangbin79/coding-gates) (quality supervision gates). Together they form the super agent implementation.
 
+![Super Agent pillars architecture](docs/img/super-agent-pillars.png)
+
 ## Quick Start
 
 Prerequisites: [opencode](https://opencode.ai) v2 (`curl -fsSL https://opencode.ai/v2/install | bash`), [bun](https://bun.sh) (`curl -fsSL https://bun.sh/install | bash`), `git`, `python3` ≥ 3.10 (stdlib only — zero pip dependencies). Dispatching dsh/pi harness tasks additionally needs docker plus the worker image (built from `dsh-shim/` / `pi-shim/`).

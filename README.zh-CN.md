@@ -26,6 +26,8 @@ agora：  └─ 在隔离的 git worktree 里派一个 worker
 
 > **Super Agent 三支柱**：本仓为「调度」支柱（Router）。另两根：[silicon-memory](https://github.com/guangbin79/silicon-memory)（存算分离：记忆/状态层）· [coding-gates](https://github.com/guangbin79/coding-gates)（质量监督门）。三仓协同构成 super agent 实现。
 
+![Super Agent 三支柱架构](docs/img/super-agent-pillars.png)
+
 ## 快速开始
 
 前置：[opencode](https://opencode.ai) v2（`curl -fsSL https://opencode.ai/v2/install | bash`）、[bun](https://bun.sh)（`curl -fsSL https://bun.sh/install | bash`）、`git`、`python3` ≥ 3.10（仅标准库，零 pip 依赖）。派发 dsh/pi harness 任务另需 docker 与对应 worker 镜像（`dsh-shim/`／`pi-shim/` 自建）。
