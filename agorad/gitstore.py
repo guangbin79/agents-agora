@@ -32,6 +32,11 @@ Req: F361 — v4 timer 全版本快照族：objects/v4-timers/<bucket>/<id>/
 <v>.json（同 v4_task 款，独立族严禁撞 v3 objects/timers）；内联契约
 校验（十三键恰一、state/target_role 枚举、毫秒 int bool 拒、body
 1..2000 可打印、时点可 None），put_timer_v4/get_timer_v4/timers_v4_all。
+Req: F374 — v4 event 不可变追加族：objects/v4-events/<bucket>/<seq>
+.json（同 v4-messages 款，sequence 全局单流派号，独立高水位键
+"v4_event" 禁复用 v3 "event"）；内联契约校验（九键恰一、type 恒
+event、id ev-12hex、sequence 非负 int bool 拒、JSON 往返），写入/
+重放同闸 fail-closed；put_event_v4/get_event_v4/events_v4_all。
 
 裸仓 state/journal.git（HEAD 符号指向 refs/agora/journal）作不可变文本账本：
 canonical 对象（tasks/messages/receipts/mail-cursors＋credentials/events/
@@ -987,6 +992,43 @@ def _cred_reg_from_data(d) -> dict | None:
             "lineage": lineage, "created_ms": created}
 
 
+# ---- Req: F374——v4 event 追加族（内联契约校验，禁 import agorad.model
+# ——gitstore 仅 stdlib＋domain；sequence 高水位独立键 v4_event）----
+
+_V4_EVENT_KEYS = ("id", "type", "sequence", "task_id",
+                  "actor_principal_id", "kind", "body", "metadata",
+                  "created_at_ms")
+_V4_EVENT_ID_RE = re.compile(r"ev-[0-9a-f]{12}\Z")
+
+
+def _v4_event_from_data(d) -> dict:
+    """canonical v4 event data → 记录 dict（写入/重放同闸 fail-closed；
+    类型严格：bool 拒、type 恒 event、id ev-12hex、metadata dict str 键、
+    未知键/缺键一律拒）。"""
+    if not isinstance(d, dict) or set(d) != set(_V4_EVENT_KEYS):
+        raise ValueError("v4 event 字段不符（必填缺席或未知键）")
+    if d["type"] != "event":
+        raise ValueError(f"v4 event type 恒 'event': {d['type']!r}")
+    if not isinstance(d["id"], str) \
+            or not _V4_EVENT_ID_RE.fullmatch(d["id"]):
+        raise ValueError(f"v4 event id 须形如 ev-<12hex>: {d['id']!r}")
+    for k in ("actor_principal_id", "kind", "body"):
+        if not isinstance(d[k], str) or not d[k]:
+            raise ValueError(f"v4 event {k} 须非空 str")
+    if not (d["task_id"] is None
+            or (isinstance(d["task_id"], str) and d["task_id"])):
+        raise ValueError("v4 event task_id 须非空 str|None")
+    if not isinstance(d["metadata"], dict):
+        raise ValueError("v4 event metadata 须 dict")
+    if not all(isinstance(k, str) for k in d["metadata"]):
+        raise ValueError("v4 event metadata 键须 str")
+    if type(d["created_at_ms"]) is not int:
+        raise ValueError("v4 event created_at_ms 须 int（bool 拒）")
+    if type(d["sequence"]) is not int or d["sequence"] < 0:
+        raise ValueError("v4 event sequence 须非负 int（bool 拒）")
+    return d
+
+
 # canonical 路径（bucket＝sha256(id/seq) 前两字节拆两个 hex 目录）
 _H = r"([0-9a-f]{2}/[0-9a-f]{2})"
 _RE_TASK = re.compile(rf"^objects/tasks/{_H}/(?P<id>.+)/(?P<v>[0-9]{{20}})\.json$")
@@ -1031,6 +1073,8 @@ _RE_V4_WIKI = re.compile(
     rf"^objects/v4-wiki-pages/{_H}/(?P<id>.+)/(?P<v>[0-9]{{20}})\.json$")
 _RE_V4_REPO = re.compile(
     rf"^objects/v4-repos/{_H}/(?P<id>.+)/(?P<v>[0-9]{{20}})\.json$")
+_RE_V4_EVENT = re.compile(
+    rf"^objects/v4-events/{_H}/(?P<seq>[0-9]{{20}})\.json$")
 
 # Req: F315——v4 四版本族（重放统一折叠；kind 即对象头 kind）
 _V4_FAMILIES = ((_RE_V4_PRINCIPAL, "v4_principal", _v4_principal_from_data),
@@ -1071,7 +1115,7 @@ def _empty_state():
             "v4_msg_tombs": {}, "v4_workflow_runs": {}, "v4_reviews": {},
             "v4_timers": {}, "v4_approvals": {},
             "v4_plans": {}, "v4_plan_applications": {},
-            "v4_wiki_pages": {}, "v4_repos": {}}
+            "v4_wiki_pages": {}, "v4_repos": {}, "v4_events": {}}
 
 
 class GitStore:
@@ -1326,6 +1370,7 @@ class GitStore:
         v4_plan_apps = {}
         v4_wiki = {}
         v4_repos = {}
+        v4_events, v4_event_ids = {}, set()
         metas, bodies, events, txs = {}, {}, {}, {}
         obj_seqs = []
         for path, sha in entries.items():
@@ -1607,6 +1652,23 @@ class GitStore:
                     bad(path, "v4_repo data id/version 与路径不符")
                 v4_repos.setdefault(m["id"], {})[int(m["v"])] = ent
                 continue
+            m = _RE_V4_EVENT.match(path)
+            if m:  # Req: F374 v4 event 不可变追加族（sequence 唯一；
+                # data↔路径一致性＋id 全局唯一 fail-closed）
+                obj = checked(obj_of(sha, path), path, "v4_event",
+                              int(m["seq"]), 1, m.group(1))
+                obj_seqs.append(obj["seq"])
+                try:
+                    ent = _v4_event_from_data(obj["data"])
+                except (TypeError, KeyError, ValueError) as exc:
+                    bad(path, f"v4_event 实体还原失败: {exc}")
+                if ent["sequence"] != int(m["seq"]):
+                    bad(path, "v4_event data sequence 与路径不符")
+                if ent["id"] in v4_event_ids:
+                    bad(path, f"v4_event id 重复: {ent['id']}")
+                v4_event_ids.add(ent["id"])
+                v4_events[int(m["seq"])] = ent
+                continue
             v4m = next(((kind, m, parse)
                         for rex, kind, parse in _V4_FAMILIES
                         if (m := rex.match(path))), None)
@@ -1724,12 +1786,14 @@ class GitStore:
                       "v4_approvals": v4_approvals,
                       "v4_plans": v4_plans,
                       "v4_plan_applications": v4_plan_apps,
-                      "v4_wiki_pages": v4_wiki, "v4_repos": v4_repos}
+                      "v4_wiki_pages": v4_wiki, "v4_repos": v4_repos,
+                      "v4_events": v4_events}
         for key, top in (("message", max(messages, default=0)),
                          ("event", max(events, default=0)),
                          ("artifact", max(artifacts, default=0)),
                          ("tx", max(txs, default=0)),
-                         ("v4_message", max(v4_msgs, default=0))):
+                         ("v4_message", max(v4_msgs, default=0)),
+                         ("v4_event", max(v4_events, default=0))):
             self._hwm[key] = max(self._hwm.get(key, 0), top)
         for table, kind in ((tasks, "task"), (receipts, "receipt"),
                             (cursors, "cursor"), (creds, "credential"),
@@ -1791,7 +1855,7 @@ class GitStore:
                         "v4_reviews": {}, "v4_timers": {},
                         "v4_approvals": {}, "v4_plans": {},
                         "v4_plan_applications": {}, "v4_wiki_pages": {},
-                        "v4_repos": {}}
+                        "v4_repos": {}, "v4_events": {}}
             self._owner = threading.get_ident()
             try:
                 self._install_guard()
@@ -1914,6 +1978,8 @@ class GitStore:
         if kind == "v4_repo":
             return (f"objects/v4-repos/{_bucket(_safe(ident))}/"
                     f"{_safe(ident)}/{_v(version)}.json")
+        if kind == "v4_event":
+            return f"objects/v4-events/{_bucket(ident)}/{_v(ident)}.json"
         if kind == "artifact":
             return f"objects/artifacts/{_bucket(ident)}/{_v(ident)}.json"
         return f"objects/events/{_bucket(ident)}/{_v(ident)}.json"  # event
@@ -2003,7 +2069,7 @@ class GitStore:
                     "timer_ents", "cred_reg", "artifacts", "approvals",
                     "v4_principals", "v4_bindings", "v4_credentials",
                     "v4_operations", "v4_messages", "v4_cursors",
-                    "v4_msg_tombs", "v4_plan_applications"):
+                    "v4_msg_tombs", "v4_plan_applications", "v4_events"):
             ns[key] = {**s[key], **ov[key]} if ov[key] else s[key]
         if ov["v4_tasks"]:  # Req: F327 全版本驻留——per-task 按版本合并
             # （非最新胜出替换，否则提交后丢历史版本）
@@ -3294,6 +3360,65 @@ class GitStore:
             return None
         ent = self._v4_repo_versions_view(repo_id).get(version)
         return self._v4_repo_checked(ent) if ent is not None else None
+
+    # ---- Req: F374——v4 event 不可变追加面（sequence 高水位独立键
+    # "v4_event"，对象路径 objects/v4-events，禁复用 v3 objects/events
+    # 与 "event" 键）----
+
+    def _v4_events_view(self):
+        merged = dict(self._snap["v4_events"])
+        if self._in_uow():
+            merged.update(self._ov["v4_events"])
+        return merged
+
+    def put_event_v4(self, data) -> dict:
+        """v4 事件入账（不可变追加族）：sequence 输入须 0＝待分配，store
+        以独立高水位 "v4_event" 分配全局递增正 int 并覆盖输出（弃单/
+        CAS 跳号不复用）；同 id 同载荷（除 sequence）幂等返原、异载荷
+        拒；契约内联校验（写入/重放同闸 fail-closed）。"""
+        self._require_uow()
+        try:  # 深拷贝与契约同闸（非 dict/错型一并拒）＋JSON 往返不变
+            stored = copy.deepcopy(data)
+            _v4_event_from_data(stored)
+            raw = json.dumps(stored, ensure_ascii=False,
+                             sort_keys=True).encode("utf-8")
+            if json.loads(raw) != stored:
+                raise ValueError("v4 event data 须 JSON 往返不变")
+        except (TypeError, ValueError) as exc:
+            raise StorageError(str(exc))
+        if stored["sequence"] != 0:
+            raise StorageError("sequence 须 0＝待分配（store 派号，非 0 拒）")
+        merged = self._v4_events_view()
+        prior = next((merged[s] for s in sorted(merged)
+                      if merged[s]["id"] == stored["id"]), None)
+        if prior is not None:
+            if ({k: v for k, v in prior.items() if k != "sequence"} !=
+                    {k: v for k, v in stored.items() if k != "sequence"}):
+                raise StorageError(
+                    f"v4 event id {stored['id']} 已在案且载荷不同")
+            return copy.deepcopy(prior)  # 幂等返原（零新 sequence 零新 tx）
+        seq = self._alloc("v4_event")
+        stored["sequence"] = seq
+        self._ov["v4_events"][seq] = stored
+        self._ov["writes"].append(_Write("put_event_v4", "v4_event",
+                                         seq, 1, stored))
+        return copy.deepcopy(stored)
+
+    def get_event_v4(self, event_id):
+        """按 id 取事件深拷贝（id 不透明；sequence 升序扫描首命中）；
+        缺席/非 str→None。"""
+        if not isinstance(event_id, str) or not event_id:
+            return None
+        merged = self._v4_events_view()
+        for seq in sorted(merged):
+            if merged[seq]["id"] == event_id:
+                return copy.deepcopy(merged[seq])
+        return None
+
+    def events_v4_all(self):
+        """全部 v4 事件深拷贝（sequence 升序——回放保留顺序）。"""
+        merged = self._v4_events_view()
+        return [copy.deepcopy(merged[s]) for s in sorted(merged)]
 
     # ---- Req: F333——v4 message/inbox cursor 仓库面（sequence 高水位
     # 独立键 "v4_message"；对象路径 objects/v4-messages、
