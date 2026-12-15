@@ -130,9 +130,12 @@ class _StackBase(unittest.TestCase):
         self.host = FakeHost()
         self.threads_before = threading.active_count()
         # 近真实钟（identity pointer 过期闸用真实钟——test_identity_bind 同款）
-        self.stack = V4Stack(
-            self.home.path, host=self.host, oc=self.face, gitx=self.gitx
-        )
+        # 旋钮钉缺席（密闭）：门端/生产 env 可能携带 AGORA_GATE_MAX_CONCURRENT
+        with mock.patch.dict(os.environ):
+            os.environ.pop("AGORA_GATE_MAX_CONCURRENT", None)
+            self.stack = V4Stack(
+                self.home.path, host=self.host, oc=self.face, gitx=self.gitx
+            )
         self.stack.start()
 
     def _running_task(self, tid="ag-t1", model=None, bind_sid=None, alive_map=None):
@@ -323,7 +326,9 @@ class TestFailFast(unittest.TestCase):
             self._reject(artifact_keep=bad)
 
     def test_knob_unit(self):  # Req: F379
-        self.assertEqual(gate_max_concurrent_from_env(), 1)  # 缺省 1
+        with mock.patch.dict(os.environ):  # 缺省＝变量缺席（门端 env 钉密闭）
+            os.environ.pop("AGORA_GATE_MAX_CONCURRENT", None)
+            self.assertEqual(gate_max_concurrent_from_env(), 1)
         with mock.patch.dict(os.environ, {"AGORA_GATE_MAX_CONCURRENT": "7"}):
             self.assertEqual(gate_max_concurrent_from_env(), 7)
         with mock.patch.dict(os.environ, {"AGORA_GATE_MAX_CONCURRENT": "x"}):
