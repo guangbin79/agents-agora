@@ -1,10 +1,9 @@
 """agorad.model.artifact — 纯 Artifact 域模型＋art id 单源（Req: F373）。
 
-零 I/O，依赖仅 stdlib＋agorad.api；只读投影面（无 state/version——不可
-变落点，剪枝归 retention，变更归重录）。id 与注册目录 relative_run_dir
-<task_id>/<ts>-<phase>-<seq> 摘要绑定：art-<sha256(relative_run_dir)
-[:16]>——读身份只有派生 id，绝不接受 relative_path/task_id/目录名。
-规则全录 docs/reqs/entries/F373.md。
+零 I/O，依赖仅 stdlib＋agorad.api；只读投影面（无 state/version）。id
+与注册目录 relative_run_dir <task_id>/<ts>-<phase>-<seq> 摘要绑定：
+art-<sha256(relative_run_dir)[:16]>——读身份只有派生 id，绝不接受
+relative_path/task_id/目录名。规则全录 docs/reqs/entries/F373.md。
 """
 import hashlib
 import re

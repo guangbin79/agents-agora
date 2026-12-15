@@ -1,21 +1,22 @@
 """agorad.application.artifact — v4 ArtifactService（Req: F373，P3-8）。
 
 受 scope 约束的 gate artifact 只读服务：get/list 扫 root 重派生 art id
-匹配（唯一读面＝格式校验的 art-16hex，绝不收 relative_path/task_id/
-目录名）；scope 经 TaskService.visible_task_ids 单源（root None＝全量
-哨兵），不复制闭包算法。脱敏双层：metadata 复用 task_projection.redact
-递归键删除；tail 值级 scrub 仅赋值形态（token|secret|credential|
-password|api[_-]?key 后接 =/:）值→[redacted]——禁全文高熵替换（git sha
-不误杀），root 视图同款。路径安全：跳过 symlink 任务/run 目录；meta
-.json/output.log 读取前 lstat 拒 symlink；run dir realpath 须位于 root
-内；除 meta.json/output.log 外零文件读取。anomalies 独立列表不混 items
-不阻断（root OSError 吞为 anomaly）。list 先过滤 task/phase/result 再
-分页，(task_id,relative_run_dir) 升序 keyset（token=末行
+匹配（唯一读面＝格式校验的 art-16hex，绝不收路径/目录名）；scope 经
+TaskService.visible_task_ids 单源（root None＝全量哨兵），不复制闭包。
+脱敏双层：metadata 复用 task_projection.redact 递归键删除；tail 值级
+scrub 仅赋值形态（token|secret|credential|password|api[_-]?key 后接
+=/:）值→[redacted]——禁全文高熵替换（git sha 不误杀），root 视图同款。
+路径安全：跳过 symlink 任务/run 目录；meta.json/output.log 经
+O_NOFOLLOW＋O_NONBLOCK＋fstat 常规文件闸打开（TOCTOU 收口，同
+credential_files 口径）；run dir realpath 须位于 root 内；除 meta.json/
+output.log 外零文件读取。anomalies 独立不混 items 不阻断（root OSError
+吞为 anomaly；scope 过滤——foreign tid/root 级细节不对受限调用方回传）。
+list 先过滤再分页，(task_id,relative_run_dir) 升序 keyset（token=末行
 relative_run_dir，比较对齐排序二元组——tid 含 '-' 时纯串序与二元组序
 不一致）。result 词表：meta rc==0→ok，否则 failure_kind 或 failed。
-retention＝DiskArtifactSink(self._root,keep=self._keep) 单源复用 F291；
-get/list 零剪枝，无用户 delete。不接生产，零新依赖，不新增 GitStore
-族。规则全录 docs/reqs/entries/F373.md。
+retention＝DiskArtifactSink 单源复用 F291；get/list 零剪枝，无 delete。
+不接生产，零新依赖，不新增 GitStore 族。规则全录
+docs/reqs/entries/F373.md。
 """
 import dataclasses
 import json
@@ -23,6 +24,7 @@ import os
 import pathlib
 import re
 import stat
+import sys
 import time
 
 from agorad.api import ApiError
@@ -41,6 +43,8 @@ __all__ = ["ArtifactService"]
 _TAIL_DEFAULT = 65536
 _TAIL_MAX = 1048576
 _LIMIT_MAX = 50
+_NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)  # 同 credential_files 口径
+_NONBLOCK = getattr(os, "O_NONBLOCK", 0)
 
 # Req: F373 值级 scrub：(?<![A-Za-z0-9]) 放行 SNAKE_CASE 前缀、挡大词内
 # 误杀（mytoken=）；值取 \S+ 到空白为止
@@ -111,56 +115,64 @@ class ArtifactService:
     # ---- 扫描与读取（除 meta.json/output.log 外零文件读取）----
 
     def _scan_runs(self):
-        """扫 root 全部注册 run 目录（run 名单源 DiskArtifactSink._is_run
-        禁抄正则）：跳过并记账 symlink 任务/run 目录、非注册目录名、
-        realpath 越 root 界、OSError——返回 ([(tid, run, real_path)],
-        anomalies)，anomalies 独立不阻断。"""
+        """扫 root 全部注册 run 目录（名单源 _is_run 禁抄正则）：跳过
+        并记账 symlink/非注册名/越界/OSError——返回 ([(tid, run, real)],
+        [(tid|None, anomaly)])，tid=None＝root 级仅 root 视图回传。"""
         anomalies = []
         try:
             tentries = sorted(self._root.iterdir())
         except OSError as exc:
-            return [], [f"artifact root 不可扫描: {exc}"]
+            return [], [(None, f"artifact root 不可扫描: {exc}")]
         runs = []
         for tentry in tentries:
             if tentry.is_symlink():
-                anomalies.append(f"symlink 任务目录跳过: {tentry.name}")
+                anomalies.append(
+                    (tentry.name, f"symlink 任务目录跳过: {tentry.name}"))
                 continue
             if not tentry.is_dir():
                 continue  # root 散文件非任务目录，不入扫描不入账
             try:
                 rentries = sorted(tentry.iterdir())
             except OSError as exc:
-                anomalies.append(f"任务目录不可扫描 {tentry.name}: {exc}")
+                anomalies.append(
+                    (tentry.name, f"任务目录不可扫描 {tentry.name}: {exc}"))
                 continue
             for rentry in rentries:
                 rel = f"{tentry.name}/{rentry.name}"
                 if not DiskArtifactSink._is_run(rentry.name):
-                    anomalies.append(f"非 <ts>-<phase>-<seq> 目录名: {rel}")
+                    anomalies.append(
+                        (tentry.name, f"非 <ts>-<phase>-<seq> 目录名: {rel}"))
                     continue
                 if rentry.is_symlink():
-                    anomalies.append(f"symlink run 目录拒读: {rel}")
+                    anomalies.append(
+                        (tentry.name, f"symlink run 目录拒读: {rel}"))
                     continue
                 try:
                     real = rentry.resolve(strict=True)
                 except OSError as exc:
-                    anomalies.append(f"run 目录不可解析 {rel}: {exc}")
+                    anomalies.append(
+                        (tentry.name, f"run 目录不可解析 {rel}: {exc}"))
                     continue
                 if not _within_root(self._root_real, real):
-                    anomalies.append(f"run 目录 realpath 越 root 界: {rel}")
+                    anomalies.append(
+                        (tentry.name, f"run 目录 realpath 越 root 界: {rel}"))
                     continue
                 runs.append((tentry.name, rentry.name, real))
         return runs, anomalies
 
     @staticmethod
     def _read_meta(real_run_dir, rel):
-        """读 meta.json：读取前 lstat 拒 symlink；缺失/不可解析/非 JSON
-        object → (None, anomaly)。"""
+        """读 meta.json：O_NOFOLLOW＋O_NONBLOCK 打开＋fstat 常规文件闸
+        （同 credential_files._read_regular 口径——lstat→open TOCTOU 收
+        口，symlink ELOOP 归 anomaly 面）；缺失/不可解析/非 JSON object
+        → (None, anomaly)。"""
         meta_path = real_run_dir / "meta.json"
         try:
-            st = os.lstat(meta_path)
-            if stat.S_ISLNK(st.st_mode):
-                return None, f"meta.json symlink 拒读: {rel}"
-            meta = json.loads(meta_path.read_bytes())
+            fd = os.open(meta_path, os.O_RDONLY | _NOFOLLOW | _NONBLOCK)
+            with os.fdopen(fd, "rb") as f:
+                if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
+                    return None, f"meta.json 非常规文件拒读: {rel}"
+                meta = json.loads(f.read())
         except OSError as exc:
             return None, f"meta.json 不可读 {rel}: {exc}"
         except ValueError as exc:
@@ -171,15 +183,14 @@ class ArtifactService:
 
     @staticmethod
     def _read_tail(real_run_dir, rel, tail_bytes):
-        """output.log 尾部只读：读取前 lstat 拒 symlink；
-        seek(-min(tail,size))；OSError → ("", anomaly) 降级不炸面。"""
+        """output.log 尾部只读：O_NOFOLLOW＋fstat 常规文件（同 meta 闸）；
+        seek(-min(tail, size))；OSError → ("", anomaly) 降级不炸面。"""
         log_path = real_run_dir / "output.log"
         try:
-            st = os.lstat(log_path)
-            if stat.S_ISLNK(st.st_mode):
-                return "", f"output.log symlink 拒读: {rel}"
-            n = min(tail_bytes, st.st_size)
-            with open(log_path, "rb") as f:
+            fd = os.open(log_path, os.O_RDONLY | _NOFOLLOW | _NONBLOCK)
+            with os.fdopen(fd, "rb") as f:
+                size = os.fstat(f.fileno()).st_size
+                n = min(tail_bytes, size)
                 if n:
                     f.seek(-n, os.SEEK_END)
                 data = f.read()
@@ -188,8 +199,8 @@ class ArtifactService:
         return data.decode("utf-8", errors="replace"), None
 
     def _load(self, tid, run_name, real, tail_bytes):
-        """run → (Artifact|None, tail, anomaly)。meta 字段不可用/缺时点
-        处理：phase/bytes 坏形→anomaly；ended_at_ms 缺→回本钟。"""
+        """run → (Artifact|None, tail, anomaly)：phase/bytes 坏形→
+        anomaly；ended_at_ms 缺→回本钟；tail 拒读降级空串留痕 stderr。"""
         rel = f"{tid}/{run_name}"
         meta, err = self._read_meta(real, rel)
         if meta is None:
@@ -201,9 +212,10 @@ class ArtifactService:
             return None, "", f"meta 字段不可用（phase/bytes）: {rel}"
         tail = ""
         if tail_bytes:  # 0＝仅 metadata，output.log 零触碰
-            tail, err = self._read_tail(real, rel, tail_bytes)
-            if err:
-                tail = ""
+            tail, terr = self._read_tail(real, rel, tail_bytes)
+            if terr:
+                print(f"agorad-v4 artifact tail anomaly {terr}",
+                      file=sys.stderr, flush=True)
         created = meta.get("ended_at_ms")
         if type(created) is not int:
             created = self._clock()
@@ -217,8 +229,7 @@ class ArtifactService:
 
     def get(self, actor, role, artifact_id_param, tail_bytes=_TAIL_DEFAULT):
         """仅收格式校验 art-16hex（路径/目录名/tid 一律 invalid_argument）；
-        扫 root 重派生匹配：未知 id/foreign/meta 损形均同形 null（timer
-        同形）。返回 Artifact 九键＋scrub 后 tail。"""
+        未知 id/foreign/meta 损形均同形 null（timer 同形）。九键＋tail。"""
         actor = self._seg(actor)
         role = self._role(role)
         if not isinstance(artifact_id_param, str) \
@@ -246,8 +257,7 @@ class ArtifactService:
              page_token=None, limit=20):
         """scope/task/phase/result 过滤→(task_id,relative_run_dir) 升序→
         keyset 分页（token=末行 relative_run_dir，比较按排序二元组严格 >
-        回放稳定）；items 为 Artifact 九键投影（零 log 读取）；anomalies
-        独立返回不混 items。"""
+        回放稳定）；items 九键投影（零 log 读取）；anomalies 独立。"""
         actor = self._seg(actor)
         role = self._role(role)
         for name, val in (("task_id", task_id), ("phase", phase),
@@ -260,7 +270,11 @@ class ArtifactService:
                                        or not page_token):
             raise _invalid("page_token 须非空 str（末行 relative_run_dir）")
         vis = self._tasks.visible_task_ids(actor, role)
-        runs, anomalies = self._scan_runs()
+        runs, tagged = self._scan_runs()
+        # 评审环 R1：扫描期 anomaly 按 scope 过滤——foreign tid/root 级
+        # 细节不得对受限调用方回传（root 全量哨兵除外）
+        anomalies = [msg for t, msg in tagged
+                     if vis is None or (t is not None and t in vis)]
         rows = []
         for tid, run_name, real in runs:
             if vis is not None and tid not in vis:
