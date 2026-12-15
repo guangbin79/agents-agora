@@ -450,6 +450,32 @@ class TestArtifactList(_Base):
                        "invalid_argument")
 
 
+class TestMetaSizeGate(_Base):
+    """Req: F378 加固——meta.json 超 1MiB 读前体积闸（st_size＞cap 零读）。"""
+
+    def test_oversized_meta_rejected_unread(self):  # Req: F378
+        from agorad.application.artifact import _META_MAX_BYTES
+        big = b'{"k":"' + b"x" * (_META_MAX_BYTES + 8) + b'"}'
+        _plant(self.root, "ag-1", "20260101T000000-verify-0001", log=b"t")
+        run = _plant(self.root, "ag-1", "20260101T000001-verify-0002",
+                     log=b"t")
+        (run / "meta.json").write_bytes(big)  # 合法 JSON 但 >1MiB
+        # 正常 run 不受闸影响（get/tail 照常）
+        ok = self.svc.get(ROOT_ACTOR, "root",
+                          _expected_id("ag-1/20260101T000000-verify-0001"))
+        self.assertEqual(ok["tail"], "t")
+        # 超限 run：get 同形 null；list anomalies 点名超限（闸在
+        # json.loads 之前——消息含 cap 值即零读证据，不 OOM）
+        self.assertIsNone(self.svc.get(
+            ROOT_ACTOR, "root",
+            _expected_id("ag-1/20260101T000001-verify-0002")))
+        out = self.svc.list(ROOT_ACTOR, "root")
+        self.assertEqual([i["id"] for i in out["items"]],
+                         [_expected_id("ag-1/20260101T000000-verify-0001")])
+        self.assertEqual(len(out["anomalies"]), 1)
+        self.assertIn(str(_META_MAX_BYTES), out["anomalies"][0])
+
+
 class TestRetention(_Base):
     def test_maintain_reuses_sink_keep_prune(self):  # Req: F373/F291
         for n in (1, 2, 3):

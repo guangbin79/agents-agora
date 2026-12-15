@@ -490,11 +490,14 @@ P3_FACTS = {
         ["strict after-closed", "one merged after predecessor"],
     "per-label create_operation_id": ["operation_id:label", "injective"],
     "PlanService.update replay": ["archived", "first response"],
-    "Board/briefing/doctor": ["pure projections", "F370 planned"],
+    "Board/briefing/doctor": ["pure projections",
+                              "generated docs completed"],
     "task.list returns items + next_page_token":
         ["full filtered set", "worker_env", "membership-gated"],
 }
-OPS_FACTS = ["Wiki:", "Artifact:", "Event:", "Ledger:", "System:",
+OPS_FACTS = ["Wiki (implemented F371):", "Repo (implemented F372):",
+             "Artifact (implemented F373):", "Event (implemented F375):",
+             "Ledger (implemented F376):", "System (implemented F377):",
              "Final P3 catalog target: 68 actions = P2 46 + plan 6 + "
              "operations 16"]
 
@@ -534,10 +537,10 @@ class TestP3Knowledge(unittest.TestCase):
         self.assertIn("2606", self.p2)  # P2 终门证据
         self.assertIn("bun 129", self.p2)
 
-    def test_p3_plan_facts(self):  # Req: F370
+    def test_p3_plan_facts(self):  # Req: F370/F378
         title = self.p3.splitlines()[0]
-        self.assertIn("F366–F369 implemented", title)
-        self.assertIn("F370 transport planned", title)
+        self.assertIn("F366–F370 implemented", title)
+        self.assertNotIn("planned", title)
         for anchor, keys in P3_FACTS.items():
             line = _line(self.p3, anchor)
             self.assertIsNotNone(line, f"P3 节缺事实行: {anchor}")
@@ -547,10 +550,11 @@ class TestP3Knowledge(unittest.TestCase):
         for k in ("659a5a7", "115 passed", "904 passed"):
             self.assertIn(k, line, f"F369 证据缺: {k}")  # 独立门证据
 
-    def test_p3_operations_stays_planned(self):  # Req: F370
-        self.assertIn("planned, not yet implemented",
-                      self.ops.splitlines()[0])
-        self.assertNotIn("已实现", self.ops)  # 不得写成 implemented
+    def test_p3_operations_implemented(self):  # Req: F370/F378
+        title = self.ops.splitlines()[0]
+        self.assertIn("F371–F377", title)
+        self.assertIn("implemented", title)
+        self.assertNotIn("planned, not yet implemented", self.ops)
         for anchor in OPS_FACTS:
             self.assertIn(anchor, self.ops)
 
@@ -567,40 +571,44 @@ class TestP3Knowledge(unittest.TestCase):
             self.assertIn("F370 标记", line, frag)  # 过时标记已挂
             self.assertIn("已实现", line, frag)
 
-    def test_index_and_log_registered(self):  # Req: F370
+    def test_index_and_log_registered(self):  # Req: F370/F378
         p2 = _line(self.index, "API v4 P2 Workflow/Review/Completion")
         self.assertIsNotNone(p2, "index 缺 P2 决策行")
         self.assertIn("未接生产", p2)
         p3 = _line(self.index, "API v4 P3 plan/read-model")
         self.assertIsNotNone(p3, "index 缺 P3 决策行")
-        self.assertIn("planned", p3)
+        self.assertIn("68", p3)  # F378 出口后终态计数
         module = _line(self.index, "| interface-surfaces |")
-        for k in ("F370", "F338", "F325"):
+        for k in ("F378", "F370", "F338", "F325"):
             self.assertIn(k, module, f"模块行缺: {k}")
         self.assertIsNotNone(
             _line(self.log, "[2026-12-15] ingest | interface-surfaces"))
         self.assertIn("F370", self.log)
+        self.assertIn("F378", self.log)
 
     def test_f370_req_entry_phase_exit(self):  # Req: F370
         for section in ("需求", "方案", "边界", "断言", "验收", "阶段出口"):
             self.assertIn(section, self.req, f"F370.md 缺节: {section}")
         self.assertIn("52", self.req)
 
-    def test_code_anchors_exist(self):  # Req: F370——仓内真源互锁
+    def test_code_anchors_exist(self):  # Req: F370/F378——仓内真源互锁
         http = (REPO / "agorad/transport/http_v4.py").read_text(
             encoding="utf-8")
         self.assertIn("class PlanHttpV4(P2CHttpV4):", http)
+        self.assertIn("class P3OpsHttpV4(PlanHttpV4):", http)
         catalog = (REPO / "agorad/api/catalog.py").read_text(
             encoding="utf-8")
         self.assertIn("def render_plan_read_model_markdown", catalog)
+        self.assertIn("def render_operations_markdown", catalog)
         self.assertTrue((DOCS / "v4-plan-read-model.md").is_file())
+        self.assertTrue((DOCS / "v4-operations.md").is_file())
         import agorad.transport.http_v4 as http_v4
         total = sum(len(t) for t in (
             http_v4._ACTION_TABLE, http_v4._TASK_ACTION_TABLE,
             http_v4._MESSAGE_ACTION_TABLE, http_v4._WORKFLOW_ACTION_TABLE,
             http_v4._P2B_ACTION_TABLE, http_v4._P2C_ACTION_TABLE,
-            http_v4._PLAN_ACTION_TABLE))
-        self.assertEqual(total, 52)
+            http_v4._PLAN_ACTION_TABLE, http_v4._P3OPS_ACTION_TABLE))
+        self.assertEqual(total, 68)
 
 
 if __name__ == "__main__":

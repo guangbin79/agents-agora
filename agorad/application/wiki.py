@@ -185,10 +185,11 @@ class WikiService:
         self._int_version(expected_version)
         if not isinstance(content, str):
             raise _invalid("content 须 str")
+        self._guard(actor, role, canonical)  # 守卫先于状态判定（Req: F378
+        # 上移与 delete 同序）——不向未授权探测者泄露 absent/deleted 态
         if self._read_latest(canonical) is None:  # 缺席 fast-fail 零 op
             raise ApiError(code="not_found",
                            message=f"wiki page 不存在: {canonical}")
-        self._guard(actor, role, canonical)
         return self._execute("wiki_write", actor, op,
                              {"mode": "replace", "path": canonical,
                               "content": content}, expected_version,
@@ -206,10 +207,11 @@ class WikiService:
         self._int_version(expected_version)
         if not isinstance(content, str):
             raise _invalid("content 须 str")
+        self._guard(actor, role, canonical)  # 守卫先于状态判定（Req: F378
+        # 上移与 delete 同序）——不向未授权探测者泄露 absent/deleted 态
         if self._read_latest(canonical) is None:  # 缺席 fast-fail 零 op
             raise ApiError(code="not_found",
                            message=f"wiki page 不存在: {canonical}")
-        self._guard(actor, role, canonical)
         return self._execute("wiki_write", actor, op,
                              {"mode": "append", "path": canonical,
                               "content": content}, expected_version,

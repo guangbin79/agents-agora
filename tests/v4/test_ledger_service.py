@@ -490,6 +490,36 @@ class TestSwitch(_Base):
         self.assertTrue((self.home.path / SWITCH_MANIFEST).is_file())
 
 
+class TestSwitchSelfReference(_Base):
+    """Req: F378 加固——switch 自指 new_home 拒（规范化后、replay 前：
+    零 manifest/零 FS/零 operation）；rollback 不改。"""
+
+    def test_switch_self_home_invalid_zero_side(self):  # Req: F378
+        before = self.store.tx_count
+        for new_home in (str(self.home.path),
+                         str(self.home.path / "state" / "..")):  # 归一后同址
+            with self.subTest(new_home=new_home):
+                with self.assertRaises(ApiError) as cm:
+                    self.svc.switch(self.PRINCIPAL, "root", self.head,
+                                    new_home, "op-self")
+                self.assertEqual(cm.exception.code, "invalid_argument")
+        self.assertIsNone(self.store.get_operation(
+            self.PRINCIPAL, A_SWITCH, "op-self"))  # 零 operation
+        self.assertEqual(self.store.tx_count, before)  # 零账
+        self.assertFalse((self.home.path / SWITCH_MANIFEST).exists())
+        self.assertFalse(  # 零 FS 动作（无互换残迹）
+            Path(str(self.home.path) + ".swapped").exists())
+
+    def test_rollback_self_home_unchanged_semantics(self):  # Req: F378
+        # rollback 自指行为不在本加固范围（现状照旧：原语内防丢门裁决）
+        with self.assertRaises(ApiError) as cm:
+            self.svc.rollback(self.PRINCIPAL, "root", self.head,
+                              str(self.home.path), "op-rself")
+        self.assertEqual(cm.exception.code, "state_conflict")
+        self.assertIsNone(self.store.get_operation(
+            self.PRINCIPAL, A_ROLLBACK, "op-rself"))
+
+
 class TestRollback(_Base):
     def test_rollback_success_restores_old_home(self):  # Req: F376
         new, head1, txs1 = self.switched()

@@ -537,6 +537,22 @@ class TestWikiService(_Base):
                              expected_version=1,
                              operation_id=f"op-pubd-{actor}")
 
+    def test_guard_precedes_absent_state_probe(self):  # Req: F378
+        # replace/append 守卫上移到 absent/deleted 判定之前（与 delete 同
+        # 序）：未授权 worker 探保护段缺席页恒 unauthorized——不泄漏
+        # absent 态（零 operation）；授权角色探缺席页仍 not_found 不变。
+        for verb in ("replace", "append"):
+            op = f"op-f378-{verb}"
+            self._code(lambda v=verb, o=op: getattr(self.wiki, v)(
+                "pr-w1", Role.WORKER, "tasks/absent.md", "x",
+                expected_version=0, operation_id=o), "unauthorized")
+            self._no_op("pr-w1", "wiki_write", op)
+        for verb in ("replace", "append"):
+            self._code(lambda v=verb: getattr(self.wiki, v)(
+                "pr-root", Role.ROOT, "absent-f378.md", "x",
+                expected_version=1, operation_id=f"op-f378-root-{v}"),
+                "not_found")
+
     # ---- 读面 ----
 
     def test_get_no_scope_all_roles(self):  # Req: F371
@@ -646,12 +662,17 @@ class TestWikiService(_Base):
                 for x in v:
                     _collect(x)
 
-        for name in dir(t4):  # 传输面全部 ActionSpec（wiki 不接生产）
+        for name in dir(t4):  # 传输面全部 ActionSpec（F378 起 wiki 四公
+            # 开动作入 P3OpsHttpV4 目录；服务独占面仍不入 catalog）
             _collect(getattr(t4, name))
         self.assertTrue(specs)  # 传输面动作表在案
-        self.assertNotIn(True, [s.resource == "wiki" or
-                                "wiki" in s.action for s in specs],
-                         "wiki 不接生产——catalog 无此名")
+        names = {s.resource + "." + s.action for s in specs}
+        for exposed in ("wiki.get", "wiki.list", "wiki.write",
+                        "wiki.delete"):
+            self.assertIn(exposed, names, exposed)  # F378 公开四动作在面
+        for internal in ("wiki.write_service_owned", "wiki.record_internal",
+                         "wiki.maintain_retention"):
+            self.assertNotIn(internal, names, internal)  # 独占面不入面
 
     def test_not_registered_in_inits(self):  # Req: F371
         self.assertNotIn("WikiPage", vars(agorad.model))

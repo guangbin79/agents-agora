@@ -477,9 +477,9 @@ class TestDoctorEquivalenceAndBoundaries(_Base):
         for name in dir(t4):
             _collect(getattr(t4, name))
         self.assertTrue(specs)  # 传输面动作表在案
-        self.assertNotIn(True, [s.resource == "system"
-                                and s.action != "status" for s in specs],
-                         "system 仅既有 status 读动作——set_enforce 不接生产")
+        names = {s.resource + "." + s.action for s in specs}
+        self.assertIn("system.set_enforce", names)  # F378 写动作入面
+        self.assertIn("system.status", names)  # status 读动作恒在（身份面）
         self.assertNotIn("SystemService", vars(compose))  # compose 不装配
 
     def test_not_registered_in_inits(self):  # Req: F377

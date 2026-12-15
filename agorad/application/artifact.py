@@ -8,7 +8,9 @@ scrub 仅赋值形态（token|secret|credential|password|api[_-]?key 后接
 =/:）值→[redacted]——禁全文高熵替换（git sha 不误杀），root 视图同款。
 路径安全：跳过 symlink 任务/run 目录；meta.json/output.log 经
 O_NOFOLLOW＋O_NONBLOCK＋fstat 常规文件闸打开（TOCTOU 收口，同
-credential_files 口径）；run dir realpath 须位于 root 内；除 meta.json/
+credential_files 口径）；meta.json 另设读前体积闸 _META_MAX_BYTES=1MiB
+（st_size 超限零读记账 anomaly——Req: F378，get/list 同闸 tail 不受
+影响）；run dir realpath 须位于 root 内；除 meta.json/
 output.log 外零文件读取。anomalies 独立不混 items 不阻断（root OSError
 吞为 anomaly；scope 过滤——foreign tid/root 级细节不对受限调用方回传）。
 list 先过滤再分页，(task_id,relative_run_dir) 升序 keyset（token=末行
@@ -42,6 +44,7 @@ __all__ = ["ArtifactService"]
 
 _TAIL_DEFAULT = 65536
 _TAIL_MAX = 1048576
+_META_MAX_BYTES = 1048576  # Req: F378 meta.json 读前体积闸（st_size 零读）
 _LIMIT_MAX = 50
 _NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)  # 同 credential_files 口径
 _NONBLOCK = getattr(os, "O_NONBLOCK", 0)
@@ -170,8 +173,12 @@ class ArtifactService:
         try:
             fd = os.open(meta_path, os.O_RDONLY | _NOFOLLOW | _NONBLOCK)
             with os.fdopen(fd, "rb") as f:
-                if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
+                st = os.fstat(f.fileno())
+                if not stat.S_ISREG(st.st_mode):
                     return None, f"meta.json 非常规文件拒读: {rel}"
+                if st.st_size > _META_MAX_BYTES:  # Req: F378 超 1MiB 零读
+                    return None, (f"meta.json 超 {_META_MAX_BYTES} 字节拒读"
+                                  f"（get/list 同闸）: {rel}")
                 meta = json.loads(f.read())
         except OSError as exc:
             return None, f"meta.json 不可读 {rel}: {exc}"

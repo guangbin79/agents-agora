@@ -7,6 +7,9 @@ cutover 算法），加入 expected_head 版本闸、审计落账与崩溃恢复
 - get 全角色只读：backend/schema_version/head 取注入 store 缓存快照，
   零写零 tx；禁 _open_store（不重开账本）。view_head provider 缺席或
   返回 None→view_lag=None（禁伪造 0）；返回投影 dict 原样透传。
+- switch 自指拒（Req: F378 加固）：new_home 规范化后、replay 前
+  resolve()==当前 home → invalid_argument，零 manifest/零 FS/零
+  operation；rollback 不改（自指仍由原语防丢门裁决）。
 - export root-only：fresh GitStore(home/state) precheck expected_head→
   backup 先于派生（bundle 为唯一不可重建件——崩窗恢复以它为锚）→
   服务自写 manifest.json→postcheck expected_head＋对账（journal 前移
@@ -358,6 +361,10 @@ class LedgerService:
         op_id = _norm_seg(operation_id, "operation_id")
         principal = _norm_seg(actor, "actor")
         new_home = _norm_path_str(new_home, "new_home")
+        if pathlib.Path(new_home).resolve() == self._home.resolve():
+            # Req: F378 自指拒——规范化后、replay 前：零 manifest/零 FS/
+            # 零 operation（互换到自身＝无意义且破坏 swapped 迁移不变量）
+            raise _invalid(f"new_home 不得与当前 home 自指: {new_home}")
         payload = {"new_home": new_home}
         hit = self._operations.replay(_ACTION_SWITCH, principal, op_id,
                                       payload, head)

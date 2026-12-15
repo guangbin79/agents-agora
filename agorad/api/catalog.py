@@ -10,7 +10,10 @@ render_response_review_completion_markdown（Req: F359）＝review 全吸收＋
 task 完成/交付 6 动作白名单渲染器，
 render_timer_approval_collab_markdown（Req: F365）＝timer/approval 资源
 全吸收渲染器（恰 timer4＋approval7），render_plan_read_model_markdown
-（Req: F370）＝plan 资源全吸收渲染器（恰 plan6）：
+（Req: F370）＝plan 资源全吸收渲染器（恰 plan6），
+render_operations_markdown（Req: F378）＝运维面渲染器（wiki/repo/
+artifact/event/ledger 资源全吸收＋system 动作级黑名单 deny status——
+恰 16 动作，system.status 留身份面）：
 动作表/参数/schema/roles/scope/versioned＋ERROR_HTTP/ERROR_MCP 节由
 catalog_document 单源生成；版本/hash 按资源子集重导（分流文档在全目录
 下逐字节稳定；task 资源动作级黑名单防新增动作吸入旧文档）。
@@ -165,7 +168,10 @@ def render_identity_markdown(catalog_document: dict) -> str:
     资源（子集投影）；版本头、动作表与 ERROR_HTTP/MCP 节由 catalog_document
     单源生成；「信封」与「pointer/token 生命周期」为静态规范段（不谎称
     目录生成）。输入形同 catalog_document()，输出可 diff。"""
-    doc = _subset_document(catalog_document, _IDENTITY_RESOURCES)
+    doc = _subset_document(catalog_document, _IDENTITY_RESOURCES,
+                           allow={"system": frozenset(("status",))})
+    # Req: F378 system 资源动作级白名单：set_enforce 归 operations 面，
+    # 身份面恒仅 system.status（叠加后逐字节稳定）
     lines = [
         "# Agora API v4 身份面（生成文档）",
         "",
@@ -357,4 +363,38 @@ def render_plan_read_model_markdown(catalog_document: dict) -> str:
     lines += _action_table(doc) + [""] + _error_section()
     lines += ["", "## plan/read-model 语义（静态规范）", ""] + \
         _PLAN_SEMANTICS.splitlines()
+    return "\n".join(lines) + "\n"
+
+
+# Req: F378 文档分流：system 资源动作级黑名单——status 留身份面，ops 恰
+# 16 动作（wiki4＋repo3＋artifact2＋event2＋ledger4＋set_enforce）
+_OPERATIONS_RESOURCES = ("wiki", "repo", "artifact", "event", "ledger",
+                         "system")
+
+_OPERATIONS_SEMANTICS = """- wiki 版本化 CAS（Req: F371）：write 必填 mode=create|replace|append（未知 mode invalid_argument，handler 同服务面分发）＋required int expected_version（bool 拒；create 仅零版本 ev=0，replace/append 用当前版本，tombstone 版本即重建路径）；delete＝下一版本 tombstone（content=""、hash 空串摘要）不物理抹史；content_sha256 服务端算；同 op 重放首结果；get 缺席/已删 not_found，list 排 tombstone id 升序 keyset（token=末 id wp-16hex）prefix 归一化过滤 limit 1..50；读全角色无 scope。
+- wiki 权限（守卫先于状态判定——Req: F378 加固不泄漏 absent/deleted）：保护段 tasks/knowledge/system 全角色禁写删（含 root，仅服务内部 write_service_owned 可入且无 service delete）；worker 写删仅 handoff/ 内；root/dispatcher 公共段；wiki/tasks 是可重建导出物永非任务真源。
+- repo（Req: F372）：get/list 为服务内部读——服务无 actor/role 参数，transport 仅鉴权后直调不在传输面造 scope；get 缺记录 null 不抛 not_found；list＝registry ∪ 任务 project_dir 并集每行恰 path/dormant/active_tasks 三键，(path,id) 升序 keyset（token=末行 path）；set_dormant root-only＋required int expected_version（CAS 漂移 409），同值/缺记录 set false 零写零 bump 仅审计；休眠位精确 canonical 路径匹配，worktree 不继承主仓。
+- artifact（Req: F373）：仅收格式校验 art-16hex（路径/目录名一律 invalid_argument）；get 可带 tail_bytes（int 0..1MiB bool 拒，缺省 65536）读 output.log 尾部，0＝仅 metadata；metadata/tail 双层脱敏（键删除＋值级 scrub）；未知 id/foreign/scope 外/meta 损形同形 null（不漏存在性）；list 过滤先于分页 (task_id,relative_run_dir) 升序 keyset，anomalies 独立不混 items 不阻断；除 meta.json/output.log 零文件读取，meta.json 超 1MiB 读前体积闸零读记账（Req: F378 加固——get/list 同闸 tail 不受影响）。
+- event（Req: F375）：list 只读 scope 单源复用 task 可见性（task_id=None 事件非 root 不可见），task/actor/kind 过滤→sequence keyset（cursor 非负 int）limit 1..50；report mutation=True 仅 operation_id 无 expected_version——actor 恒取认证 principal 防伪，kind 限机器词表 gate_deny|auth_denied|plugin_error（限流 60/min per principal+kind，拒 unavailable），携 task_id 须在 scope；业务事件 record_internal 不入目录（服务内部通道）。
+- ledger（Req: F376）：get 全角色只读缓存快照（backend/schema_version/head/view_lag，view_lag 非 dict→None 禁伪造 0）；export/switch/rollback root-only mutation=True 仅 operation_id——绑定 expected_head（40 位小写 hex）不借用 expected_version：漂移 409 version_conflict；export dest=<out>/<operation_id> 已在走清单锚恢复不重备；switch 互换前 fresh 探锚、互换后审计落新账＋重锚 rollback 清单，自指 new_home（resolve==home）invalid_argument 零 manifest/零 FS/零 operation（Req: F378 加固）；filesystem 先于审计的崩窗经 manifest 证据采纳不盲重执行；rollback 只能回退已完成的 switch。
+- system.set_enforce（Req: F377）：root-only、on 严格 bool、required int expected_version（CAS 漂移 409；同值含缺记录 set false 零写零 bump 仅审计；异值 v+1 且 enforce.version==config_version 同计数器）；system.status（完整 P3 16 键形状）留身份面不入本文档；doctor 只纯组合诊断读面零持久状态。"""
+
+
+def render_operations_markdown(catalog_document: dict) -> str:
+    """运维面渲染器（Req: F378）：wiki/repo/artifact/event/ledger 资源全
+    吸收＋system 资源恰 set_enforce（动作级黑名单 deny status——身份面
+    保持 system.status，子集恰 16 动作）；版本/hash 按子集重导（分流文
+    档在全目录下逐字节稳定）。输入形同 catalog_document()，输出可 diff。"""
+    doc = _subset_document(catalog_document, _OPERATIONS_RESOURCES,
+                           deny={"system": frozenset(("status",))})
+    lines = [
+        "# Agora API v4 运维面（生成文档）",
+        "",
+        "> 由 `agorad.api.catalog.render_operations_markdown(catalog_document)` 生成：版本、动作表（roles/scope/versioned/必填参数/schema）与错误映射节为目录单源投影，勿手改；「信封」与「P3 运维边界语义」为静态规范段（非目录生成）。",
+        "",
+    ]
+    lines += _version_section(doc) + [""] + _ENVELOPE + [""]
+    lines += _action_table(doc) + [""] + _error_section()
+    lines += ["", "## P3 运维边界语义（静态规范）", ""] + \
+        _OPERATIONS_SEMANTICS.splitlines()
     return "\n".join(lines) + "\n"

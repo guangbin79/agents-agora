@@ -13,7 +13,11 @@ P2CHttpV4（Req: F365）＝P2BHttpV4 子类叠加 timer 4＋approval 7（终态
 authenticate actor，approval.check 强制传 actor（foreign 与缺席同形
 not_found）；PlanHttpV4（Req: F370）＝P2CHttpV4 子类叠加 plan 6（终态
 目录恰 52 动作）——PlanService 全 dict 返回 plain passthrough，
-task.list 仅扩 state/owner/sort/page_token/updated_since/limit 六参。
+task.list 仅扩 state/owner/sort/page_token/updated_since/limit 六参；
+P3OpsHttpV4（Req: F378）＝PlanHttpV4 子类叠加 wiki 4＋repo 3＋artifact
+2＋event 2＋ledger 4＋system.set_enforce 16（终态目录恰 68 动作）——
+status_provider 缺省＝SystemService.status，repo.get/list 服务无
+actor/role 参数（内部读），ledger 写面 expected_head 透传。
 仅测试装配面（make_test_server）：不接生产入口、零第三方依赖。
 """
 import dataclasses
@@ -322,6 +326,83 @@ _PLAN_ACTION_TABLE = tuple(
     (ActionSpec(resource=r, action=a, entry=r, mutation=m, telemetry=t,
                 roles=roles, scope=s, request_schema=sch), h)
     for r, a, m, t, roles, s, sch, h in _PLAN_SPECS)
+
+# P3 运维面 16 动作（Req: F378）：wiki4＋repo3＋artifact2＋event2＋
+# ledger4＋system.set_enforce。roles＝真实服务闸投影（transport 不造
+# scope）——repo.get/list 服务无 actor/role 参数（内部读），handler 仅
+# 鉴权后直调；ledger.get 全角色只读，export/switch/rollback root-only
+# 且 expected_head 透传（不借用 expected_version）；wiki.write 必填
+# mode=create|replace|append（dispatch 归 handler，未知 mode
+# invalid_argument），write/delete required expected_version int；
+# event.report mutation=True 仅 operation_id（actor 恒取认证 principal，
+# record_internal 不公开）；artifact.get 可带 tail_bytes（0..1MiB，
+# bool 拒——服务闸）；system.set_enforce root-only on bool＋expected_
+# version 必填。全 dict 返回 plain passthrough（禁 wire/asdict）。
+_SCHEMA_WIKI_WRITE = _schema("path", "mode", "content", "expected_version",
+                             path=_S, mode=_S, content=_S,
+                             expected_version=_I)
+_SCHEMA_WIKI_DELETE = _schema("path", "expected_version", path=_S,
+                              expected_version=_I)
+_SCHEMA_WIKI_GET = _schema("path", path=_S)
+_SCHEMA_WIKI_LIST = _schema(prefix=_S, page_token=_S, limit=_I)
+_SCHEMA_REPO_GET = _schema("path", path=_S)
+_SCHEMA_REPO_LIST = _schema(page_token=_S, limit=_I)
+_SCHEMA_REPO_DORMANT = _schema("path", "dormant", "expected_version",
+                               path=_S, dormant=_B, expected_version=_I)
+_SCHEMA_ARTIFACT_GET = _schema("artifact_id", artifact_id=_S, tail_bytes=_I)
+_SCHEMA_ARTIFACT_LIST = _schema(task_id=_S, phase=_S, result=_S,
+                                page_token=_S, limit=_I)
+_SCHEMA_EVENT_LIST = _schema(task_id=_S, actor=_S, kind=_S, cursor=_I,
+                             limit=_I)
+_SCHEMA_EVENT_REPORT = _schema("kind", "body", kind=_S, body=_S, task_id=_S,
+                               metadata=_O)
+_SCHEMA_LEDGER_GET = _schema()
+_SCHEMA_LEDGER_EXPORT = _schema("expected_head", "out", expected_head=_S,
+                                out=_S)
+_SCHEMA_LEDGER_SWITCH = _schema("expected_head", "new_home",
+                                expected_head=_S, new_home=_S)
+_SCHEMA_LEDGER_ROLLBACK = _schema("expected_head", "new_home",
+                                  expected_head=_S, new_home=_S)
+_SCHEMA_SYSTEM_ENFORCE = _schema("on", "expected_version", on=_B,
+                                 expected_version=_I)
+_P3OPS_SPECS = (
+    ("artifact", "get", False, False, _ANY, "own",
+     _SCHEMA_ARTIFACT_GET, "_h_artifact_get"),
+    ("artifact", "list", False, False, _ANY, "own",
+     _SCHEMA_ARTIFACT_LIST, "_h_artifact_list"),
+    ("event", "list", False, False, _ANY, "own",
+     _SCHEMA_EVENT_LIST, "_h_event_list"),
+    ("event", "report", True, False, _ANY, "own",
+     _SCHEMA_EVENT_REPORT, "_h_event_report"),
+    ("ledger", "export", True, False, ("root",), "own",
+     _SCHEMA_LEDGER_EXPORT, "_h_ledger_export"),
+    ("ledger", "get", False, False, _ANY, "own",
+     _SCHEMA_LEDGER_GET, "_h_ledger_get"),
+    ("ledger", "rollback", True, False, ("root",), "own",
+     _SCHEMA_LEDGER_ROLLBACK, "_h_ledger_rollback"),
+    ("ledger", "switch", True, False, ("root",), "own",
+     _SCHEMA_LEDGER_SWITCH, "_h_ledger_switch"),
+    ("repo", "get", False, False, _ANY, "own",
+     _SCHEMA_REPO_GET, "_h_repo_get"),
+    ("repo", "list", False, False, _ANY, "own",
+     _SCHEMA_REPO_LIST, "_h_repo_list"),
+    ("repo", "set_dormant", True, False, ("root",), "own",
+     _SCHEMA_REPO_DORMANT, "_h_repo_set_dormant"),
+    ("system", "set_enforce", True, False, ("root",), "own",
+     _SCHEMA_SYSTEM_ENFORCE, "_h_system_set_enforce"),
+    ("wiki", "delete", True, False, _ANY, "own",
+     _SCHEMA_WIKI_DELETE, "_h_wiki_delete"),
+    ("wiki", "get", False, False, _ANY, "own",
+     _SCHEMA_WIKI_GET, "_h_wiki_get"),
+    ("wiki", "list", False, False, _ANY, "own",
+     _SCHEMA_WIKI_LIST, "_h_wiki_list"),
+    ("wiki", "write", True, False, _ANY, "own",
+     _SCHEMA_WIKI_WRITE, "_h_wiki_write"),
+)
+_P3OPS_ACTION_TABLE = tuple(
+    (ActionSpec(resource=r, action=a, entry=r, mutation=m, telemetry=t,
+                roles=roles, scope=s, request_schema=sch), h)
+    for r, a, m, t, roles, s, sch, h in _P3OPS_SPECS)
 
 
 def _task_wire(t):
@@ -1038,6 +1119,169 @@ class PlanHttpV4(P2CHttpV4):
         return self._plan.archive(actor["principal_id"], actor["role"],
                                   p["plan_id"], p["expected_version"],
                                   req.operation_id)
+
+
+class P3OpsHttpV4(PlanHttpV4):
+    """API v4 P3 运维面（Req: F378）：PlanHttpV4 子类叠加 wiki 4＋repo 3
+    ＋artifact 2＋event 2＋ledger 4＋system.set_enforce 16 动作同 catalog
+    注册（Plan 基类 52 不变，终态目录恰 68）；roles＝真实服务闸投影，
+    transport 不造 scope——repo.get/list 服务无 actor/role 参数（内部
+    读），handler 仅鉴权＋严检后直调；各服务全 dict 返回 plain
+    passthrough。status_provider 缺省＝SystemService.status（完整 P3 形
+    状，显式注入可覆盖）；record_internal/retention/maintain/
+    write_service_owned 等内部维护面不入目录。"""
+
+    def __init__(self, service, task_service, mailbox, review, completion,
+                 workflow_service, timer, approval, plan, wiki, repo,
+                 artifact, event, ledger, system, *, store, home,
+                 status_provider=None, response=None):
+        super().__init__(service, task_service, mailbox, review, completion,
+                         workflow_service, timer, approval, plan,
+                         store=store, home=home,
+                         status_provider=status_provider, response=response)
+        self._wiki = wiki
+        self._repo = repo
+        self._art = artifact
+        self._events = event
+        self._ledger = ledger
+        self._system = system
+        if status_provider is None:  # 缺省＝system.status（完整 P3 形状）
+            self.status_provider = system.status
+        for spec, handler in _P3OPS_ACTION_TABLE:
+            self.catalog.register(spec)
+            self._specs[(spec.resource, spec.action)] = spec
+            self._handlers[(spec.resource, spec.action)] = getattr(self,
+                                                                   handler)
+
+    # ---- wiki 4 动作（Req: F371 服务投影；write 三 mode dispatch） ----
+
+    def _h_wiki_write(self, spec, auth, req, token, session_id):
+        actor = self._actor(spec, req, auth)
+        p = req.params
+        kw = {"expected_version": p["expected_version"],
+              "operation_id": req.operation_id}
+        mode = p["mode"]
+        call = {"create": self._wiki.create, "replace": self._wiki.replace,
+                "append": self._wiki.append}.get(mode)
+        if call is None:
+            raise ApiError(code="invalid_argument",
+                           message=f"未知 mode: {mode!r}"
+                                   "（须 create|replace|append）")
+        return call(actor["principal_id"], actor["role"], p["path"],
+                    p["content"], **kw)
+
+    def _h_wiki_delete(self, spec, auth, req, token, session_id):
+        actor = self._actor(spec, req, auth)
+        return self._wiki.delete(actor["principal_id"], actor["role"],
+                                 req.params["path"],
+                                 expected_version=req.params[
+                                     "expected_version"],
+                                 operation_id=req.operation_id)
+
+    def _h_wiki_get(self, spec, auth, req, token, session_id):
+        actor = self._actor(spec, req, auth)
+        return self._wiki.get(actor["principal_id"], actor["role"],
+                              req.params["path"])
+
+    def _h_wiki_list(self, spec, auth, req, token, session_id):
+        actor = self._actor(spec, req, auth)
+        p = req.params
+        return self._wiki.list(actor["principal_id"], actor["role"],
+                               prefix=p.get("prefix"),
+                               page_token=p.get("page_token"),
+                               limit=p.get("limit", 20))
+
+    # ---- repo 3 动作（Req: F372；get/list 内部读无 actor/role） ----
+
+    def _h_repo_get(self, spec, auth, req, token, session_id):
+        self._actor(spec, req, auth)  # 仅鉴权——服务无 actor/role 参数
+        return self._repo.get(req.params["path"])
+
+    def _h_repo_list(self, spec, auth, req, token, session_id):
+        self._actor(spec, req, auth)  # 仅鉴权——transport 不造 scope
+        p = req.params
+        return self._repo.list(page_token=p.get("page_token"),
+                               limit=p.get("limit", 20))
+
+    def _h_repo_set_dormant(self, spec, auth, req, token, session_id):
+        actor = self._actor(spec, req, auth)
+        p = req.params
+        return self._repo.set_dormant(actor["principal_id"],
+                                      actor["role"], p["path"],
+                                      p["dormant"],
+                                      expected_version=p["expected_version"],
+                                      operation_id=req.operation_id)
+
+    # ---- artifact 2 动作（Req: F373；tail_bytes 服务闸 0..1MiB） ----
+
+    def _h_artifact_get(self, spec, auth, req, token, session_id):
+        actor = self._actor(spec, req, auth)
+        return self._art.get(actor["principal_id"], actor["role"],
+                             req.params["artifact_id"],
+                             req.params.get("tail_bytes", 65536))
+
+    def _h_artifact_list(self, spec, auth, req, token, session_id):
+        actor = self._actor(spec, req, auth)
+        p = req.params
+        return self._art.list(actor["principal_id"], actor["role"],
+                              task_id=p.get("task_id"),
+                              phase=p.get("phase"), result=p.get("result"),
+                              page_token=p.get("page_token"),
+                              limit=p.get("limit", 20))
+
+    # ---- event 2 动作（Req: F375；report actor 恒取认证 principal） ----
+
+    def _h_event_list(self, spec, auth, req, token, session_id):
+        actor = self._actor(spec, req, auth)
+        p = req.params
+        return self._events.list(actor["principal_id"], actor["role"],
+                                 task_id=p.get("task_id"),
+                                 actor=p.get("actor"), kind=p.get("kind"),
+                                 cursor=p.get("cursor"),
+                                 limit=p.get("limit", 20))
+
+    def _h_event_report(self, spec, auth, req, token, session_id):
+        actor = self._actor(spec, req, auth)
+        return self._events.report(actor["principal_id"], actor["role"],
+                                   req.params, req.operation_id)
+
+    # ---- ledger 4 动作（Req: F376；expected_head 透传非 expected_version） ----
+
+    def _h_ledger_get(self, spec, auth, req, token, session_id):
+        actor = self._actor(spec, req, auth)
+        return self._ledger.get(actor["principal_id"], actor["role"])
+
+    def _h_ledger_export(self, spec, auth, req, token, session_id):
+        actor = self._actor(spec, req, auth)
+        p = req.params
+        return self._ledger.export(actor["principal_id"], actor["role"],
+                                   p["expected_head"], p["out"],
+                                   req.operation_id)
+
+    def _h_ledger_switch(self, spec, auth, req, token, session_id):
+        actor = self._actor(spec, req, auth)
+        p = req.params
+        return self._ledger.switch(actor["principal_id"], actor["role"],
+                                   p["expected_head"], p["new_home"],
+                                   req.operation_id)
+
+    def _h_ledger_rollback(self, spec, auth, req, token, session_id):
+        actor = self._actor(spec, req, auth)
+        p = req.params
+        return self._ledger.rollback(actor["principal_id"], actor["role"],
+                                     p["expected_head"], p["new_home"],
+                                     req.operation_id)
+
+    # ---- system.set_enforce（Req: F377；system.status 留身份面） ----
+
+    def _h_system_set_enforce(self, spec, auth, req, token, session_id):
+        actor = self._actor(spec, req, auth)
+        p = req.params
+        return self._system.set_enforce(actor["principal_id"],
+                                        actor["role"], p["on"],
+                                        expected_version=p[
+                                            "expected_version"],
+                                        operation_id=req.operation_id)
 
 
 _MAX_BODY_BYTES = 4 * 1024 * 1024  # B 册 F1：畸形/超长 Content-Length 先闸

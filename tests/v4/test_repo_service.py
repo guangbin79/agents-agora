@@ -594,12 +594,13 @@ class TestRepoService(_Base):
                 for x in v:
                     _collect(x)
 
-        for name in dir(t4):  # 传输面全部 ActionSpec（repo 不接生产）
+        for name in dir(t4):  # 传输面全部 ActionSpec（F378 起 repo 三动作
+            # 入 P3OpsHttpV4 目录；内部维护面仍不入 catalog）
             _collect(getattr(t4, name))
         self.assertTrue(specs)  # 传输面动作表在案
-        self.assertNotIn(True, [s.resource == "repo" or
-                                "repo_" in s.action for s in specs],
-                         "repo 不接生产——catalog 无此名")
+        names = {s.resource + "." + s.action for s in specs}
+        for exposed in ("repo.get", "repo.list", "repo.set_dormant"):
+            self.assertIn(exposed, names, exposed)  # F378 公开三动作在面
 
     def test_not_registered_in_inits(self):  # Req: F372
         self.assertNotIn("RepoState", vars(agorad.model))

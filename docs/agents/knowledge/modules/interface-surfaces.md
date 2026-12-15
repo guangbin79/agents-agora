@@ -391,9 +391,9 @@
 - Peer collision: advisory outcome only. The claim is written first; malformed scan/env data omits the outcome instead of rejecting or rolling back the write. author_env is an untrusted pointer, never an authority.
 - P2 final evidence: 26 new transport tests, tests/v4 798 passed, full Python 2606 passed, bun 129 pass.
 
-## API v4 P3 Plan and Read Model (F366–F369 implemented; F370 transport planned)
+## API v4 P3 Plan and Read Model (F366–F370 implemented)
 
-> 2026-12-15 ingest（Req: F370，ag-2aaaa8）。Source：approved plans /tmp/opencode/agora-v4-p3-plan-read-model.md and /tmp/opencode/agora-v4-p3-operations-resources.md; implemented commits 73a3121 (F366), 4059e20 (F367), 3a45192 (F368), 659a5a7 (F369); independent F369 gate 115 passed + tests/v4 904 passed; session ses_d97a2a1b7ffey2PIXdRy5S5cIR.
+> 2026-12-15 ingest（Req: F370，ag-2aaaa8；F370 出口标注 Req: F378，ag-68daf0）。Source：approved plans /tmp/opencode/agora-v4-p3-plan-read-model.md and /tmp/opencode/agora-v4-p3-operations-resources.md; implemented commits 73a3121 (F366), 4059e20 (F367), 3a45192 (F368), 659a5a7 (F369), 25949bc (F370); independent F370 four gates 127 passed + 251 subtests, tests/v4 925 passed + 858 subtests, full Python 2733 passed + 952 subtests, bun 129 pass; session ses_d97a2a1b7ffey2PIXdRy5S5cIR.
 
 - Plan.apply uses one UoW for PlanApplication, every task, and every after relation. Existing TaskService.create opens its own operation/UoW and is not called directly from apply.
 - TaskService.prepare_create is the only pure validation/payload builder; create_in_uow performs the inner authoritative write. Existing task.create calls the same helper inside its own operation (F368).
@@ -401,16 +401,19 @@
 - Creation order is deterministic Kahn with ready labels sorted. Only scopes are strict after-closed with no applied-dependency exemption. Each task supports at most one merged after predecessor (F368).
 - per-label create_operation_id is operation_id:label. Both fields forbid ':', making the pair injective; it supports req_id anchoring, not apply idempotency itself (F368 OCR 2c035c4).
 - PlanService.update replay runs after permission and before archived/no-op shortcuts, so archived and derived-state-moved retries still return the first response (F368).
-- Board/briefing/doctor are pure projections over task/plan/message/timer/system reads. No persisted board/briefing state, heartbeat, cursor, or auto-start writes are allowed (F369 implemented; transport remains F370 planned).
+- Board/briefing/doctor are pure projections over task/plan/message/timer/system reads. No persisted board/briefing state, heartbeat, cursor, or auto-start writes are allowed (F369 implemented; F370 HTTP/MCP transport and generated docs completed, commit 25949bc).
 - task.list returns items + next_page_token, with board summary computed over the full filtered set rather than the current page. Worker same-repo collaboration is membership-gated and limited to id/title/state/project_dir/worker_env; peer rows cannot expose goals, messages, events, or verification details (F369 implemented, commit 659a5a7, independent gate 115 passed + tests/v4 904 passed).
+- PlanHttpV4 adds plan.create/get/list/update/apply/archive, taking the P2C catalog from 46 to 52 actions without changing the MCP shell. Plan write actions are root/dispatcher; reads use service scope. New plan documentation and the task.list schema increment are catalog-generated (F370, commit 25949bc).
 
-## API v4 P3 Operations Boundaries (planned, not yet implemented)
+## API v4 P3 Operations Boundaries (F371–F377 services implemented; F378 transport implemented)
 
-> 2026-12-15 ingest（Req: F370，ag-2aaaa8）。Source：approved operations plan /tmp/opencode/agora-v4-p3-operations-resources.md。
+> 2026-12-15 ingest（Req: F370/F378，ag-2aaaa8/ag-68daf0）。Source：approved operations plan /tmp/opencode/agora-v4-p3-operations-resources.md; implemented commits b0be009 (F371 wiki), ec9dff0 (F372 repo), 315b1b4 (F373 artifact), 5a07c0e (F375 event recovery; F374 belongs to the unrelated mail change), 03f4f41 (F376 ledger), db0bff2 (F377 system), F378 transport/docs/exit by ag-68daf0; F378 exit evidence: final catalog_version 68 actions = P2 46 + plan 6 + operations 16, four gates all green (113 passed + 130 subtests targeted, tests/v4 1125 passed + 1191 subtests, full Python 2934 passed + 1285 subtests, bun 129 pass).
 
-- Wiki: versioned CAS pages; worker writes/deletes only handoff/; tasks/knowledge/system namespaces are service-owned; wiki/tasks is rebuildable export, never task truth.
-- Artifact: deterministic art IDs only for registered gate output directories; bounded tail reads; no arbitrary file access; metadata and tail must be secret-redacted.
-- Event: append-only global sequence; public report only for machine kinds and actor comes from authentication; business events use record_internal.
-- Ledger: export/switch/rollback bind expected_head and completed manifests; root-only mutations; filesystem success before operation record must be recovered by manifest, not repeated blindly.
-- System: effective config value/source/restart_required without secrets; set_enforce is root-only CAS and idempotent; doctor only composes diagnostic task.list, overdue timer.list, and system.status.
+- Wiki (implemented F371): versioned CAS pages; worker writes/deletes only handoff/; tasks/knowledge/system namespaces are service-owned; wiki/tasks is rebuildable export, never task truth. F378 hardening: replace/append run the namespace guard before absent/deleted checks (same order as delete), so an unauthorized probe of a protected-segment page never leaks absence.
+- Repo (implemented F372): normalized path identity, task-derived repository union, dormant state CAS/audit, and path-keyset pagination. F378 keeps get/list as internal reads without actor/role parameters; the transport authenticates but fabricates no scope.
+- Artifact (implemented F373): deterministic art IDs only for registered gate output directories; bounded tail reads; no arbitrary file access; metadata and tail are secret-redacted. F378 adds the meta.json size gate: over 1MiB is rejected by st_size before any read (get/list same gate, tail unaffected).
+- Event (implemented F375): append-only global sequence; public report only for machine kinds and actor comes from authentication; business events use record_internal. The event entry moved from F374 to F375 after an add/add collision with the unrelated mail F374, and the renumbered F375 gate carries the recovery evidence.
+- Ledger (implemented F376): export/switch/rollback bind expected_head and completed manifests; root-only mutations; filesystem success before operation record is recovered by manifest, not repeated blindly. F378 adds the self-switch rejection: a new_home resolving to the current home is invalid_argument before replay with zero manifest, zero filesystem, zero operation.
+- System (implemented F377): effective config value/source/restart_required without secrets; set_enforce is root-only CAS and idempotent; doctor only composes diagnostic task.list, overdue timer.list, and system.status.
+- F378 transport: P3OpsHttpV4(PlanHttpV4) overlays 16 operations actions (wiki4+repo3+artifact2+event2+ledger4+system.set_enforce) taking the catalog to its final 68; status_provider defaults to SystemService.status so system.status returns the full P3 shape; the generated operations document denies system.status, keeping it byte-stable in the identity document.
 - Final P3 catalog target: 68 actions = P2 46 + plan 6 + operations 16.
