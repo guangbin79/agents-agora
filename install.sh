@@ -30,7 +30,6 @@ OC_URL="${OC_URL:-http://127.0.0.1:4096}"        # 占位：仅当 service.json 
 OC_DIR="$HOME/.config/opencode"
 PLUGIN_DIR="$OC_DIR/plugins/agora"
 SERVICE_JSON="$AGORA_HOME/.agora/service.json"
-ROOT_TOKEN="$AGORA_HOME/.agora/root.token"
 AD_LOG="$AGORA_HOME/.agora/install-agorad.log"  # 拉起稳定日志唯一权威路径（step6 与 cleanup 扫尾同源，防单侧改名漂移）
 AD_PID=""; LOG=""
 
@@ -233,8 +232,39 @@ except Exception:
 PY
 }
 
+root_descriptor_ok() {  # Req: F380 v4 root 接管闸：root.json 恰五键 descriptor
+  python3 - "$AGORA_HOME" <<'PY'   # ＋token_file 引用在位 0600 普通文件；零 token 打印
+import json, os, stat, sys
+try:
+    d = json.load(open(os.path.join(sys.argv[1], ".agora", "root.json")))
+except Exception as e:
+    print(f"install: root.json 读败（{e}）——v4 daemon start 应落 root descriptor",
+          file=sys.stderr)
+    sys.exit(1)
+if (set(d) != {"version", "principal_id", "session_id", "role", "token_file"}
+        or d.get("version") != 1 or d.get("role") != "root"
+        or d.get("session_id") is not None or not d.get("principal_id")
+        or not isinstance(d.get("token_file"), str) or not d["token_file"]):
+    print("install: root.json 非法 descriptor（须恰五键 version/"
+          "principal_id/session_id/role/token_file，root session=null）",
+          file=sys.stderr)
+    sys.exit(1)
+p = os.path.join(sys.argv[1], d["token_file"])
+try:
+    st = os.stat(p)
+except OSError as e:
+    print(f"install: credential.token 缺失（{d['token_file']}: {e}）"
+          "——root 牌不可得，拒绝接管", file=sys.stderr)
+    sys.exit(1)
+if not stat.S_ISREG(st.st_mode) or stat.S_IMODE(st.st_mode) != 0o600:
+    print(f"install: credential.token 非普通文件或权限非 0600"
+          f"（{oct(stat.S_IMODE(st.st_mode))}）——拒绝接管", file=sys.stderr)
+    sys.exit(1)
+PY
+}
+
 if agorad_alive; then
-  echo "install: agorad 已在运行——复用既有实例与 root.token"
+  echo "install: agorad 已在运行——复用既有实例与 root.json"
 elif systemctl --user is-enabled --quiet agorad.path >/dev/null 2>&1; then
   echo "install: agorad 未在运行——opencode serve 落 service.json 后由 agorad.path 拉起（serve 不起则 agorad 不存在；root 牌由 daemon 首启自落）"
 else
@@ -266,33 +296,42 @@ else
   # 失败转储抹牌行：token 行先于 ready 行落日志（main.py），起而不就绪的转储
   # 不得把 root 牌泼进终端/agent 转录（流式过滤，无 -i，GNU/BSD 同形）
   [ -n "$ready" ] || { sed '/^AGORA_ROOT_TOKEN: /d' "$LOG" >&2; fail "agorad 启动失败（10s 未就绪，见上方输出）"; }
-  # Req: F218——恒 v3：authsvc 已在 start 落 JSON 形 root.token（0600，
-  # JSON 权威），壳不再以纯文本覆写（会与 sweep 对账打架）；复装复用既有
-  # root.token（牌持久化，重启不换）
-  [ -s "$ROOT_TOKEN" ] || fail "root.token 未落（v3 authsvc 应于 start 落牌）——异常态，请清 $AGORA_HOME 后重装"
+  # Req: F380——恒 v4：root 接管＝.agora/root.json 合法五键 descriptor＋
+  # 其 token_file 引用的 credential.token 在位 0600 普通文件（bootstrap
+  # 于 start 落盘；不读/不兼容 v3 root.token，零 token 打印）
+  root_descriptor_ok || fail "root.json 接管闸未过（见上方报因）——请清 $AGORA_HOME 后重装"
 fi
 
 for _ in {1..50}; do agorad_alive && break; sleep 0.1; done  # 复查存活（ag-3ee03d）：path 触发异步，有界等待 5s 后照常接管冒烟；serve 不起则照选定语义跳过
 if agorad_alive; then
-[ -s "$ROOT_TOKEN" ] || fail "root.token 缺失（运行中实例无牌可接管）"
+root_descriptor_ok || fail "root.json 接管闸未过（运行中实例 descriptor/token 不可得，见上方报因）"
 
-# ---- 7) 冒烟：持 root 牌 /health 只读可达（不碰 enforce——复用既有实例的更新场景
-#      若做 off→on 写冒烟，会在真实例上开毫秒级 enforce OFF 窗；enforce 面由插件/e2e 覆盖）----
-python3 - "$SERVICE_JSON" "$ROOT_TOKEN" <<'PY'
-import json, sys, urllib.request
+# ---- 7) 冒烟：读 root.json token_file 持牌 POST /api/v4/system/status
+#      只读可达（不碰 enforce——复用既有实例的更新场景若做 off→on 写冒
+#      烟，会在真实例上开毫秒级 enforce OFF 窗；enforce 面由插件/e2e 覆
+#      盖）。root session=null：不带 X-Agora-Session-Id；无 /health 回退
+#      （Req: F380）----
+python3 - "$SERVICE_JSON" "$AGORA_HOME" <<'PY'
+import json, os, sys, urllib.error, urllib.request
 port = json.load(open(sys.argv[1]))["port"]
-token = open(sys.argv[2]).read().strip()
-if token.startswith("{"):  # Req: F218 v3 authsvc JSON 形（历史 v2 纯文本容错）——两形同读
-    try:
-        token = json.loads(token)["token"]
-    except (ValueError, KeyError, TypeError) as e:
-        sys.exit(f"install: root.token JSON 坏形或缺 token 键: {e}")  # 清洁报因非 traceback（评审环 A2）
+d = json.load(open(os.path.join(sys.argv[2], ".agora", "root.json")))
+token = open(os.path.join(sys.argv[2], d["token_file"])).read().strip()
 req = urllib.request.Request(
-    f"http://127.0.0.1:{port}/health",
-    headers={"X-Agora-Token": token})
-with urllib.request.urlopen(req, timeout=10) as r:
-    d = json.loads(r.read() or b"{}")
-assert d.get("ok"), f"冒烟失败: {d}"
+    f"http://127.0.0.1:{port}/api/v4/system/status",
+    data=json.dumps({"request_id": "install-smoke", "params": {}}).encode(),
+    headers={"Content-Type": "application/json",
+             "Authorization": "Bearer " + token}, method="POST")
+try:
+    with urllib.request.urlopen(req, timeout=10) as r:
+        code, env = r.status, json.loads(r.read() or b"{}")
+except urllib.error.HTTPError as e:
+    code, env = e.code, {}
+except OSError as e:
+    sys.exit(f"install: 冒烟失败（system.status 不可达: {e}）")
+if code != 200 or not env.get("ok") \
+        or env.get("result", {}).get("api_version") != 4:
+    sys.exit(f"install: 冒烟失败（HTTP {code}: {str(env)[:200]}）"
+             "——持牌 /api/v4/system.status 未达（须 200＋ok＋api_version=4）")
 PY
 elif [ -n "$AD_PID" ]; then
   fail "install: agorad ready 后复查窗内死亡——legacy 拉起失败（日志 $LOG 留痕）"  # 恢复基线响亮失败（B 册 W1）：legacy 无重启机制，静默 0 即假成功

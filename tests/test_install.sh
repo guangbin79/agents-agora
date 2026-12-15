@@ -11,6 +11,33 @@ bad()  { echo "FAIL- $1"; FAIL=$((FAIL+1)); }
 chk()  { local d="$1"; shift; if "$@" >/dev/null 2>&1; then ok "$d"; else bad "$d"; fi; }
 
 run_install() { env -u AGORA_PORT -u AGORA_OC_URL -u AGORA_OC_PASSWORD HOME="$1" AGORA_HOME="$2" PATH="$SHIM:$PATH" bash "$REPO/install.sh"; }
+# Req: F380 root 接管面校验助手（v4 token 面＝root.json descriptor＋credential.token）
+descriptor_ok() {  # root.json 0600＋恰五键＋token_file 引用在位 0600 普通文件
+  python3 - "$1" <<'PY'
+import json, os, stat, sys
+home = sys.argv[1]
+p = os.path.join(home, ".agora", "root.json")
+assert stat.S_IMODE(os.stat(p).st_mode) == 0o600
+d = json.load(open(p))
+assert set(d) == {"version", "principal_id", "session_id", "role", "token_file"}, d
+assert (d["version"], d["role"], d["session_id"]) == (1, "root", None), d
+assert isinstance(d["token_file"], str) and d["token_file"].endswith("credential.token")
+c = os.stat(os.path.join(home, d["token_file"]))
+assert stat.S_ISREG(c.st_mode) and stat.S_IMODE(c.st_mode) == 0o600
+PY
+}
+cred_path() {  # root.json.token_file → credential.token 绝对路径
+  python3 - "$1" <<'PY'
+import json, os, sys
+d = json.load(open(os.path.join(sys.argv[1], ".agora", "root.json")))
+print(os.path.join(sys.argv[1], d["token_file"]))
+PY
+}
+token_pair_unchanged() {  # 二装幂等：root.json＋credential.token 逐字节不变
+  local home="$1" rjson="$2" cred="$3" cur
+  cur="$(cred_path "$home")" || return 1
+  cmp -s "$rjson" "$home/.agora/root.json" && cmp -s "$cred" "$cur"
+}
 # 服务态继承毒（gt-ag-fed303 verify 实证）：agorad 服务进程 env 携 AGORA_PORT（固定口被
 # 自身占用）/AGORA_OC_URL/AGORA_OC_PASSWORD，verify 子进程全继承——daemon 绑死端口
 # 无 ready 无 token、直跑探针永不走 rc=2 分支。夹具一律消毒，夹具语义只认显式注入。
@@ -159,8 +186,8 @@ chk "inactive-repos 0644 (Req: F12)" [ "$(stat -c %a "$A1/.agora/inactive-repos"
 chk "收尾输出携名册提示（路径 env 展开非字面量，Req: F12）" bash -c '
 [[ "$1" == *"$2/.agora/inactive-repos"* ]]' _ "$out" "$A1"
 
-chk "root.token 在位非空 (Req: F1)" [ -s "$A1/.agora/root.token" ]
-chk "root.token 0600 (Req: F1)"     [ "$(stat -c %a "$A1/.agora/root.token")" = 600 ]
+chk "root.json 在位非空 (Req: F380)" [ -s "$A1/.agora/root.json" ]
+chk "root.json 0600＋恰五键 descriptor＋credential.token 在位 0600 (Req: F380)" descriptor_ok "$A1"
 chk "AGORA_OC_URL 占位 env (Req: F1)" grep -q "AGORA_OC_URL" "$A1/.agora/env"
 chk "install 稳定日志在位含 ready 行（不随 install 清理，gt-e38e41）" grep -q "^agorad-v4 ready" "$A1/.agora/install-agorad.log"
 chk "install 稳定日志 0600（gt-e38e41）" [ "$(stat -c %a "$A1/.agora/install-agorad.log")" = 600 ]
@@ -182,9 +209,10 @@ chk "agora CLI 在位可执行且 help 可用 (Req: F14)" bash -c '
 
 chk "冒烟不开 enforce OFF 窗（无 enforce_off 审计——复用实例安全，Req: F1）" bash -c '
 [[ ! -e "$1/events.jsonl" ]] || ! grep -q "\"event\": \"enforce_off\"" "$1/events.jsonl"' _ "$A1"
-# /health 只读冒烟可达由首装退出 0 蕴含（冒烟不过即非零）
+# 持牌 system.status 冒烟可达由首装退出 0 蕴含（冒烟不过即非零，Req: F380）
 
-TOK1="$(cat "$A1/.agora/root.token")"
+TOK1="$(cred_path "$A1")" || TOK1=""
+[ -n "$TOK1" ] && [ -s "$TOK1" ] || bad "root.json token_file 引用可读 (Req: F380)"
 
 # ---------- 场景 2：二装幂等（他 server 不覆盖＋不重复注册）----------
 newfix
@@ -198,7 +226,8 @@ EOF
 run_install "$H2" "$A2" >/dev/null 2>&1 || bad "二装场景首跑退出 0 (Req: F1)"
 printf '| 2026-12-08 | 用户手工账目行（二装不可覆盖） | e | i | 手工 |\n' >> "$A2/ops/defects.md"  # ag-a0812b：模拟用户账目行
 cp "$OCJ2" "$FIX/oc-run1.json"
-cp "$A2/.agora/root.token" "$FIX/token-run1"
+cp "$A2/.agora/root.json" "$FIX/root-json-run1"
+cp "$(cred_path "$A2")" "$FIX/credential-run1"
 echo "$FIX/some/repo" >> "$A2/.agora/inactive-repos"   # 模拟用户自录名册（二装不可覆盖）
 printf 'AGORA_VERIFY_TIMEOUT=9999\n' > "$A2/.agora/agorad.env"  # 模拟用户旋钮（二装不可覆盖）
 chmod 644 "$A2/.agora/agorad.env"  # 模拟前版/手创 0644 存量（二装收权实路径，评审环 R2）
@@ -229,7 +258,8 @@ import json, sys
 cfg = json.load(open(sys.argv[1]))
 names = [k for k in cfg["mcp"] if k == "agora"]
 assert len(names) == 1, names' "$OCJ2"
-chk "二装 root.token 不变（牌持久复用）(Req: F1)" cmp -s "$FIX/token-run1" "$A2/.agora/root.token"
+chk "二装 root.json/credential.token 逐字节不变（牌持久复用）(Req: F380)" \
+  token_pair_unchanged "$A2" "$FIX/root-json-run1" "$FIX/credential-run1"
 chk "二装 skills 逐字节不变 (Req: F12)" diff -r "$FIX/skills-run1" "$H2/.config/opencode/skills" >/dev/null
 chk "二装名册用户自录行不被覆盖 (Req: F12)" grep -qxF "$FIX/some/repo" "$A2/.agora/inactive-repos"
 chk "二装 agorad.env 用户旋钮不被覆盖 (ag-fc67bc)" grep -qxF "AGORA_VERIFY_TIMEOUT=9999" "$A2/.agora/agorad.env"
@@ -242,7 +272,7 @@ newfix
 H2B="$FIX/home"; A2B="$FIX/plaza"; mkdir -p "$H2B"
 mkdir -p "$H2B/.local/state/opencode"; printf '{"url":"http://127.0.0.1:4096"}\n' > "$H2B/.local/state/opencode/service.json"  # serve-up seed：daemon 活牌可接管（ag-3ee03d）
 run_install "$H2B" "$A2B" >/dev/null 2>&1 || bad "场景 2b 基线首装退出 0 (Req: F1)"
-rm -f "$A2B/.agora/root.token"  # DB 已录 root 牌：daemon 水合 fail-closed 拒起
+rm -f "$(cred_path "$A2B")"  # credential.token 已录 root 牌：v4 活牌文件不可得（root.json 引用悬空——接管闸/冒烟 fail-loud，Req: F380）
 if run_install "$H2B" "$A2B" >/dev/null 2>&1; then
   bad "无 root 牌可接管时 install 应 fail-loud 非零（壳禁纯文本补牌——Req: F218）"
 fi
@@ -266,7 +296,7 @@ H4="$FIX/home"; A4="$FIX/plaza"; mkdir -p "$H4"
 mkdir -p "$H4/.local/state/opencode"; printf '{"url":"http://127.0.0.1:4096"}\n' > "$H4/.local/state/opencode/service.json"  # serve-up seed（ag-3ee03d）
 run_install_pw() { env -u AGORA_PORT -u AGORA_OC_URL HOME="$H4" AGORA_HOME="$A4" AGORA_OC_PASSWORD="pw has space" PATH="$SHIM:$PATH" bash "$REPO/install.sh"; }
 run_install_pw >/dev/null 2>&1 || bad "带 password 安装退出 0 (Req: F1)"
-chk "带 password 安装 root.token 在位 (Req: F1)" [ -s "$A4/.agora/root.token" ]
+chk "带 password 安装 root.json 在位 (Req: F380)" [ -s "$A4/.agora/root.json" ]
 
 # ---------- 场景 5：pkg 模式（F31 PyPI 分发：AGORA_PKG_ROOT 数据面＋PATH agorad 入口）----------
 newfix
@@ -302,7 +332,7 @@ import json, sys
 cfg = json.load(open(sys.argv[1]))
 assert cfg["mcp"]["agora"]["command"] == ["agora-mcp"], cfg["mcp"]["agora"]' "$H5/.config/opencode/opencode.json"
 chk "pkg: agorad 载荷在位（lift 契约位）(Req: F31)" [ -f "$A5/.agora/agorad/main.py" ]
-chk "pkg: root.token 在位 (Req: F31)" [ -s "$A5/.agora/root.token" ]
+chk "pkg: root.json 在位 (Req: F31/F380)" [ -s "$A5/.agora/root.json" ]
 chk "pkg: 体检脚本落 bin（ag-a0812b）" bash -c 'cmp -s "$1/scripts/agora-checkup.py" "$2/bin/agora-checkup.py"' _ "$REPO" "$A5"
 chk "pkg: pipx 形态活链接不被误删（round-2 B 册回归锚）" bash -c '
 [ -L "$1/.local/bin/agora-board" ] && [ "$(readlink "$1/.local/bin/agora-board")" = "$2/fakevenv/agora-board" ]' _ "$H5" "$BIN5"
@@ -312,7 +342,7 @@ env -u AGORA_PORT -u AGORA_OC_URL -u AGORA_OC_PASSWORD HOME="$H5" AGORA_HOME="$A
 chk "pkg: repo 残留形态链接被收敛（round-2 B 册回归锚）" bash -c '[ ! -L "$1" ]' _ "$H5/.local/bin/agora-board"
 
 newfix && run_install "$FIX/home" "$FIX/plaza" >/dev/null 2>&1 && ok "serve 不起 install 退出 0 (ag-3ee03d)" || bad "serve 不起 install 退出 0 (ag-3ee03d)"
-chk "serve 不起：daemon 未拉起（无 token）＋path 单元仍 enabled (ag-3ee03d)" bash -c '[ ! -e "$1/.agora/root.token" ] && [ -L "$2/.config/systemd/user/default.target.wants/agorad.path" ]' _ "$FIX/plaza" "$FIX/home"
+chk "serve 不起：daemon 未拉起（无 root descriptor）＋path 单元仍 enabled (ag-3ee03d)" bash -c '[ ! -e "$1/.agora/root.json" ] && [ -L "$2/.config/systemd/user/default.target.wants/agorad.path" ]' _ "$FIX/plaza" "$FIX/home"
 kill "$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1])).get("pid",""))' "$A1/.agora/service.json" 2>/dev/null)" 2>/dev/null; sleep 0.5  # 死因留痕（gt-e38e41/ag-3ee03d）：install 不杀实例（systemd 代管），夹具代行击杀
 chk "信号死因留痕（SIGTERM 记入稳定日志，gt-e38e41）" grep -q "agorad exit signal=SIGTERM" "$A1/.agora/install-agorad.log"
 
