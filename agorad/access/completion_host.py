@@ -30,6 +30,7 @@ host 统一经 _off_guard 注入。store/sessions/gate_resources 为组合根迟
 绑属性（V4Stack 单源构造 GitStore/GateResources/SessionAdapter——构造
 顺序 chicken-egg，main 组合后即接同实例）。
 """
+import atexit
 import hashlib
 import os
 import signal
@@ -45,11 +46,32 @@ __all__ = ["AmbientNotifier", "ProductionCompletionHost"]
 
 _TAIL = 2000        # 通知面输出尾截断（v3 同口径）
 _KILL_GRACE = 2     # 超时杀组后收尸宽限（逃逸后代持管道弃读）
+_JOIN_SLACK = 10    # helper join 预算＝verify_timeout＋slack（子进程杀组
+# ＋收尸宽限后仍须归位；逾时＝底层挂死——Recoverable 让位，防 t.join()
+# 无界楔死 store 单写者锁（B 册 R1）；僵尸 helper 持 repo flock 待进程
+# 重启由内核回收，恢复需重启）
 _BUILD_ENV_IDX = 1  # dispatch 效果序：preflight(0)→build_env(1)（同 gate）
 # 与 gateverify.GATE_ENV_STRIP 同口径（access 禁 import——两处同步改）
 _ENV_STRIP = frozenset({"AGORA_HOME", "AGORAD_URL", "AGORA_OC_URL",
                         "AGORA_OC_PASSWORD"})
 _SYS_PRINCIPAL = "system-agorad"
+
+# 在飞 verify 进程组登记（B 册 R1 退出收杀）：SIGTERM/INT/HUP 经 main
+# handler SystemExit→解释器退出→atexit 整组 SIGKILL，孤儿不再持 env
+# git index.lock 至自然结束；SIGKILL 窗口无法兜底（内核不跑 atexit）
+# ＝接受面（shortcut）。只杀本进程 spawn 的组（同机多 daemon 互不误杀）
+_LIVE_PGIDS = set()
+
+
+def _reap_live_pgids():
+    for pgid in list(_LIVE_PGIDS):
+        try:
+            os.killpg(pgid, signal.SIGKILL)
+        except OSError:
+            pass  # 与正常退出竞速：组已消失即无需补杀
+
+
+atexit.register(_reap_live_pgids)
 
 
 class AmbientNotifier:
@@ -94,7 +116,10 @@ class ProductionCompletionHost:
 
     # ---- helper 线程执行（UoW 守卫下真效果唯一通道） ----
 
-    def _off_guard(self, fn):
+    def _off_guard(self, fn, timeout=None):
+        """timeout 秒内 helper 未归＝底层挂死（join 无界会楔死 store 单写
+        者锁——B 册 R1）→RecoverableGateError 让位；僵尸 daemon 线程与
+        其所持 repo flock 待进程重启内核回收（shortcut 见 _JOIN_SLACK）。"""
         box = {}
 
         def _run():
@@ -105,10 +130,19 @@ class ProductionCompletionHost:
 
         t = threading.Thread(target=_run, daemon=True)
         t.start()
-        t.join()
+        t.join(timeout)
+        if t.is_alive():
+            raise RecoverableGateError(
+                f"效果 helper 线程逾 {timeout:g}s 未归（git/子进程挂死疑）"
+                "——让位重试，恢复需重启")
         if "error" in box:
             raise box["error"]
         return box.get("value")
+
+    def _join_budget(self):
+        return (self.verify_timeout + _JOIN_SLACK
+                if self.verify_timeout and self.verify_timeout > 0
+                else None)
 
     def _repo_effect(self, row, fn):
         """repo 效果段：gate_resources.acquire（含 git 锁路径探针）→
@@ -126,7 +160,7 @@ class ProductionCompletionHost:
             finally:
                 handle.release()
 
-        return self._off_guard(run)
+        return self._off_guard(run, self._join_budget())
 
     # ---- dispatch 证据解析（env 权威＝build_env effect 记录） ----
 
@@ -186,26 +220,35 @@ class ProductionCompletionHost:
 
     def _run_cmd(self, env_dir, cmd):
         """verify 真执行（start_new_session 自立进程组＋超时 killpg 整组；
-        env 剥离 daemon 旋钮/凭据变量——GATE_ENV_STRIP 同口径）。"""
+        env 剥离 daemon 旋钮/凭据变量——GATE_ENV_STRIP 同口径）。进程组
+        在册 _LIVE_PGIDS：daemon 退出路径 atexit 整组收杀（B 册 R1）。"""
         child_env = {k: v for k, v in os.environ.items()
                      if k not in _ENV_STRIP}
         proc = subprocess.Popen(cmd, shell=True, cwd=env_dir, env=child_env,
                                 stdout=subprocess.PIPE,
                                 stderr=subprocess.STDOUT, text=True,
                                 start_new_session=True)
+        _LIVE_PGIDS.add(proc.pid)
         try:
-            out, _ = proc.communicate(timeout=self.verify_timeout)
-        except subprocess.TimeoutExpired:
             try:
-                os.killpg(proc.pid, signal.SIGKILL)
-            except OSError:  # 与正常退出竞速：组已消失即无需补杀
-                pass
-            try:
-                out, _ = proc.communicate(timeout=_KILL_GRACE)
+                out, _ = proc.communicate(timeout=self.verify_timeout)
             except subprocess.TimeoutExpired:
-                out = ""
-            return 124, out or ""  # 124＝overrun 惯例位
-        return proc.returncode, out or ""
+                self._kill_group(proc.pid)
+                try:
+                    out, _ = proc.communicate(timeout=_KILL_GRACE)
+                except subprocess.TimeoutExpired:
+                    out = ""
+                return 124, out or ""  # 124＝overrun 惯例位
+            return proc.returncode, out or ""
+        finally:
+            _LIVE_PGIDS.discard(proc.pid)
+
+    @staticmethod
+    def _kill_group(pgid):
+        try:
+            os.killpg(pgid, signal.SIGKILL)
+        except OSError:  # 与正常退出竞速：组已消失即无需补杀
+            pass
 
     def _record(self, task_id, phase, env, cmd, rc, output, started,
                 effect_id, error=None):
@@ -270,7 +313,10 @@ class ProductionCompletionHost:
         sid = self.notifier.post(self.store, task_id, to, body)
         if sid is not None and self.sessions is not None:
             try:
-                self._off_guard(lambda: self.sessions.inject(sid, body))
+                self._off_guard(lambda: self.sessions.inject(sid, body),
+                                self._join_budget())
+            except RecoverableGateError:
+                raise  # join 逾时让位语义保持（重试待恢复）
             except Exception as e:  # 网关瞬断＝可重试（Recoverable 穿 UoW）
                 raise RecoverableGateError(
                     f"notify inject 瞬时失败: {e}") from e

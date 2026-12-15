@@ -18,6 +18,7 @@ import tempfile
 import time
 import unittest
 
+from agorad.access import completion_host
 from agorad.access.completion_gate import CompletionGate, RecoverableGateError
 from agorad.access.completion_host import AmbientNotifier, ProductionCompletionHost
 from agorad.access.effect_runner import EFFECT_ACTION, EFFECT_PRINCIPAL
@@ -387,6 +388,19 @@ class TestGateResourcesAndUow(_Base):
         # 守卫实证：GitStore 锁线程 subprocess 即违规——_off_guard 非装饰
         with self.store.uow(), self.assertRaises(UnitOfWorkViolation):
             subprocess.run(["true"], check=False, capture_output=True)
+
+    def test_off_guard_join_timeout_lets_go(self):  # Req: F380 B册R1
+        # join 无界＝底层挂死楔死 store 单写者锁——逾预算让位 Recoverable
+        with self.assertRaises(RecoverableGateError):
+            self.host._off_guard(lambda: time.sleep(1), 0.2)
+
+    def test_verify_discards_live_pgid(self):  # Req: F380 B册R1
+        # 退出收杀登记簿：run 结束即除籍（daemon 存续期在册面由 atexit 收）
+        self.seed_task(verify_cmd="true")
+        self.seed_dispatch("ag-h1")
+        self.host.verify_env("ag-h1", head="a" * 40, base="b" * 40,
+                             effect_id="run-1-start-1-0")
+        self.assertEqual(completion_host._LIVE_PGIDS, set())
 
     def test_full_loop_real_gate_real_subprocess_in_uow(self):  # Req: F380
         # 真 CompletionGate＋真 subprocess verify 在 UoW 内跑通全链：

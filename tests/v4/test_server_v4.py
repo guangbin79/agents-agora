@@ -266,6 +266,22 @@ class TestMainV4(unittest.TestCase):
         self.assertFalse((self.home / "agorad.lock").exists())
         stack.assert_not_called()  # 旋钮坏先于 flock：零装配零动土
 
+    def test_serve_knobs_failfast_before_flock(self):  # Req: F380 B册R1
+        # AGORA_PORT/AGORA_HEALTH_INTERVAL 坏值与 verify/artifact 旋钮同闸：
+        # 先于 flock 零动土（serve 段裸 parse 裸穿 rc1 traceback 即红）
+        stack = mock.MagicMock()
+        for extra in ({"AGORA_PORT": "abc"},
+                      {"AGORA_HEALTH_INTERVAL": "abc"},
+                      {"AGORA_HEALTH_INTERVAL": "0"}):
+            rc, err = self._run(
+                {"AGORA_OC_URL": "http://127.0.0.1:1", **extra},
+                patches=(mock.patch("agorad.main.V4Stack", stack),))
+            with self.subTest(extra=extra):
+                self.assertEqual(rc, 2)
+                self.assertTrue(err.strip())
+                self.assertFalse((self.home / "agorad.lock").exists())
+        stack.assert_not_called()
+
     def test_stack_wiring_host_sink_and_artifact_path(self):  # Req: F380
         stack = mock.MagicMock()
         serve = mock.patch("agorad.main.serve_forever_v4", return_value=0)

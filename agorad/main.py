@@ -205,6 +205,34 @@ def instance_identity(home):
     return f"{socket.gethostname()}-{digest}"
 
 
+def health_interval_from_env():
+    """health/timer tick 节拍（秒，正数）；坏值 fail-fast（B 册 R1：serve
+    段裸 float 裸穿 rc1 traceback 且已动土——旋钮 fail-fast 收敛 flock 前
+    单源）。"""
+    raw = os.environ.get("AGORA_HEALTH_INTERVAL", "300")
+    try:
+        interval = float(raw)
+    except ValueError:
+        raise ValueError(
+            f"AGORA_HEALTH_INTERVAL 须为正数秒（收到 {raw!r}）") from None
+    if not math.isfinite(interval) or interval <= 0:
+        raise ValueError(
+            f"AGORA_HEALTH_INTERVAL 须为正数秒（收到 {raw!r}）")
+    return interval
+
+
+def port_from_env():
+    """监听端口旋钮（非负 int，0＝临时口）；坏值 fail-fast（B 册 R1 同上）。"""
+    raw = os.environ.get("AGORA_PORT", "0")
+    try:
+        port = int(raw)
+    except ValueError:
+        raise ValueError(f"AGORA_PORT 须为非负整数（收到 {raw!r}）") from None
+    if port < 0:
+        raise ValueError(f"AGORA_PORT 须为非负整数（收到 {raw!r}）")
+    return port
+
+
 def payload_drift_note(payload_dir=None):
     """P2-13 版本漂移自检：载荷指纹（install.sh 写入 PAYLOAD_VERSION）对
     源仓当前 HEAD——不一致＝源码已前进但未重装（重跑 install.sh＋重启
@@ -259,7 +287,9 @@ def main():
     try:  # 旋钮 fail-fast 先于 flock（坏配置零动土）
         verify_timeout = verify_timeout_from_env()
         artifact_keep = artifact_keep_from_env()
-        gate_max_concurrent_from_env()  # V4Stack 构造内同读——先试值
+        gate_max_concurrent_from_env()
+        port = port_from_env()
+        health_interval = health_interval_from_env()
     except ValueError as e:
         print(str(e), file=sys.stderr)
         return 2
@@ -288,10 +318,8 @@ def main():
         print(str(e), file=sys.stderr)
         return 2
     try:  # start 内 root 落盘/账本提交同受环境保护（评审环 B-F2 平移）
-        return serve_forever_v4(
-            stack, port=int(os.environ.get("AGORA_PORT", "0")),
-            health_interval=float(
-                os.environ.get("AGORA_HEALTH_INTERVAL", "300")))
+        return serve_forever_v4(stack, port=port,
+                                health_interval=health_interval)
     except (StorageError, OSError) as e:
         print(str(e), file=sys.stderr)
         return 2
