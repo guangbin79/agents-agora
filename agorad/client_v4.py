@@ -8,8 +8,10 @@ main.resolve_home 漂移由夹具钉住。discover 读真 F380 工件（service.
 {request_id,operation_id,params}（op 缺省回退 request_id），恒 Bearer、
 session_id 非 None 才发 X-Agora-Session-Id，HTTPError 解析为失败信封
 （ClientV4Error 保留 code/message/details/meta.request_id，异常文本零
-token）；all_pages 仅字符串 page token（重复 raise／None 终止——
-message.list int token 恒单页不进）；board 恰一次 task.list(view=board)
+token；body 非对象信封/错误体读断降级占位 http-<status>——Req: F397）；
+all_pages 仅字符串 page token（重复 raise／None 终止；message.list int
+token 在 len(rest)>limit 时多页，禁进 all_pages——L1 立据更正）；
+board 恰一次 task.list(view=board)
 原样返回；briefing/doctor 镜像 application/read_model.py 的
 Briefing.compose/Doctor.compose 键集与 (-age_seconds,id) 排序，classification
 /age 直取 server 行，零 owner/busy/classification/state-transition 逻辑。
@@ -139,8 +141,9 @@ class ClientV4:
         request_id——mutation 必带）；urlopen timeout=30；恒 Bearer，
         session_id 非 None 才发 X-Agora-Session-Id；返回完整 result/meta
         信封；HTTPError 解析 body 为失败信封抛 ClientV4Error（body 非对象
-        信封降级占位 http-<status>）；其余 OSError＋HTTPException（URLError
-        /超时/读断含 IncompleteRead）收口 code="unreachable"。"""
+        信封/错误体读断降级占位 http-<status>——HTTP 状态已知不入
+        unreachable，Req: F397）；其余 OSError＋HTTPException（URLError
+        /超时/成功路径读断含 IncompleteRead）收口 code="unreachable"。"""
         rid = request_id or "rq-" + secrets.token_hex(8)
         body = json.dumps({"request_id": rid,
                            "operation_id": operation_id or rid,
@@ -169,7 +172,9 @@ class ClientV4:
                     err = {}
                 if not isinstance(meta, dict):
                     meta = {}
-            except (ValueError, OSError):
+            except (ValueError, OSError, http.client.HTTPException):
+                # 错误体读断（IncompleteRead）同口径降级占位（Req: F397
+                # M1）——HTTP 状态已知，不归 unreachable
                 err, meta = {}, {}
             raise ClientV4Error(
                 status=e.code, code=err.get("code") or f"http-{e.code}",
@@ -183,8 +188,9 @@ class ClientV4:
 
     def all_pages(self, resource, action, params=None):
         """逐页收拢 items（keyset 分页）：仅字符串 page token——重复即
-        raise（环守卫）、非 str 即 raise（message.list int token 恒单页，
-        禁入 all_pages）、next_page_token is None 止。"""
+        raise（环守卫）、非 str 即 raise（message.list int token 在
+        len(rest)>limit 时返回多页 int sequence token，禁 all_pages）、
+        next_page_token is None 止。"""
         items, seen, token = [], set(), None
         query = dict(params or {})
         while True:
@@ -198,7 +204,8 @@ class ClientV4:
             if not isinstance(token, str):
                 raise ValueError(  # noqa: TRY004 ——分页协议违规，非类型参数错
                     f"{resource}.{action} next_page_token 非 str"
-                    f"（int token 动作恒单页，禁 all_pages）: {token!r}")
+                    f"（int token 多页面动作（如 message.list），禁"
+                    f" all_pages）: {token!r}")
             if token in seen:
                 raise ValueError(f"{resource}.{action} 重复 page_token"
                                  f"（分页环）: {token!r}")

@@ -195,6 +195,20 @@ class _CaptureHandler(http.server.BaseHTTPRequestHandler):
         elif self.path.endswith("/boom-errstr"):  # error 键非 dict
             status, raw = 503, json.dumps({"error": "plain-str",
                                            "meta": None})
+        elif self.path.endswith("/boom-etl"):  # F397 M1：错误体读断（500＋谎报）
+            self.send_response(500)
+            self.send_header("Content-Length", "100")
+            self.end_headers()
+            self.wfile.write(b"x" * 10)  # e.read() 半途 EOF→IncompleteRead
+            self.close_connection = True
+            return
+        elif self.path.endswith("/boom-details"):  # F397 L2：details 携带体
+            status, raw = 500, json.dumps(
+                {"ok": False,
+                 "error": {"code": "invalid_argument",
+                           "message": "boom-details",
+                           "details": {"field": "task_id"}},
+                 "meta": {"request_id": "rq-details", "replayed": False}})
         elif self.path.endswith("/boom-truncate"):  # Content-Length 谎报短读
             self.send_response(200)
             self.send_header("Content-Length", "100")
@@ -284,6 +298,24 @@ class TestWireEnvelope(unittest.TestCase):
             client.call("task", "boom-truncate", {})
         self.assertEqual((cm.exception.status, cm.exception.code),
                          (None, "unreachable"))
+
+    def test_truncated_error_body_degrades_http_placeholder(self):  # Req: F397
+        client = ClientV4(self.base, "tk-wire")  # M1：错误体读断≠unreachable
+        with self.assertRaises(ClientV4Error) as cm:  #（HTTP 状态已知，占位）
+            client.call("task", "boom-etl", {})
+        e = cm.exception
+        self.assertEqual((e.status, e.code, e.request_id, e.details),
+                         (500, "http-500", None, None))
+        self.assertEqual(e.message, "Internal Server Error")  # reason 口径
+
+    def test_failure_envelope_details_preserved(self):  # Req: F397
+        client = ClientV4(self.base, "tk-wire")  # L2：error.details 原样保留
+        with self.assertRaises(ClientV4Error) as cm:
+            client.call("task", "boom-details", {})
+        e = cm.exception
+        self.assertEqual(e.details, {"field": "task_id"})
+        self.assertEqual((e.code, e.message, e.request_id),
+                         ("invalid_argument", "boom-details", "rq-details"))
 
 
 class TestClientV4RealStack(unittest.TestCase):
