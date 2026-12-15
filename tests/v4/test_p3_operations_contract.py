@@ -1,17 +1,17 @@
-"""Req: F378 — P3-12 operations 传输契约：68 动作终态目录＋HTTP 信封＋
+"""Req: F378/F382 — P3-12 operations 传输契约：69 动作终态目录＋HTTP 信封＋
 MCP 通用壳＋operations 文档＋P3 全量出口知识落稿。
 
 P3OpsHttpV4＝PlanHttpV4 子类叠加 wiki 4＋repo 3＋artifact 2＋event 2＋
-ledger 4＋system.set_enforce 16（Plan 基类 52 不变，终态恰 68）；
+ledger 4＋system.set_enforce 16（Plan 基类 53 不变，终态恰 69，含 F382 task.dispatch 基类叠加）；
 roles/mutation/schema 逐动作钉死（wiki.write 三 mode＋未知 mode 拒；
 write/delete required int expected_version；repo.get/list 内部读不造
 scope；artifact.get tail_bytes 0..1MiB；event.report 仅 operation_id；
 ledger expected_head 透传不借用 expected_version；system.set_enforce
 root-only）；status_provider 缺省＝SystemService.status（system.status
-完整 P3 形状）；MCP 通用壳零改动（68 工具）；docs/api/v4-operations.md
+完整 P3 形状）；MCP 通用壳零改动（69 工具）；docs/api/v4-operations.md
 再生逐字节相等＋负向 probe（ops 变化≠repo、identity 零改动）＋七旧文
 档稳定；P3 全量出口知识（F366–F370 implemented、F371–F377 implemented、
-F378 出口证据）＋F378.md 阶段出口＋代码落点 68 互锁。
+F378 出口证据）＋F378.md 阶段出口＋代码落点 69 互锁（F382 计数翻面）。
 """
 import hashlib
 import json
@@ -135,7 +135,7 @@ class _OpsHttpBase(_PlanHttpBase):
 
 
 class TestP3OpsCatalog(_OpsHttpBase):
-    def test_catalog_68_actions_terminal(self):  # Req: F378
+    def test_catalog_69_actions_terminal(self):  # Req: F378/F382
         st, doc = self._call("GET", "/api/v4/catalog")
         self.assertEqual((st, doc["api_version"]), (200, 4))
         got = {(a["resource"], a["action"]): a for a in doc["actions"]}
@@ -143,7 +143,7 @@ class TestP3OpsCatalog(_OpsHttpBase):
                          | set(MESSAGE_EXPECTED) | set(WORKFLOW_EXPECTED)
                          | set(P2B_EXPECTED) | set(P2C_EXPECTED)
                          | set(PLAN_EXPECTED) | set(OPS_EXPECTED))
-        self.assertEqual(doc["catalog_version"], 68)  # 终态恰 68 动作
+        self.assertEqual(doc["catalog_version"], 69)  # 终态恰 69 动作
         self.assertEqual(len(OPS_EXPECTED), 16)  # 恰 16 新动作
         for key, (m, roles) in OPS_EXPECTED.items():
             a = got[key]
@@ -523,7 +523,7 @@ class TestSystemFace(_OpsHttpBase):
         self.assertEqual(out["enforce"],
                          {"value": False, "source": "default",
                           "restart_required": False, "version": 0})
-        self.assertEqual(out["catalog_version"], 68)
+        self.assertEqual(out["catalog_version"], 69)
         app2 = P3OpsHttpV4(  # 显式注入可覆盖
             self.svc, self.tsvc, self.mbox, self.review, self.completion,
             self.wfs, self.timer, self.appr, self.plans, self.wiki,
@@ -650,10 +650,10 @@ class TestP3OpsMcp(_OpsHttpBase):
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
             env=env, cwd=os.path.dirname(MCP_PATH)))
 
-    def test_tools_list_68_and_ops_roundtrip(self):  # Req: F378
+    def test_tools_list_69_and_ops_roundtrip(self):  # Req: F378/F382
         tools = {t["name"]: t
                  for t in self.mcp.rpc("tools/list")["result"]["tools"]}
-        self.assertEqual(len(tools), 68)  # 通用壳零改动：恰全目录 68 工具
+        self.assertEqual(len(tools), 69)  # 通用壳零改动：恰全目录 69 工具
         for name in ("wiki_write", "wiki_delete", "repo_set_dormant",
                      "artifact_get", "artifact_list", "event_list",
                      "event_report", "ledger_get", "ledger_export",
@@ -776,10 +776,11 @@ class TestP3Exit(unittest.TestCase):
         from agorad.transport import http_v4
         total = sum(len(t) for t in (
             http_v4._ACTION_TABLE, http_v4._TASK_ACTION_TABLE,
+            http_v4._DISPATCH_ACTION_TABLE,
             http_v4._MESSAGE_ACTION_TABLE, http_v4._WORKFLOW_ACTION_TABLE,
             http_v4._P2B_ACTION_TABLE, http_v4._P2C_ACTION_TABLE,
             http_v4._PLAN_ACTION_TABLE, http_v4._P3OPS_ACTION_TABLE))
-        self.assertEqual(total, 68)
+        self.assertEqual(total, 69)
 
 
 if __name__ == "__main__":

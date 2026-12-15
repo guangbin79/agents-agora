@@ -595,6 +595,26 @@ class IdentityService:
             return None
         return binding.get("session_id")
 
+    def bind_pointer(self, principal_id, session_id, pointer_file) -> dict:
+        """dispatch bind 效果缝合口（Req: F382，effect_runner F341 鸭子面
+        bind_pointer(pid, sid, pointer)）：worker 自名义 pointer 自证绑定。
+        expected_version CAS＝现 binding 版本（None→0）；operation_id 派生
+        pointer 摘要段（s<sha16> 目录名）——同 pointer 单一 operation 键，
+        revoke/重签生新 pointer 即新键（确定性裸键会随 pointer_file/
+        expected 漂移 idempotency_conflict 死锁，B 册 R1 同戒；
+        redispatch 随机键同理不适用于此——效果重试须键稳定）。"""
+        pid = _v4_seg(principal_id)
+        _named_session(session_id)
+        if not isinstance(pointer_file, str) or not pointer_file:
+            raise ApiError(code="invalid_argument",
+                           message="pointer_file 须非空 str")
+        binding = self._store.get_session_binding(pid)
+        version = binding["version"] if binding is not None else 0
+        return self.bind(pid, session_id, version, pointer_file, pid,
+                         "worker",
+                         "bind-pointer-"
+                         f"{os.path.basename(os.path.dirname(pointer_file))}")
+
     def create_worker_identity(self, task_id, session_id) -> CredentialView:
         """worker_principal_for_task 稳定 id；新 session 新 secret 路径。"""
         pid = _v4_seg(worker_principal_for_task(task_id))

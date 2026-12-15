@@ -2,7 +2,7 @@
 
 全属性装配（恰 25 属性）＋实例共享（同一 identity/sessions 适配器进
 七处；Timer/Approval tasks=tsvc；TaskService 接 gate_state/completion/
-ancestry/root principal）；http_app 终态恰 68 动作；status_provider 两
+ancestry/root principal）；http_app 终态恰 69 动作（F382 task.dispatch）；status_provider 两
 层透传（http 面可覆盖、SystemService runtime 恒 None 禁伪造）；构造期
 零线程/零监听/零 flock/零 registry 再动；缺 home/坏旋钮/artifact_
 keep<=0 在开 journal 前拒；SessionAdapter 四位置参→关键字对位（title
@@ -232,9 +232,9 @@ class TestAssembly(_StackBase):
         self.assertEqual(s.artifact_service._keep, 50)
         self.assertEqual(s.gate_resources.max_concurrent, 1)
 
-    def test_catalog_68_before_task_dispatch(self):  # Req: F379
+    def test_catalog_69_with_task_dispatch(self):  # Req: F379/F382
         doc = self.stack.http_app.catalog_document()
-        self.assertEqual(doc["catalog_version"], 68)
+        self.assertEqual(doc["catalog_version"], 69)
 
     def test_start_minimal_bootstrap_only(self):  # Req: F379
         s = self.stack
@@ -292,7 +292,7 @@ class TestAssembly(_StackBase):
             gitx=self.gitx,
             clock=lambda: NOW,
         )
-        self.assertEqual(s2.http_app.catalog_document()["catalog_version"], 68)
+        self.assertEqual(s2.http_app.catalog_document()["catalog_version"], 69)
 
 
 class TestFailFast(unittest.TestCase):

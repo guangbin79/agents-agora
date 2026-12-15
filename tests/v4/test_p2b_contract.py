@@ -1,10 +1,10 @@
-"""Req: F359 — P2B 出口契约：35 动作终态目录＋生成文档＋MCP 通用壳。
+"""Req: F359/F382 — P2B 出口契约：36 动作终态目录＋生成文档＋MCP 通用壳。
 
 P2BHttpV4 catalog＝identity10＋task8＋message5＋workflow2＋P2B10（review
-4＋task 完成/交付 6）恰 35 动作，roles/mutation/expected_version schema
+4＋task 完成/交付 6）恰 36 动作（含 F382 task.dispatch 叠加），roles/mutation/expected_version schema
 逐动作钉死；docs/api/v4-response-review-completion.md 由 renderer 再生
 逐字节相等＋负向 probe（review.* 使新文档变化、四旧文档零改动、task6
-不吸入旧 v4-task.md）；MCP 通用壳 catalog 驱动零改动（35 工具、
+不吸入旧 v4-task.md）；MCP 通用壳 catalog 驱动零改动（36 工具、
 structuredContent/request_id 完整、ERROR_MCP 单源）；403/409 信封样本
 与响应零 token 明文。
 """
@@ -60,7 +60,7 @@ class TestP2BCatalog(_P2BHttpBase):
         self.assertEqual(set(got), set(EXPECTED) | set(TASK_EXPECTED)
                          | set(MESSAGE_EXPECTED) | set(WORKFLOW_EXPECTED)
                          | set(P2B_EXPECTED))
-        self.assertEqual(doc["catalog_version"], 35)  # 终态恰 35 动作
+        self.assertEqual(doc["catalog_version"], 36)  # 终态恰 36 动作
         for key, (m, t, roles, scope) in P2B_EXPECTED.items():
             a = got[key]
             self.assertEqual((a["entry"], a["mutation"], a["telemetry"],
@@ -206,7 +206,7 @@ class TestP2BDocs(_P2BHttpBase):
                      "closed 零外发"):
             self.assertIn(frag, text, frag)
         task_text = render_task_markdown(self.app.catalog_document())
-        self.assertIn("catalog_version: 8", task_text)  # 恰原 task8
+        self.assertIn("catalog_version: 9", task_text)  # task8＋dispatch
         for act in _TASK6:
             self.assertNotIn(f"| task.{act} |", task_text, act)
 
@@ -296,7 +296,7 @@ class TestP2BMcp(_P2BHttpBase):
     def test_tools_list_p2b_face(self):  # Req: F359——通用壳 catalog 驱动
         tools = {t["name"]: t
                  for t in self.mcp.rpc("tools/list")["result"]["tools"]}
-        self.assertEqual(len(tools), 35)  # 通用壳零改动：恰全目录 35 工具
+        self.assertEqual(len(tools), 36)  # 通用壳零改动：恰全目录 36 工具
         for name in ("review_run", "review_get", "review_list",
                      "review_attest", "task_complete", "task_deliver",
                      "task_reverify", "task_wait", "task_nudge",

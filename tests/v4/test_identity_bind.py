@@ -557,6 +557,87 @@ class TestBindRevokeRaceF322(_Base):
         self.assertEqual(counting.cred_reads, 0)  # 不重读 credential
 
 
+class TestBindPointer(_Base):
+    """Req: F382 — bind_pointer 内部挂钩（dispatch bind 效果缝合口，
+    effect_runner F341 鸭子面）：expected CAS＝现 binding 版本（None→0）、
+    operation_id 派生 pointer 摘要段（同 pointer 单一键）、worker 自名义。"""
+
+    def _worker(self, tid="t9", sid="ses-a"):
+        v = self.svc.create_worker_identity(tid, sid)
+        return worker_principal_for_task(tid), v
+
+    def test_first_bind_v0_consumes_and_authenticates(self):  # Req: F382
+        pid, v = self._worker()
+        out = self.svc.bind_pointer(pid, "ses-a", v.pointer_file)
+        self.assertEqual(out, {"principal_id": pid, "session_id": "ses-a",
+                               "version": 1, "active": True,
+                               "pointer_consumed": True})  # 首绑 v0→v1
+        row = self.store.get_session_binding(pid)
+        self.assertEqual((row["version"], row["session_id"], row["active"]),
+                         (1, "ses-a", True))
+        auth = self.svc.authenticate(self._token_of(v), "ses-a")
+        self.assertEqual(auth["principal_id"], pid)  # 绑定即活
+
+    def test_pointer_consumed_token_file_kept(self):  # Req: F382
+        pid, v = self._worker()
+        self.svc.bind_pointer(pid, "ses-a", v.pointer_file)
+        self.assertFalse((self.home.path / v.pointer_file).exists())
+        self.assertTrue((self.home.path / v.token_file).exists())  # 保留
+
+    def test_replay_same_key_zero_file_read(self):  # Req: F382
+        # 同 pointer 单一 operation 键；绑定版本未漂移（同目标 active 幂等
+        # 不递增）→ 同键重放返首结果、零 credential 读（F321/F322 记账面）
+        pid, v = self._worker()
+        with self.store.uow():  # 预置同目标 active 绑定 v1（零漂移面）
+            self.store.put_session_binding(pid, "ses-a", 1)
+        self.sessions.alive_set = {"ses-a"}  # current 在案：换绑面探活
+        first = self.svc.bind_pointer(pid, "ses-a", v.pointer_file)
+        self.assertEqual(first["version"], 1)  # 同目标幂等不递增
+        counting = _CountCredReadsStore(self.store)
+        replay_svc = IdentityService(counting, self.ops,
+                                     home=self.home.path,
+                                     clock=lambda: self.now,
+                                     sessions=self.sessions)
+        again = replay_svc.bind_pointer(pid, "ses-a", v.pointer_file)
+        self.assertEqual((again["principal_id"], again["version"],
+                          again["active"]), (pid, 1, True))
+        self.assertEqual(counting.cred_reads, 0)  # 重放零文件对账
+        self.assertEqual(
+            self.store.get_session_binding(pid)["version"], 1)
+
+    def test_forged_pointer_conflict_keeps_pointer(self):  # Req: F382
+        pid, _v = self._worker()  # live credential 在案——摘要不符路径
+        pointer = self._write_pair("z/ses-a", pid, "ses-a",
+                                   token=b"forged-token")
+        self._reject(lambda: self.svc.bind_pointer(pid, "ses-a", pointer),
+                     "state_conflict")  # 摘要≠live credential（坏形）
+        self.assertTrue((self.home.path / pointer).exists())  # 指针保留
+
+    def test_revoke_reissue_new_pointer_new_key(self):  # Req: F382
+        # digest 派生键的理据：revoke/重签生新 pointer 即新 operation 键
+        # ——确定性裸键会 canonical 漂移 idempotency_conflict 死锁（B册R1）
+        pid, v1 = self._worker()
+        self.svc.bind_pointer(pid, "ses-a", v1.pointer_file)
+        self.svc.revoke_session(pid, "ses-a", BOOT, "root", "op-r1")
+        self.sessions.alive_set = {"ses-a"}  # binding 在案：目标须 alive
+        v2 = self.svc.create_worker_identity("t9", "ses-a")  # 重签同 session
+        out = self.svc.bind_pointer(pid, "ses-a", v2.pointer_file)
+        self.assertEqual(out["pointer_consumed"], True)  # 新键零死锁
+        self.assertIsNotNone(
+            self.svc.authenticate(self._token_of(v2), "ses-a"))
+
+    def test_shape_gates(self):  # Req: F382——principal/session/pointer 校验
+        pid, v = self._worker()
+        self._reject(lambda: self.svc.bind_pointer(pid, None,
+                                                   v.pointer_file),
+                     "invalid_argument")
+        self._reject(lambda: self.svc.bind_pointer("", "ses-a",
+                                                   v.pointer_file),
+                     "invalid_argument")
+        self._reject(lambda: self.svc.bind_pointer(pid, "ses-a", ""),
+                     "invalid_argument")
+
+
 class TestSessionShapeGate(_Base):
     def test_bind_rejects_none_and_non_str_session(self):  # Req: F321
         v = self._issue()

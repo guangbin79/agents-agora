@@ -1,13 +1,13 @@
-"""Req: F370 — P3-5 plan/read-model 传输契约：52 动作终态目录＋HTTP 信封
+"""Req: F370/F382 — P3-5 plan/read-model 传输契约：53 动作终态目录＋HTTP 信封
 ＋MCP 通用壳＋plan/read-model 文档＋知识落稿边界。
 
-PlanHttpV4＝P2CHttpV4 子类叠加 plan 6（catalog 46→52），roles/mutation/
+PlanHttpV4＝P2CHttpV4 子类叠加 plan 6（catalog 47→53，F382 task.dispatch 基类叠加），roles/mutation/
 expected_version/only/page_token schema 逐动作钉死（create 无
 expected_version；update/apply/archive required int；apply only 可选
 array；get/list 只读、list page_token string）；PlanService 全 dict
 返回 plain passthrough（get result 与 service dict 全等）；task.list
 仅扩六新参数（state/owner/sort/page_token=_S、updated_since/limit=_I）
-HTTP 正例＋响应无双层；MCP 通用壳零改动（52 工具、structuredContent/
+HTTP 正例＋响应无双层；MCP 通用壳零改动（53 工具、structuredContent/
 request_id 往返）；docs/api/v4-plan-read-model.md 再生逐字节相等＋负向
 probe＋五旧文档稳定＋v4-task.md 仅 task.list schema 增量（子集
 catalog_version 仍 8）；知识落稿边界（P2/P3 plan 已实现、P3 operations
@@ -96,7 +96,7 @@ class _PlanHttpBase(_P2CHttpBase):
 
 
 class TestP3Catalog(_PlanHttpBase):
-    def test_catalog_52_actions_terminal(self):  # Req: F370
+    def test_catalog_53_actions_terminal(self):  # Req: F370/F382
         st, doc = self._call("GET", "/api/v4/catalog")
         self.assertEqual((st, doc["api_version"]), (200, 4))
         got = {(a["resource"], a["action"]): a for a in doc["actions"]}
@@ -104,7 +104,7 @@ class TestP3Catalog(_PlanHttpBase):
                          | set(MESSAGE_EXPECTED) | set(WORKFLOW_EXPECTED)
                          | set(P2B_EXPECTED) | set(P2C_EXPECTED)
                          | set(PLAN_EXPECTED))
-        self.assertEqual(doc["catalog_version"], 52)  # 终态恰 52 动作
+        self.assertEqual(doc["catalog_version"], 53)  # 终态恰 53 动作
         for key, (m, roles) in PLAN_EXPECTED.items():
             a = got[key]
             self.assertEqual((a["entry"], a["mutation"], a["telemetry"],
@@ -399,7 +399,7 @@ class TestP3Docs(_PlanHttpBase):
                      "纯组合", "零 heartbeat/cursor/auto-start"):
             self.assertIn(frag, text, frag)  # 静态规范段语义在案
         task_doc = (DOCS / "v4-task.md").read_text(encoding="utf-8")
-        self.assertIn("catalog_version: 8", task_doc)  # 子集仍 8
+        self.assertIn("catalog_version: 9", task_doc)  # 子集 task8＋dispatch
         self.assertIn("state:string（可选）；owner:string（可选）；"
                       "sort:string（可选）；page_token:string（可选）；"
                       "updated_since:integer（可选）；limit:integer"
@@ -442,10 +442,10 @@ class TestP3Mcp(_PlanHttpBase):
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
             env=env, cwd=os.path.dirname(MCP_PATH)))
 
-    def test_tools_list_52_and_plan_roundtrip(self):  # Req: F370
+    def test_tools_list_53_and_plan_roundtrip(self):  # Req: F370/F382
         tools = {t["name"]: t
                  for t in self.mcp.rpc("tools/list")["result"]["tools"]}
-        self.assertEqual(len(tools), 52)  # 通用壳零改动：恰全目录 52 工具
+        self.assertEqual(len(tools), 53)  # 通用壳零改动：恰全目录 53 工具
         for name in ("plan_create", "plan_get", "plan_list", "plan_update",
                      "plan_apply", "plan_archive"):
             self.assertIn(name, tools, name)

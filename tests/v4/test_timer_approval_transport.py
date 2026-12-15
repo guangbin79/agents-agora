@@ -1,12 +1,12 @@
-"""Req: F365 — P2C timer/approval 传输契约：46 动作终态目录＋HTTP 信封
+"""Req: F365/F382 — P2C timer/approval 传输契约：47 动作终态目录＋HTTP 信封
 ＋MCP 通用壳＋协作面文档。
 
-P2CHttpV4＝P2BHttpV4 子类叠加 timer 4＋approval 7（catalog 35→46），
+P2CHttpV4＝P2BHttpV4 子类叠加 timer 4＋approval 7（catalog 36→47，F382 task.dispatch 基类叠加），
 roles/mutation/required/token schema 逐动作钉死（timer/approval list
 page_token＝字符串 token，不复制 message.list int）；approval.check
 强制 actor（未认证 401/foreign 与缺席同形 not_found/requester 正例/
 响应零 spec 值/无 operation_id）；timer/approval 服务 plain dict 原样
-返回；MCP 通用壳 catalog 驱动零改动（46 工具、structuredContent/
+返回；MCP 通用壳 catalog 驱动零改动（47 工具、structuredContent/
 request_id 完整）；docs/api/v4-timer-approval-collab.md 再生逐字节
 相等＋负向 probe＋五旧文档在全目录下逐字节稳定。
 """
@@ -104,13 +104,13 @@ class TestP2CCatalog(_P2CHttpBase):
         self.assertEqual(set(got), set(EXPECTED) | set(TASK_EXPECTED)
                          | set(MESSAGE_EXPECTED) | set(WORKFLOW_EXPECTED)
                          | set(P2B_EXPECTED) | set(P2C_EXPECTED))
-        self.assertEqual(doc["catalog_version"], 46)  # 终态恰 46 动作
+        self.assertEqual(doc["catalog_version"], 47)  # 终态恰 47 动作
         for key, (m, roles) in P2C_EXPECTED.items():
             a = got[key]
             self.assertEqual((a["entry"], a["mutation"], a["telemetry"],
                               a["roles"], a["scope"]),
                              (key[0], m, False, list(roles), "own"), key)
-        # P2B 35 不变（逐动作投影复核）
+        # P2B 36 不变（逐动作投影复核）
         for key, (m, t, roles, scope) in P2B_EXPECTED.items():
             a = got[key]
             self.assertEqual((a["mutation"], a["telemetry"], a["roles"],
@@ -465,7 +465,7 @@ class TestP2CMcp(_P2CHttpBase):
     def test_tools_list_p2c_face(self):  # Req: F365——通用壳 catalog 驱动
         tools = {t["name"]: t
                  for t in self.mcp.rpc("tools/list")["result"]["tools"]}
-        self.assertEqual(len(tools), 46)  # 通用壳零改动：恰全目录 46 工具
+        self.assertEqual(len(tools), 47)  # 通用壳零改动：恰全目录 47 工具
         for name in ("timer_create", "timer_get", "timer_list",
                      "timer_cancel", "approval_create", "approval_get",
                      "approval_list", "approval_reply", "approval_cancel",

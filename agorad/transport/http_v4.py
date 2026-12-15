@@ -1,21 +1,22 @@
-"""agorad.transport.http_v4 — API v4 HTTP 薄传输（Req: F323/F332）。
+"""agorad.transport.http_v4 — API v4 薄传输（Req: F323/F332/F382）。
 
 表驱动 ActionSpec 注册（agorad.api.catalog）＋统一信封（agorad.api.envelope）
 ＋ERROR_HTTP 状态映射；鉴权＝Authorization: Bearer token＋X-Agora-Session-Id。
-IdentityHttpV4＝身份面；TaskHttpV4（Req: F332）＝身份面＋task 8 动作
-（dispatch 不入 HTTP/MCP 面）；MessageHttpV4（Req: F336）＝叠加 message 5
-动作；WorkflowHttpV4（Req: F343）＝TaskHttpV4 子类叠加 workflow 2 只读
-动作；P2BHttpV4（Req: F359）＝MessageHttpV4 子类叠加 review 4＋task 完成/
-交付 6＋workflow 2（终态目录恰 35 动作），可选注入 response 于
-message.create 落账后触发 ResponseWorkflow（UoW 外、稳定 op 去重）；
-P2CHttpV4（Req: F365）＝P2BHttpV4 子类叠加 timer 4＋approval 7（终态
-目录恰 46 动作）——owner/requester 判断归服务层，transport 恒透传
-authenticate actor，approval.check 强制传 actor（foreign 与缺席同形
-not_found）；PlanHttpV4（Req: F370）＝P2CHttpV4 子类叠加 plan 6（终态
-目录恰 52 动作）——PlanService 全 dict 返回 plain passthrough，
+IdentityHttpV4＝身份面；TaskHttpV4（Req: F332）＝身份面＋task 8 动作＋
+task.dispatch 叠加表（Req: F382，entry=workflow 不入 _TASK_SPECS，权威
+闸＝DispatchWorkflow.start 服务层）；MessageHttpV4（Req: F336）＝叠加
+message 5 动作；WorkflowHttpV4（Req: F343）＝TaskHttpV4 子类叠加
+workflow 2 只读动作；P2BHttpV4（Req: F359）＝MessageHttpV4 子类叠加
+review 4＋task 完成/交付 6＋workflow 2（终态目录恰 36 动作），可选注入
+response 于 message.create 落账后触发 ResponseWorkflow（UoW 外、稳定
+op 去重）；P2CHttpV4（Req: F365）＝P2BHttpV4 子类叠加 timer 4＋approval 7
+（终态目录恰 47 动作）——owner/requester 判断归服务层，transport 恒
+透传 authenticate actor，approval.check 强制传 actor（foreign 与缺席
+同形 not_found）；PlanHttpV4（Req: F370）＝P2CHttpV4 子类叠加 plan 6
+（终态目录恰 53 动作）——PlanService 全 dict 返回 plain passthrough，
 task.list 仅扩 state/owner/sort/page_token/updated_since/limit 六参；
 P3OpsHttpV4（Req: F378）＝PlanHttpV4 子类叠加 wiki 4＋repo 3＋artifact
-2＋event 2＋ledger 4＋system.set_enforce 16（终态目录恰 68 动作）——
+2＋event 2＋ledger 4＋system.set_enforce 16（终态目录恰 69 动作）——
 status_provider 缺省＝SystemService.status，repo.get/list 服务无
 actor/role 参数（内部读），ledger 写面 expected_head 透传。
 仅测试装配面（make_test_server）：不接生产入口、零第三方依赖。
@@ -110,8 +111,8 @@ _ACTION_TABLE = tuple(
                 roles=roles, scope=s, request_schema=sch), h)
     for r, a, m, t, roles, s, sch, h in _SPECS)
 
-# task 8 动作（Req: F332）：dispatch 不入 HTTP/MCP 面（start 前置走服务层
-# assign_for_dispatch）；roles＝owner/可见性语义面（start 恰 worker）。
+# task 8 动作（Req: F332）：roles＝owner/可见性语义面（start 恰 worker）；
+# dispatch 另经 _DISPATCH_SPECS 叠加表（Req: F382）。
 _TASK_SPECS = (
     ("task", "cancel", True, False, _TASK_ANY, "own",
      _SCHEMA_TASK_CANCEL, "_h_task_cancel"),
@@ -134,6 +135,24 @@ _TASK_ACTION_TABLE = tuple(
     (ActionSpec(resource=r, action=a, entry=r, mutation=m, telemetry=t,
                 roles=roles, scope=s, request_schema=sch), h)
     for r, a, m, t, roles, s, sch, h in _TASK_SPECS)
+
+# task.dispatch（Req: F382）：基类 TaskHttpV4 专用叠加表——禁入
+# _TASK_SPECS（其 builder 恒 entry=r）；entry="workflow"（派发驱动
+# DispatchWorkflow）；expected_version/operation_id 必填（后者随
+# mutation 信封/MCP schema 自动补）。roles=_TASK_ANY 仅为投影：权威闸
+# ＝DispatchWorkflow.start 服务层（root 或 task owner principal，
+# dispatch.py 服务闸），transport 不复制 owner 判断。各子集面共享本表
+# 注册——v4-task.md 单源渲染同一份，不另造 board 路由。
+_SCHEMA_TASK_DISPATCH = _schema("task_id", "expected_version",
+                                task_id=_S, expected_version=_I)
+_DISPATCH_SPECS = (
+    ("task", "dispatch", "workflow", True, False, _TASK_ANY, "own",
+     _SCHEMA_TASK_DISPATCH, "_h_task_dispatch"),
+)
+_DISPATCH_ACTION_TABLE = tuple(
+    (ActionSpec(resource=r, action=a, entry=e, mutation=m, telemetry=t,
+                roles=roles, scope=s, request_schema=sch), h)
+    for r, a, e, m, t, roles, s, sch, h in _DISPATCH_SPECS)
 
 # message 5 动作（Req: F336）：ACL 语义归 MailboxService（F334：task 链
 # 边/direct root+dispatcher/peer worker/staff root+dispatcher）；retention
@@ -648,16 +667,18 @@ class IdentityHttpV4:
 
 
 class TaskHttpV4(IdentityHttpV4):
-    """API v4 task 面（Req: F332）：身份面基类＋task 8 动作同 catalog 注册
-    （路由均在 catalog）；鉴权沿用身份面 authenticate；dispatch 不入面
-    （start 前置走服务层 assign_for_dispatch）。"""
+    """API v4 task 面（Req: F332/F382）：身份面基类＋task 8 动作＋
+    task.dispatch 叠加表同 catalog 注册（路由均在 catalog）；鉴权沿用
+    身份面 authenticate；dispatch 权威闸＝DispatchWorkflow.start 服务层
+    （未装配 dispatch=None 时 handler invalid_argument）。"""
 
     def __init__(self, service, task_service, *, store, home,
-                 status_provider=None):
+                 status_provider=None, dispatch=None):
         super().__init__(service, store=store, home=home,
                          status_provider=status_provider)
         self._task = task_service
-        for spec, handler in _TASK_ACTION_TABLE:
+        self._dispatch = dispatch
+        for spec, handler in (_TASK_ACTION_TABLE + _DISPATCH_ACTION_TABLE):
             self.catalog.register(spec)
             self._specs[(spec.resource, spec.action)] = spec
             self._handlers[(spec.resource, spec.action)] = getattr(self,
@@ -735,6 +756,18 @@ class TaskHttpV4(IdentityHttpV4):
             force=req.params.get("force", False),
             cancel_reason=req.params.get("cancel_reason")))
 
+    def _h_task_dispatch(self, spec, auth, req, token, session_id):
+        if self._dispatch is None:  # Req: F382——未装配拒绝（不伪造入口）
+            raise ApiError(code="invalid_argument",
+                           message="dispatch 未装配（dispatch=None）")
+        actor = self._actor(spec, req, auth)
+        p = req.params  # 权威闸＝dispatch.start 服务层（root/task owner）
+        out = self._dispatch.start(p["task_id"], actor["principal_id"],
+                                   actor["role"], p["expected_version"],
+                                   req.operation_id)
+        return {"task": _task_wire(out["task"]),  # complete 同款无 outcome
+                "run": _run_wire(out["run"])}
+
 
 class MessageHttpV4(TaskHttpV4):
     """API v4 message 面（Req: F336）：TaskHttpV4 子类叠加注册 5 动作
@@ -743,9 +776,9 @@ class MessageHttpV4(TaskHttpV4):
     retention 维护仅服务层不入面。"""
 
     def __init__(self, service, task_service, mailbox, *, store, home,
-                 status_provider=None):
+                 status_provider=None, dispatch=None):
         super().__init__(service, task_service, store=store, home=home,
-                         status_provider=status_provider)
+                         status_provider=status_provider, dispatch=dispatch)
         self._mbox = mailbox
         for spec, handler in _MESSAGE_ACTION_TABLE:
             self.catalog.register(spec)
@@ -793,9 +826,9 @@ class WorkflowHttpV4(TaskHttpV4):
     （run 可见性＝task 可见性）；get 缺席/foreign result=null 非 404。"""
 
     def __init__(self, service, task_service, workflow_service, *, store,
-                 home, status_provider=None):
+                 home, status_provider=None, dispatch=None):
         super().__init__(service, task_service, store=store, home=home,
-                         status_provider=status_provider)
+                         status_provider=status_provider, dispatch=dispatch)
         self._wf = workflow_service
         for spec, handler in _WORKFLOW_ACTION_TABLE:
             self.catalog.register(spec)
@@ -819,7 +852,7 @@ class WorkflowHttpV4(TaskHttpV4):
 
 class P2BHttpV4(MessageHttpV4):
     """API v4 P2B 出口面（Req: F359）：MessageHttpV4 子类叠加 review 4＋
-    task 完成/交付 6＋workflow 2 同 catalog 注册（终态目录恰 35 动作）；
+    task 完成/交付 6＋workflow 2 同 catalog 注册（终态目录恰 36 动作）；
     owner 闸归服务层，transport 恒透传 authenticate actor。可选注入
     response：message.create 先完成 MailboxService.create（其 operation/
     UoW 已结束），再以稳定 operation_id=response-<message_id> 驱动
@@ -829,9 +862,10 @@ class P2BHttpV4(MessageHttpV4):
 
     def __init__(self, service, task_service, mailbox, review, completion,
                  workflow_service, *, store, home, status_provider=None,
-                 response=None):
+                 response=None, dispatch=None):
         super().__init__(service, task_service, mailbox, store=store,
-                         home=home, status_provider=status_provider)
+                         home=home, status_provider=status_provider,
+                         dispatch=dispatch)
         self._review = review
         self._completion = completion
         self._wfs = workflow_service
@@ -951,17 +985,18 @@ class P2BHttpV4(MessageHttpV4):
 
 class P2CHttpV4(P2BHttpV4):
     """API v4 P2C 出口面（Req: F365）：P2BHttpV4 子类叠加 timer 4＋
-    approval 7 同 catalog 注册（终态目录恰 46 动作）；owner/requester
+    approval 7 同 catalog 注册（终态目录恰 47 动作）；owner/requester
     判断归服务层，transport 恒透传 authenticate actor（plain dict 原样
     返回）；approval.check 强制传 authenticate actor（foreign 与缺席同
     形 not_found——不形成已认证无 scope 的裸探针面）。"""
 
     def __init__(self, service, task_service, mailbox, review, completion,
                  workflow_service, timer, approval, *, store, home,
-                 status_provider=None, response=None):
+                 status_provider=None, response=None, dispatch=None):
         super().__init__(service, task_service, mailbox, review, completion,
                          workflow_service, store=store, home=home,
-                         status_provider=status_provider, response=response)
+                         status_provider=status_provider, response=response,
+                         dispatch=dispatch)
         self._timer = timer
         self._appr = approval
         for spec, handler in _P2C_ACTION_TABLE:
@@ -1060,7 +1095,7 @@ class P2CHttpV4(P2BHttpV4):
 
 class PlanHttpV4(P2CHttpV4):
     """API v4 P3 plan/read-model 面（Req: F370）：P2CHttpV4 子类叠加
-    plan 6 同 catalog 注册（终态目录恰 52 动作）；owner 判断归服务层，
+    plan 6 同 catalog 注册（终态目录恰 53 动作）；owner 判断归服务层，
     transport 恒透传 authenticate actor——PlanService 全 dict 返回，
     handler plain passthrough（get 缺席/foreign result=null 非 404，
     worker list 恒空页）；task.list 六过滤参数（Req: F369 服务已实现，
@@ -1068,11 +1103,11 @@ class PlanHttpV4(P2CHttpV4):
 
     def __init__(self, service, task_service, mailbox, review, completion,
                  workflow_service, timer, approval, plan, *, store, home,
-                 status_provider=None, response=None):
+                 status_provider=None, response=None, dispatch=None):
         super().__init__(service, task_service, mailbox, review, completion,
                          workflow_service, timer, approval, store=store,
                          home=home, status_provider=status_provider,
-                         response=response)
+                         response=response, dispatch=dispatch)
         self._plan = plan
         for spec, handler in _PLAN_ACTION_TABLE:
             self.catalog.register(spec)
@@ -1124,7 +1159,7 @@ class PlanHttpV4(P2CHttpV4):
 class P3OpsHttpV4(PlanHttpV4):
     """API v4 P3 运维面（Req: F378）：PlanHttpV4 子类叠加 wiki 4＋repo 3
     ＋artifact 2＋event 2＋ledger 4＋system.set_enforce 16 动作同 catalog
-    注册（Plan 基类 52 不变，终态目录恰 68）；roles＝真实服务闸投影，
+    注册（Plan 基类 53 不变，终态目录恰 69）；roles＝真实服务闸投影，
     transport 不造 scope——repo.get/list 服务无 actor/role 参数（内部
     读），handler 仅鉴权＋严检后直调；各服务全 dict 返回 plain
     passthrough。status_provider 缺省＝SystemService.status（完整 P3 形
@@ -1134,11 +1169,12 @@ class P3OpsHttpV4(PlanHttpV4):
     def __init__(self, service, task_service, mailbox, review, completion,
                  workflow_service, timer, approval, plan, wiki, repo,
                  artifact, event, ledger, system, *, store, home,
-                 status_provider=None, response=None):
+                 status_provider=None, response=None, dispatch=None):
         super().__init__(service, task_service, mailbox, review, completion,
                          workflow_service, timer, approval, plan,
                          store=store, home=home,
-                         status_provider=status_provider, response=response)
+                         status_provider=status_provider, response=response,
+                         dispatch=dispatch)
         self._wiki = wiki
         self._repo = repo
         self._art = artifact

@@ -1,12 +1,18 @@
-"""Req: F332 — task API v4 HTTP 传输测试：8 动作 roles 矩阵/嵌套继承/
-生命周期/可见性/history-diff/legacy 404。合流 app（TaskHttpV4）逐
-action×spec.roles HTTP200+ok=true 正例；start 恰 worker（前置仅服务层
-assign_for_dispatch 夹具）；worker 嵌套最小键继承；verify 整键恒 403。"""
+"""Req: F332/F382 — task API v4 HTTP 传输测试：9 动作 roles 矩阵/嵌套
+继承/生命周期/可见性/history-diff/legacy 404。合流 app（TaskHttpV4，
+dispatch 已接线）逐 action×spec.roles HTTP200+ok=true 正例；start 恰
+worker（前置仅服务层 assign_for_dispatch 夹具）；worker 嵌套最小键
+继承；verify 整键恒 403。"""
 import json
 import unittest
 
+from agorad.application.identity import IdentityService
+from agorad.application.operation import OperationService
 from agorad.application.task import TaskService
+from agorad.compose_v4 import _JoinUowStore
 from agorad.transport.http_v4 import TaskHttpV4, make_test_server
+from agorad.workflows.dispatch import DispatchWorkflow
+from agorad.workflows.registry import WorkflowRegistry
 from tests.v4.test_identity_transport import BOOT, EXPECTED, _Base as _HttpBase
 
 _TASK_ROLES = ("root", "dispatcher", "worker")
@@ -15,23 +21,61 @@ TASK_EXPECTED = {
     ("task", "cancel"): (True, False, _TASK_ROLES, "own"),
     ("task", "create"): (True, False, _TASK_ROLES, "own"),
     ("task", "diff"): (False, False, _TASK_ROLES, "own"),
+    ("task", "dispatch"): (True, False, _TASK_ROLES, "own"),  # Req: F382
     ("task", "get"): (False, False, _TASK_ROLES, "own"),
     ("task", "history"): (False, False, _TASK_ROLES, "own"),
     ("task", "list"): (False, False, _TASK_ROLES, "own"),
     ("task", "start"): (True, False, ("worker",), "own"),
     ("task", "update"): (True, False, _TASK_ROLES, "own"),
 }
-MATRIX_N = sum(len(spec[2]) for spec in TASK_EXPECTED.values())  # 22 正例
+MATRIX_N = sum(len(spec[2]) for spec in TASK_EXPECTED.values())  # 25 正例
+
+
+class _StubGitx:
+    """dispatch 网关桩：build_env 返回项目目录、head 恒定（F355 base）。"""
+
+    def build_env(self, project_dir, task_id):
+        return str(project_dir)
+
+    def head(self, env):
+        return "b" * 40
+
+
+class _StubSessions:
+    """dispatch 网关桩：create 出具名 sid、alive 恒真（bind 换绑闸放行）。"""
+
+    def __init__(self):
+        self.created = []
+
+    def create(self, env, boot, model, harness):
+        sid = f"ses-d{len(self.created)}"
+        self.created.append(sid)
+        return sid
+
+    def alive(self, sid):
+        return True
 
 
 class _Base(_HttpBase):
-    """合流 app（身份 10＋task 8 动作）测试服务器＋三方持牌夹具。"""
+    """合流 app（身份 10＋task 9 动作）测试服务器＋三方持牌夹具。
+
+    dispatch 按 compose_v4 生产同款接线：identity 穿 _JoinUowStore＋
+    专用 OperationService（effect uow 内 join 单事务），gitx/sessions
+    注桩——矩阵 dispatch 正例与 join 真件例共用。"""
 
     def setUp(self):
         super().setUp()
         self.tsvc = TaskService(self.store, self.ops)
-        self.app = TaskHttpV4(self.svc, self.tsvc, store=self.store,
-                              home=self.home.path)
+        self.registry = WorkflowRegistry(self.store)
+        join = _JoinUowStore(self.store)
+        self.dispatch_identity = IdentityService(
+            join, OperationService(join), home=self.home.path,
+            sessions=self.sessions)
+        self.dispatch = DispatchWorkflow(
+            self.registry, self.tsvc, self.ops, gitx=_StubGitx(),
+            sessions=_StubSessions(), identity=self.dispatch_identity)
+        self.app = TaskHttpV4(self.svc, self.tsvc, dispatch=self.dispatch,
+                              store=self.store, home=self.home.path)
         self.server = make_test_server(self.app)
         self.addCleanup(self.server.shutdown)
         self.addCleanup(self.server.server_close)
@@ -90,6 +134,12 @@ class _Base(_HttpBase):
             t = self._mk(role)
         return t["id"], t["version"]
 
+    def _ensure_worker(self, tid):
+        """assign 前置：worker principal 在案（F341 语义闸，既有 dispatch
+        测试夹具同口径；生产链由 identity effect 落户）。"""
+        with self.store.uow():
+            self.store.put_principal(f"pr-worker-{tid}", "worker")
+
 
 class TestTaskCatalog(_Base):
     def test_catalog_shape_merged(self):  # Req: F332
@@ -101,19 +151,23 @@ class TestTaskCatalog(_Base):
                          len(EXPECTED) + len(TASK_EXPECTED))
         for key, (m, t, roles, scope) in TASK_EXPECTED.items():
             a = got[key]
+            entry = "workflow" if key[1] == "dispatch" else key[0]  # F382
             self.assertEqual((a["entry"], a["mutation"], a["telemetry"],
                               a["roles"], a["scope"]),
-                             (key[0], m, t, list(roles), scope), key)
+                             (entry, m, t, list(roles), scope), key)
             self.assertIn("properties", a["request_schema"])
         self.assertEqual(got[("task", "start")]["roles"], ["worker"])
 
-    def test_dispatch_not_in_face(self):  # Req: F332——仅服务层夹具
-        self.assertNotIn("dispatch",
-                         {a["action"] for a in
-                          self.app.catalog_document()["actions"]})
+    def test_dispatch_overlay_registered(self):  # Req: F382——取代 F332 边界
+        actions = {a["action"]: a for a in
+                   self.app.catalog_document()["actions"]
+                   if a["resource"] == "task"}
+        self.assertIn("dispatch", actions)  # 公共路由入册（overlay 表）
+        self.assertEqual(actions["dispatch"]["entry"], "workflow")
         st, env = self._action("task", "dispatch", {}, token=self.root_token,
                                operation_id="op-x")
-        self.assertEqual((st, env["error"]["code"]), (404, "not_found"))
+        self.assertEqual((st, env["error"]["code"]),
+                         (400, "invalid_argument"))  # 缺必填非 404
 
 
 class TestActionMatrix(_Base):
@@ -141,6 +195,9 @@ class TestActionMatrix(_Base):
             self.tsvc.assign_for_dispatch(tid, self.w_pid, ver)
             return ({"task_id": tid, "expected_version": ver + 1},
                     tok, sid, op)
+        if key == ("task", "dispatch"):  # Req: F382 三角色正例（owner 闸）
+            self._ensure_worker(tid)
+            return {"task_id": tid, "expected_version": ver}, tok, sid, op
         return simple.get(key, {}), tok, sid, op  # list 缺省 {}
 
     def test_matrix_200_ok_true_zero_token(self):  # Req: F332

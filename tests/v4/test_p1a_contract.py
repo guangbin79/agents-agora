@@ -1,7 +1,7 @@
-"""Req: F332 — P1A 出口契约：catalog 合流（identity∪task 恰 18、dispatch
-不入面）、文档分流（两仓文档逐字再生、渲染器资源互斥、probe 归属目标
-面、版本/hash 随新动作变化）、MCP 通用代理（无 task 特判/第二路由/第二
-错误表、tools/list 完整、structuredContent 端到端）。"""
+"""Req: F332/F382 — P1A 出口契约：catalog 合流（identity∪task 恰 19、
+dispatch 叠加入册）、文档分流（两仓文档逐字再生、渲染器资源互斥、probe
+归属目标面、版本/hash 随新动作变化）、MCP 通用代理（无 task 特判/第二
+路由/第二错误表、tools/list 完整、structuredContent 端到端）。"""
 import os
 import pathlib
 import subprocess
@@ -22,12 +22,12 @@ ALL_TOOLS = {r + "_" + a for r, a in list(EXPECTED) + list(TASK_EXPECTED)}
 
 
 class TestP1aContract(_Base):
-    def test_merged_catalog_exact_no_dispatch(self):  # Req: F332
+    def test_merged_catalog_exact_with_dispatch(self):  # Req: F382（取代 F332「dispatch 不入面」边界——正向入册）
         doc = self.app.catalog_document()
         got = {(a["resource"], a["action"]) for a in doc["actions"]}
         self.assertEqual(got, set(EXPECTED) | set(TASK_EXPECTED))
-        self.assertEqual(len(got), 18)
-        self.assertNotIn(("task", "dispatch"), got)  # dispatch 不入 HTTP/MCP 面
+        self.assertEqual(len(got), 19)  # 10 身份＋task8＋dispatch
+        self.assertIn(("task", "dispatch"), got)
 
     def test_doc_split_regen_exact(self):  # Req: F332——两仓文档逐字再生
         doc = self.app.catalog_document()
@@ -76,7 +76,7 @@ class TestP1aContract(_Base):
     def test_version_hash_moved_with_task_actions(self):  # Req: F332
         doc = self.app.catalog_document()
         identity = (DOCS / "v4-identity.md").read_text(encoding="utf-8")
-        self.assertEqual(doc["catalog_version"], 18)  # 10 身份＋8 task 入册
+        self.assertEqual(doc["catalog_version"], 19)  # 10 身份＋8 task＋dispatch
         self.assertIn("catalog_version: 10", identity)  # identity 冻结子集版
         old = next(ln for ln in identity.splitlines()
                    if ln.startswith("- content_hash"))
@@ -123,7 +123,7 @@ class TestP1aContract(_Base):
         self.assertEqual(out["error"]["code"], -32004)  # ERROR_MCP 单源映射
         out = mcp.call("task_dispatch", {"_meta": {"agora": {
             "token": self.root_token}}})
-        self.assertEqual(out["error"]["code"], -32602)  # dispatch 不入面
+        self.assertEqual(out["error"]["code"], -32602)  # 缺必填（schema 严检）
 
 
 if __name__ == "__main__":

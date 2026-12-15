@@ -4,8 +4,8 @@
 
 ## 版本
 
-- api_version: 4；catalog_version: 8（每次注册 +1，单调）
-- content_hash: c3b77fc4aae0e4a0d1ba462a6208d43842dd3b5d440c102fec508762c54881d1
+- api_version: 4；catalog_version: 9（每次注册 +1，单调）
+- content_hash: dcbf7d2c824d707c92a9e84c02fe43e53e5efe448adc4feb38d5c30685eb0325
 
 ## 信封（静态规范）
 
@@ -19,6 +19,7 @@
 | task.cancel | root, dispatcher, worker | own | task | True（operation_id 必填） | False | False | task_id, expected_version | task_id:string（必填）；expected_version:integer（必填）；force:boolean（可选）；cancel_reason:string（可选） |
 | task.create | root, dispatcher, worker | own | task | True（operation_id 必填） | False | False | goal | goal:string（必填）；title:string（可选）；group:string（可选）；execution:object（可选）；verify:object（可选）；delivery:object（可选） |
 | task.diff | root, dispatcher, worker | own | task | False（可省） | False | False | task_id, from_version, to_version | task_id:string（必填）；from_version:integer（必填）；to_version:integer（必填） |
+| task.dispatch | root, dispatcher, worker | own | workflow | True（operation_id 必填） | False | False | task_id, expected_version | task_id:string（必填）；expected_version:integer（必填） |
 | task.get | root, dispatcher, worker | own | task | False（可省） | False | False | task_id | task_id:string（必填） |
 | task.history | root, dispatcher, worker | own | task | False（可省） | False | False | task_id | task_id:string（必填）；cursor:integer（可选）；limit:integer（可选） |
 | task.list | root, dispatcher, worker | own | task | False（可省） | False | False | （无） | view:string（可选）；fields:array（可选）；repo:string（可选）；state:string（可选）；owner:string（可选）；sort:string（可选）；page_token:string（可选）；updated_since:integer（可选）；limit:integer（可选） |
@@ -50,4 +51,4 @@
 - task.update 乐观锁：expected_version 漂移 409 version_conflict；worker 仅 todo 态 title/goal（verify 整键等权限面恒 403）；终态与恒不可变字段（id/owner/created_at_ms 等）拒改。
 - after：至多 1 前驱；前驱缺失 404 not_found；自身直指或沿链成环 409 state_conflict；仅作依赖/可见闭包语义，非森林边。
 - history/diff 只读快照面：无需 operation_id、零版本写入；history＝真实版本族（cursor/limit 1..50 分页＋next_page_token），diff＝两快照 canonical JSON unified diff；响应一律递归脱敏（零 token 明文）。
-- dispatch 不入 HTTP/MCP 面：task 派发仅服务层 assign_for_dispatch（本目录无 task.dispatch 路由，start 前置由门内流程完成）。
+- task.dispatch（Req: F382）：公共派发路由（基类叠加表注册，entry=workflow 不入 task8 builder 表）——root 或任务 owner principal 可派发（权威闸＝DispatchWorkflow.start 服务层，transport 不复制 owner 判断，roles 三角色仅为投影）；expected_version/operation_id 必填（乐观 CAS：dispatched 在飞续跑＝post-assign 版本等值）；同 operation_id 重放返回同 run（零重复 assignment/run），同键异载荷 409 idempotency_conflict；todo/blocked 派发、其余起始态 409 state_conflict、Unrecoverable 收口 blocked 均归服务层状态机；响应恰 {"task","run"} 无 outcome 键。

@@ -198,19 +198,19 @@ _TASK_STATES = """- 状态机：todo→dispatched→running→done→verify_fail
 - task.update 乐观锁：expected_version 漂移 409 version_conflict；worker 仅 todo 态 title/goal（verify 整键等权限面恒 403）；终态与恒不可变字段（id/owner/created_at_ms 等）拒改。
 - after：至多 1 前驱；前驱缺失 404 not_found；自身直指或沿链成环 409 state_conflict；仅作依赖/可见闭包语义，非森林边。
 - history/diff 只读快照面：无需 operation_id、零版本写入；history＝真实版本族（cursor/limit 1..50 分页＋next_page_token），diff＝两快照 canonical JSON unified diff；响应一律递归脱敏（零 token 明文）。
-- dispatch 不入 HTTP/MCP 面：task 派发仅服务层 assign_for_dispatch（本目录无 task.dispatch 路由，start 前置由门内流程完成）。"""
+- task.dispatch（Req: F382）：公共派发路由（基类叠加表注册，entry=workflow 不入 task8 builder 表）——root 或任务 owner principal 可派发（权威闸＝DispatchWorkflow.start 服务层，transport 不复制 owner 判断，roles 三角色仅为投影）；expected_version/operation_id 必填（乐观 CAS：dispatched 在飞续跑＝post-assign 版本等值）；同 operation_id 重放返回同 run（零重复 assignment/run），同键异载荷 409 idempotency_conflict；todo/blocked 派发、其余起始态 409 state_conflict、Unrecoverable 收口 blocked 均归服务层状态机；响应恰 {"task","run"} 无 outcome 键。"""
 
-# Req: F359——P2B task6 动作级黑名单：task 面文档恰保留原 task8（负向
-# probe 仍归 task 面），task6 不被吸入旧 v4-task.md
+# Req: F359——P2B task6 动作级黑名单：task 面文档恰保留 task8＋dispatch
+# （Req: F382；负向 probe 仍归 task 面），task6 不被吸入旧 v4-task.md
 _P2B_TASK_ACTIONS = frozenset(("complete", "deliver", "escalate", "nudge",
                                "reverify", "wait"))
 
 
 def render_task_markdown(catalog_document: dict) -> str:
-    """task 面文档渲染器（Req: F332）：仅 task 资源＋P2B task6 动作黑
-    名单（Req: F359——恰保留原 task8）；版本头、动作表与错误映射节由
-    catalog_document 单源生成；「信封」「task 状态与 after」为静态规范
-    段。输入形同 catalog_document()，输出可 diff。"""
+    """task 面文档渲染器（Req: F332/F382）：仅 task 资源＋P2B task6 动作
+    黑名单（Req: F359——恰 task8＋dispatch 叠加 9 动作）；版本头、动作表
+    与错误映射节由 catalog_document 单源生成；「信封」「task 状态与
+    after」为静态规范段。输入形同 catalog_document()，输出可 diff。"""
     doc = _subset_document(catalog_document, _TASK_RESOURCES,
                            deny={"task": _P2B_TASK_ACTIONS})
     lines = [

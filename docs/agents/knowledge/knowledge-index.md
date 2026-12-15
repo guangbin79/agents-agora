@@ -1,7 +1,7 @@
 # opencode-agora 项目知识索引
 
 > 2026-10-27 首次归档（三天全弧：需求→设计→三计划→实装→狗粮）
-> Last updated: 2026-12-15（API v4 P3 全量出口 Req: F378：P3 Operations Boundaries 节 planned→implemented（F371–F377 服务事实＋F378 transport/docs/出口，catalog 终态 68＝46＋6＋16）、P3 Plan and Read Model 节标 F366–F370 implemented；架构决策 P3 行与模块行同步更新）
+> Last updated: 2026-12-16（P4A-4a Req: F382：task.dispatch 公共路由入册 catalog 68→69（TaskHttpV4 叠加表 entry=workflow、服务闸权威）＋IdentityService.bind_pointer 缝闭合（digest 派生 operation 键＋_JoinUowStore join 单事务）；P3 Operations 节 2026-12-16 update）
 
 ## 架构决策
 

@@ -1,4 +1,4 @@
-"""Req: F379 — V4 生产装配栈（组合根）：P3 终态 68 动作面全接线。
+"""Req: F379 — V4 生产装配栈（组合根）：P3 终态 69 动作面全接线。
 
 只做组合根：从 home 建 GitStore→服务/工作流全构造；构造期零网络监听/
 零后台线程/零 flock（GateResources 仅记路径，取锁在 acquire）。不切
@@ -36,8 +36,8 @@ sweep 同 tick 驱动，禁时间/空闲启发。
 IdentityService 无 get_principal/has_live_credential，直喂则首个
 pending approval 即 AttributeError 炸每轮 sweep）；③oc/gitx 缺省
 None＝装配留空合法（goal 签名即缺省），首次真实 dispatch/recover/
-alive 才缺件错——生产接线（Task2+）须注入真件；dispatch 驱动另需
-identity.bind_pointer 缝（本单边界外，已报备归生产 dispatch 单）。
+alive 才缺件错；dispatch 驱动的 identity.bind_pointer 缝已闭合
+（Req: F382——identity 直喂真件，effect uow 内 join 单事务）。
 """
 
 import contextlib
@@ -257,9 +257,9 @@ class V4Stack:
             sessions=self.sessions,
             clock=self.clock,
         )
-        # shortcut: identity 直喂 dispatch 的 bind 效果需 bind_pointer 缝（真实
-        # IdentityService 无此方法，effect_runner F341 鸭子面）——生产 dispatch
-        # 接线单须补 identity 侧适配或等价入口后才能驱动 dispatch.start
+        # Req: F382——identity 直喂 dispatch 的 bind 效果经 bind_pointer 缝
+        # （identity 走 _JoinUowStore＋专用 OperationService：effect uow 内
+        # create_worker_identity/bind_pointer join 单事务，零嵌套 UoW）
         self.dispatch = DispatchWorkflow(
             self.registry,
             self.tasks,
@@ -335,6 +335,7 @@ class V4Stack:
             home=self.home,
             status_provider=status_provider,
             response=self.response,
+            dispatch=self.dispatch,
         )
         self.started = False
 

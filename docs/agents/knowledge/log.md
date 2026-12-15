@@ -96,3 +96,7 @@
 ## [2026-12-15] ingest | interface-surfaces
 - P3 运维出口知识落稿（Req: F378，ag-68daf0）：modules/interface-surfaces.md——P3 Plan and Read Model 节标 F366–F370 implemented（补 F370 transport 25949bc＋四门证据）；P3 Operations Boundaries 节 planned→implemented：F371–F377 服务事实逐条落稿（F375 迁号 F374→F375——add/add 撞号归无关 mail 改动，迁号后门证据随迁）、F378 三加固边界（wiki replace/append 守卫先于状态判定不泄漏 absent、artifact meta.json 1MiB st_size 读前闸、ledger.switch 自指 resolve==home invalid_argument 零 manifest/零 FS/零 operation）、F378 transport（P3OpsHttpV4 叠 16 动作、catalog 终态 68、status_provider 缺省 SystemService.status、repo.get/list 内部读不造 scope）与出口证据按真实结果更新；knowledge-index.md 架构决策 P3 行更新＋模块行更新；tests/v4/test_p3_operations_contract.py 机械断言互锁（ops 事实行＋迁号证据＋出口证据＋零 F37x planned 残留＋代码落点 68）
 - Types: Module Info/Decision/Bug Experience/Strategy
+
+## [2026-12-16] ingest | interface-surfaces
+- P4A-4a task.dispatch 路由＋bind_pointer 缝知识落稿（Req: F382，ag-0bbf7f）：modules/interface-surfaces.md P3 Operations 节追加 2026-12-16 update——catalog 68→69（TaskHttpV4 叠加表 task.dispatch entry=workflow 不入 _TASK_SPECS、服务闸权威 root/task owner、重放同 run/键漂移 conflict、dispatch=None invalid_argument）＋IdentityService.bind_pointer 缝闭合（expected CAS＝现 binding 版本、operation_id 派生 pointer 摘要段防 canonical 死锁、_JoinUowStore join 单事务真件例 run succeeded）；assign worker-principal 存在闸为 dispatch 前置（fixture 预置，生产链归 identity effect 落户）；tests/v4/test_dispatch_transport.py 新建＋计数翻面清单在 docs/reqs/entries/F382.md（68→69/18→19/35→36/46→47/52→53/任务子集 8→9，tests/v4 外零文件）
+- Types: Module Info/Decision/Bug Experience/Strategy
