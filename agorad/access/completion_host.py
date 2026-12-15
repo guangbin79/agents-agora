@@ -34,6 +34,7 @@ import hashlib
 import os
 import signal
 import subprocess
+import sys
 import threading
 import time
 
@@ -217,7 +218,7 @@ class ProductionCompletionHost:
                 extra={"effect_id": effect_id})
         except Exception as e:  # noqa: BLE001 ——sink 病不回滚门效果
             print(f"agorad-v4 artifact record failed on {task_id}: {e}",
-                  flush=True)
+                  file=sys.stderr, flush=True)  # stderr：daemon stdout 恒 ready 单行
 
     # ---- deliver ----
 

@@ -299,8 +299,9 @@ else
     kill -0 "$AD_PID" 2>/dev/null || break
     sleep 0.1
   done
-  # 失败转储抹牌行：token 行先于 ready 行落日志（main.py），起而不就绪的转储
-  # 不得把 root 牌泼进终端/agent 转录（流式过滤，无 -i，GNU/BSD 同形）
+  # 失败转储抹牌行（死卫保留：v4 已禁牌行，此 sed 仅对历史 v3 载荷
+  # 升级窗兜底；test_install.sh:86 钉住本行在位）：起而不就绪的转储
+  # 不得把历史 root 牌泼进终端/agent 转录（流式过滤，无 -i，GNU/BSD 同形）
   [ -n "$ready" ] || { sed '/^AGORA_ROOT_TOKEN: /d' "$LOG" >&2; fail "agorad 启动失败（10s 未就绪，见上方输出）"; }
   # Req: F380——恒 v4：root 接管＝.agora/root.json 合法五键 descriptor＋
   # 其 token_file 引用的 credential.token 在位 0600 普通文件（bootstrap

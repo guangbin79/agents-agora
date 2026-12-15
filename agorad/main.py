@@ -287,9 +287,14 @@ def main():
         # 环境面（OSError 族）——干净 rc=2 报因，不泼 traceback（v3 同口径）
         print(str(e), file=sys.stderr)
         return 2
-    return serve_forever_v4(
-        stack, port=int(os.environ.get("AGORA_PORT", "0")),
-        health_interval=float(os.environ.get("AGORA_HEALTH_INTERVAL", "300")))
+    try:  # start 内 root 落盘/账本提交同受环境保护（评审环 B-F2 平移）
+        return serve_forever_v4(
+            stack, port=int(os.environ.get("AGORA_PORT", "0")),
+            health_interval=float(
+                os.environ.get("AGORA_HEALTH_INTERVAL", "300")))
+    except (StorageError, OSError) as e:
+        print(str(e), file=sys.stderr)
+        return 2
 
 
 if __name__ == "__main__":
