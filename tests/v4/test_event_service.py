@@ -1,4 +1,4 @@
-"""Req: F374 — P3-9 EventRecord/v4-events 追加族/EventService 测试（TDD 先红后绿）。
+"""Req: F375 — P3-9 EventRecord/v4-events 追加族/EventService 测试（TDD 先红后绿）。
 
 模型九字段恰一 frozen／标量严格；store 追加族（独立高水位 v4_event 禁
 复用 v3 event）派号/同 id 幂等异载荷拒/重启不重号/契约同闸重开不
@@ -137,7 +137,7 @@ class _Base(unittest.TestCase):
 
 
 class TestEventModel(_Base):
-    def test_nine_fields_frozen_type_event(self):  # Req: F374
+    def test_nine_fields_frozen_type_event(self):  # Req: F375
         self.assertTrue(EventRecord.__dataclass_params__.frozen)
         self.assertEqual([f.name for f in dataclasses.fields(EventRecord)],
                          list(EVENT_FIELDS))
@@ -147,7 +147,7 @@ class TestEventModel(_Base):
         with self.assertRaises(AttributeError):
             _ev().body = "x"  # frozen 不可变
 
-    def test_id_format_and_scalar_invariants(self):  # Req: F374
+    def test_id_format_and_scalar_invariants(self):  # Req: F375
         self.assertEqual(_ev(id="ev-" + "0" * 12).id, "ev-" + "0" * 12)
         self._matrix(lambda b: _ev(**b),
                      [{"id": "x-" + "a" * 12}, {"id": "ev-" + "a" * 11},
@@ -170,7 +170,7 @@ class TestEventModel(_Base):
 
 
 class TestEventStore(_Base):
-    def test_put_allocates_sequence_requires_zero(self):  # Req: F374
+    def test_put_allocates_sequence_requires_zero(self):  # Req: F375
         with self.assertRaises(NoActiveUnitOfWork):
             self.store.put_event_v4(_event_dict())
         with self.assertRaises(StorageError), self.store.uow():
@@ -183,7 +183,7 @@ class TestEventStore(_Base):
         got["body"] = "tampered"  # 深拷贝：外部改动不入账
         self.assertEqual(self.store.get_event_v4(one["id"])["body"], "denied")
 
-    def test_object_path_family_and_header(self):  # Req: F374
+    def test_object_path_family_and_header(self):  # Req: F375
         row = self._put()
         paths = _event_paths(self.home.state)
         self.assertEqual(len(paths), 1)
@@ -201,7 +201,7 @@ class TestEventStore(_Base):
         self.assertEqual(obj["version"], 1)
         self.assertEqual(obj["data"]["sequence"], row["sequence"])
 
-    def test_id_idempotent_same_payload_diff_rejected(self):  # Req: F374
+    def test_id_idempotent_same_payload_diff_rejected(self):  # Req: F375
         row = self._put(task_id="ag-9", body="first")
         paths = _event_paths(self.home.state)
         with self.store.uow():  # 同 id 同载荷（除 sequence）幂等返原
@@ -213,7 +213,7 @@ class TestEventStore(_Base):
             self.store.put_event_v4(  # 同 id 异载荷拒
                 _event_dict(row["id"], task_id="ag-9", body="second"))
 
-    def test_restart_persistence_no_renumber(self):  # Req: F374
+    def test_restart_persistence_no_renumber(self):  # Req: F375
         self._seed({"kind": "gate_deny"}, {"kind": "auth_denied"})
         fresh = self.reopen()
         self.assertEqual([r["sequence"] for r in fresh.events_v4_all()],
@@ -223,7 +223,7 @@ class TestEventStore(_Base):
         self.assertEqual(three["sequence"], 3)
         self.assertEqual(len(_event_paths(self.home.state)), 3)
 
-    def test_v3_event_key_independence(self):  # Req: F374
+    def test_v3_event_key_independence(self):  # Req: F375
         with self.store.uow():  # v3 族先占 seq=1（独立高水位互不侵扰）
             self.store.append_event(Event(seq=0, ts_ms=1, actor="a",
                                           event="e"))
@@ -237,14 +237,14 @@ class TestEventStore(_Base):
         self.assertEqual([r["sequence"] for r in self.store.events_v4_all()],
                          [1])
 
-    def test_overlay_read_your_writes(self):  # Req: F374
+    def test_overlay_read_your_writes(self):  # Req: F375
         with self.store.uow():
             row = self.store.put_event_v4(_event_dict())
             self.assertEqual(len(self.store.events_v4_all()), 1)
             self.assertIsNotNone(self.store.get_event_v4(row["id"]))
         self.assertEqual(len(self.store.events_v4_all()), 1)  # 提交后可见
 
-    def test_invalid_write_rejected_and_reopen_clean(self):  # Req: F374
+    def test_invalid_write_rejected_and_reopen_clean(self):  # Req: F375
         bads = [_event_dict(extra=1), _event_dict(type="record"),
                 _event_dict(sequence=True), _event_dict(metadata={1: "x"}),
                 _event_dict(id="ev-" + "z" * 12), _event_dict(body=""),
@@ -256,7 +256,7 @@ class TestEventStore(_Base):
         fresh = self.reopen()  # 拒写零动土：重开不 corruption
         self.assertEqual(fresh.events_v4_all(), [])
 
-    def test_get_by_id_and_all_order(self):  # Req: F374
+    def test_get_by_id_and_all_order(self):  # Req: F375
         rows = self._seed({"body": "one"}, {"body": "two"},
                           {"body": "three"})
         self.assertEqual([r["sequence"] for r in self.store.events_v4_all()],
@@ -278,7 +278,7 @@ class TestEventServiceList(_Base):
                    {"task_id": None, "actor_principal_id": "pr-d1",
                     "kind": "gate_deny", "body": "e4"})
 
-    def test_scope_three_levels_null_task_invisible(self):  # Req: F374
+    def test_scope_three_levels_null_task_invisible(self):  # Req: F375
         self._tree()
         self.assertEqual(len(self.svc.list("pr-root", "root")["items"]), 4)
         d1 = self.svc.list("pr-d1", "dispatcher")
@@ -292,7 +292,7 @@ class TestEventServiceList(_Base):
         self.assertEqual(sorted(self.svc.list("pr-root", "root")["items"][0]),
                          sorted(EVENT_FIELDS))  # items 九键恰一
 
-    def test_task_actor_kind_filters_after_scope(self):  # Req: F374
+    def test_task_actor_kind_filters_after_scope(self):  # Req: F375
         self._tree()
         d1 = self.svc.list("pr-d1", "dispatcher", task_id="ag-1",
                            kind="gate_deny")
@@ -306,7 +306,7 @@ class TestEventServiceList(_Base):
                              actor="pr-d1", kind="plugin_error")
         self.assertEqual([i["body"] for i in root["items"]], ["e2"])
 
-    def test_cursor_keyset_pagination_stable(self):  # Req: F374
+    def test_cursor_keyset_pagination_stable(self):  # Req: F375
         self._tree()
         page1 = self.svc.list("pr-d1", "dispatcher", limit=2)
         self.assertEqual([i["body"] for i in page1["items"]], ["e1", "e2"])
@@ -320,7 +320,7 @@ class TestEventServiceList(_Base):
         seen = [i["body"] for p in (page1, page2) for i in p["items"]]
         self.assertEqual(seen, ["e1", "e2", "e3"])  # 跨页无漏无重
 
-    def test_list_cursor_limit_validation(self):  # Req: F374
+    def test_list_cursor_limit_validation(self):  # Req: F375
         self._matrix(lambda kw: self.svc.list("pr-root", "root", **kw),
                      [{"cursor": True}, {"cursor": -1}, {"cursor": 1.0},
                       {"cursor": "2"}, {"limit": 0}, {"limit": 51},
@@ -331,7 +331,7 @@ class TestEventServiceList(_Base):
         self._code(lambda: self.svc.list("pr-root", "boss"),
                    "invalid_argument")
 
-    def test_list_zero_writes(self):  # Req: F374
+    def test_list_zero_writes(self):  # Req: F375
         self._tree()
         txs, head = self.store.tx_count, self.store.head
         for _ in range(3):
@@ -339,7 +339,7 @@ class TestEventServiceList(_Base):
         self.assertEqual(self.store.tx_count, txs)  # list 零写零 tx
         self.assertEqual(self.store.head, head)
 
-    def test_tasks_none_nonroot_state_conflict(self):  # Req: F374
+    def test_tasks_none_nonroot_state_conflict(self):  # Req: F375
         svc = EventService(self.store, self.ops, tasks=None,
                            clock=lambda: self.now)
         self._tree()
@@ -363,7 +363,7 @@ class _ReportBase(_Base):
 
 
 class TestEventServiceReport(_ReportBase):
-    def test_actor_anti_spoof_and_param_gates(self):  # Req: F374
+    def test_actor_anti_spoof_and_param_gates(self):  # Req: F375
         # 任何 actor 键＝未知键拒（actor 恒取认证 principal）
         self._matrix(lambda p: self.report(params=p),
                      [{"kind": "gate_deny", "body": "b", "actor": "pr-x"},
@@ -373,7 +373,7 @@ class TestEventServiceReport(_ReportBase):
         self.assertEqual(row["actor_principal_id"], "pr-w1")  # 防伪：恒认证者
         self.assertEqual(row["kind"], "gate_deny")
 
-    def test_machine_kinds_gate_before_text_gate(self):  # Req: F374
+    def test_machine_kinds_gate_before_text_gate(self):  # Req: F375
         self._matrix(lambda k: self.report(params={"kind": k,
                                                    "body": "\x07bad"}),
                      ["note", "done", "custom", "", None, 5,
@@ -388,7 +388,7 @@ class TestEventServiceReport(_ReportBase):
                               operation_id=f"ev-mk-{kind}")
             self.assertEqual(row["kind"], kind)
 
-    def test_param_shape_gates_zero_operation(self):  # Req: F374
+    def test_param_shape_gates_zero_operation(self):  # Req: F375
         self._matrix(lambda p: self.report(params=p),
                      ["not-a-dict",
                       {},                                  # kind 缺
@@ -418,7 +418,7 @@ class TestEventServiceReport(_ReportBase):
                        "metadata": {"k": "v\udfff"}}])
         self._no_op("pr-w1", "event_report", "ev-op-1")
 
-    def test_depth_and_charset_gates(self):  # Req: F374 — 评审环 R1
+    def test_depth_and_charset_gates(self):  # Req: F375 — 评审环 R1
         def _nested(n):  # n 层 dict 包裹标量
             v = 1
             for _ in range(n):
@@ -439,14 +439,14 @@ class TestEventServiceReport(_ReportBase):
                    "invalid_argument")
         self._no_op("pr-w1", "event_report", "ev-op-1")  # 全零 operation
 
-    def test_text_tabs_newlines_allowed(self):  # Req: F374
+    def test_text_tabs_newlines_allowed(self):  # Req: F375
         row = self.report(params={"kind": "plugin_error",
                                   "body": "line1\nline2\ttab\r",
                                   "metadata": {"msg": "a\tb\nc\rd"}})
         self.assertEqual(row["body"], "line1\nline2\ttab\r")
         self.assertEqual(row["metadata"], {"msg": "a\tb\nc\rd"})
 
-    def test_task_scope_gates_zero_operation(self):  # Req: F374
+    def test_task_scope_gates_zero_operation(self):  # Req: F375
         self._code(lambda: self.report(params={  # task 缺席
             "kind": "gate_deny", "body": "b", "task_id": "ag-404"}),
             "not_found")
@@ -470,7 +470,7 @@ class TestEventServiceReport(_ReportBase):
             params={"kind": "gate_deny", "body": "b", "task_id": "ag-404"},
             operation_id="ev-op-root2"), "not_found")
 
-    def test_idempotent_replay_same_operation(self):  # Req: F374
+    def test_idempotent_replay_same_operation(self):  # Req: F375
         lim = _Limiter()
         svc = EventService(self.store, self.ops, tasks=self.tasks,
                            rate_limiter=lim, clock=lambda: self.now)
@@ -487,7 +487,7 @@ class TestEventServiceReport(_ReportBase):
 
 
 class TestEventRateLimit(_ReportBase):
-    def test_over_limit_unavailable_zero_ledger(self):  # Req: F374
+    def test_over_limit_unavailable_zero_ledger(self):  # Req: F375
         lim = _Limiter(answers=[True, True, False])
         svc = EventService(self.store, self.ops, tasks=self.tasks,
                            rate_limiter=lim, clock=lambda: self.now)
@@ -501,7 +501,7 @@ class TestEventRateLimit(_ReportBase):
         self._no_op("pr-w1", "event_report", "ev-rl-3")  # 零 operation
         self.assertEqual(lim.calls, [("pr-w1", "gate_deny")] * 3)
 
-    def test_rate_checked_after_other_gates_before_put(self):  # Req: F374
+    def test_rate_checked_after_other_gates_before_put(self):  # Req: F375
         lim = _Limiter(answers=[False])
         svc = EventService(self.store, self.ops, tasks=self.tasks,
                            rate_limiter=lim, clock=lambda: self.now)
@@ -520,7 +520,7 @@ class TestEventRateLimit(_ReportBase):
                                       "ev-ro-3"), "unavailable")
         self.assertEqual(self.store.events_v4_all(), [])
 
-    def test_default_process_local_limiter(self):  # Req: F374
+    def test_default_process_local_limiter(self):  # Req: F375
         lim = ProcessRateLimiter(clock=lambda: 1000)
         for _ in range(60):
             self.assertTrue(lim.acquire("pr-1", "gate_deny"))
@@ -540,7 +540,7 @@ class TestEventRateLimit(_ReportBase):
 
 
 class TestRecordInternal(_ReportBase):
-    def test_business_actor_and_independent_operation(self):  # Req: F374
+    def test_business_actor_and_independent_operation(self):  # Req: F375
         row = self.svc.record_internal("pr-biz", "dispatch_tick", "ticked",
                                        task_id="ag-1")
         self.assertEqual(row["actor_principal_id"], "pr-biz")  # 业务 actor
@@ -558,7 +558,7 @@ class TestRecordInternal(_ReportBase):
         self.assertEqual([r["sequence"] for r in self.store.events_v4_all()],
                          [1, 2])
 
-    def test_skips_whitelist_and_rate_limit(self):  # Req: F374
+    def test_skips_whitelist_and_rate_limit(self):  # Req: F375
         lim = _Limiter(answers=[False])
         svc = EventService(self.store, self.ops, tasks=self.tasks,
                            rate_limiter=lim, clock=lambda: self.now)
@@ -569,7 +569,7 @@ class TestRecordInternal(_ReportBase):
         self.assertEqual(row["kind"], "gate_deny")
         self.assertEqual(lim.calls, [])
 
-    def test_text_gates_still_apply(self):  # Req: F374
+    def test_text_gates_still_apply(self):  # Req: F375
         self._code(lambda: self.svc.record_internal("pr-biz", "k", "b\x07"),
                    "invalid_argument")
         self._code(lambda: self.svc.record_internal("pr-biz", "k", ""),
@@ -581,7 +581,7 @@ class TestRecordInternal(_ReportBase):
             "pr-biz", "k", "b", task_id="ag-404"), "not_found")  # 存在性照走
         self.assertEqual(self.store.events_v4_all(), [])  # 全拒零账
 
-    def test_nested_uow_refused(self):  # Req: F374
+    def test_nested_uow_refused(self):  # Req: F375
         with self.assertRaises(StorageError), self.store.uow():
             self.svc.record_internal("pr-biz", "k", "b")  # 禁嵌套调用
         self.assertEqual(self.store.events_v4_all(), [])  # 回滚零账

@@ -1,9 +1,9 @@
-"""agorad.model.event — 纯 EventRecord 域模型（Req: F374，P3-9 Task9）。
+"""agorad.model.event — 纯 EventRecord 域模型（Req: F375，P3-9 Task9）。
 
 零 I/O，依赖仅 stdlib＋agorad.api；不可变追加事件（无 state/version
 ——append-only，无迁移面）。sequence 0＝待 store 派号（v4_event 独立
 高水位）；机器 kind 词表归服务层闸（模型开放业务 kind）。规则全录
-docs/reqs/entries/F374.md。
+docs/reqs/entries/F375.md。
 """
 import re
 from dataclasses import dataclass

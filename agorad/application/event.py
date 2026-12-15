@@ -1,4 +1,4 @@
-"""agorad.application.event — v4 EventService（Req: F374，P3-9 Task9）。
+"""agorad.application.event — v4 EventService（Req: F375，P3-9 Task9）。
 
 append-only 事件服务：list/report/record_internal。scope 经
 TaskService.visible_task_ids 单源复用（root None＝全量哨兵；tasks=None
@@ -19,7 +19,7 @@ JSON 值归 canonical 兜底。record_internal：action=event_record_
 internal、principal＝业务 actor，跳过机器 kind 白名单与限流，文本闸照
 走；operation_id 服务自持，禁在其他服务 mutate 内嵌套调用（store UoW
 不可嵌套天然拒绝）。不接生产，零新依赖。规则全录
-docs/reqs/entries/F374.md。
+docs/reqs/entries/F375.md。
 """
 import collections
 import dataclasses
@@ -198,7 +198,7 @@ class EventService:
             for i, v in enumerate(value):
                 cls._walk_text(v, f"{name}[{i}]", depth + 1)
 
-    # ---- list（Req: F374 三级 scope＋过滤＋keyset 分页；零写）----
+    # ---- list（Req: F375 三级 scope＋过滤＋keyset 分页；零写）----
 
     def list(self, actor_principal_id, actor_role, *, task_id=None,
              actor=None, kind=None, cursor=None, limit=20) -> dict:
@@ -229,7 +229,7 @@ class EventService:
                 "next_cursor": (page[-1]["sequence"]
                                 if len(rows) > limit else None)}
 
-    # ---- report（Req: F374 机器上报：actor 防伪＋机器 kind＋限流）----
+    # ---- report（Req: F375 机器上报：actor 防伪＋机器 kind＋限流）----
 
     @staticmethod
     def _validate_params(params):
@@ -280,7 +280,7 @@ class EventService:
             raise f.err from None
         return out.result
 
-    # ---- record_internal（Req: F374 内部记录：豁免白名单/限流）----
+    # ---- record_internal（Req: F375 内部记录：豁免白名单/限流）----
 
     def record_internal(self, actor, kind, body, *, task_id=None,
                         metadata=None) -> dict:

@@ -32,7 +32,7 @@ Req: F361 — v4 timer 全版本快照族：objects/v4-timers/<bucket>/<id>/
 <v>.json（同 v4_task 款，独立族严禁撞 v3 objects/timers）；内联契约
 校验（十三键恰一、state/target_role 枚举、毫秒 int bool 拒、body
 1..2000 可打印、时点可 None），put_timer_v4/get_timer_v4/timers_v4_all。
-Req: F374 — v4 event 不可变追加族：objects/v4-events/<bucket>/<seq>
+Req: F375 — v4 event 不可变追加族：objects/v4-events/<bucket>/<seq>
 .json（同 v4-messages 款，sequence 全局单流派号，独立高水位键
 "v4_event" 禁复用 v3 "event"）；内联契约校验（九键恰一、type 恒
 event、id ev-12hex、sequence 非负 int bool 拒、JSON 往返），写入/
@@ -992,7 +992,7 @@ def _cred_reg_from_data(d) -> dict | None:
             "lineage": lineage, "created_ms": created}
 
 
-# ---- Req: F374——v4 event 追加族（内联契约校验，禁 import agorad.model
+# ---- Req: F375——v4 event 追加族（内联契约校验，禁 import agorad.model
 # ——gitstore 仅 stdlib＋domain；sequence 高水位独立键 v4_event）----
 
 _V4_EVENT_KEYS = ("id", "type", "sequence", "task_id",
@@ -1653,7 +1653,7 @@ class GitStore:
                 v4_repos.setdefault(m["id"], {})[int(m["v"])] = ent
                 continue
             m = _RE_V4_EVENT.match(path)
-            if m:  # Req: F374 v4 event 不可变追加族（sequence 唯一；
+            if m:  # Req: F375 v4 event 不可变追加族（sequence 唯一；
                 # data↔路径一致性＋id 全局唯一 fail-closed）
                 obj = checked(obj_of(sha, path), path, "v4_event",
                               int(m["seq"]), 1, m.group(1))
@@ -3361,7 +3361,7 @@ class GitStore:
         ent = self._v4_repo_versions_view(repo_id).get(version)
         return self._v4_repo_checked(ent) if ent is not None else None
 
-    # ---- Req: F374——v4 event 不可变追加面（sequence 高水位独立键
+    # ---- Req: F375——v4 event 不可变追加面（sequence 高水位独立键
     # "v4_event"，对象路径 objects/v4-events，禁复用 v3 objects/events
     # 与 "event" 键）----
 
