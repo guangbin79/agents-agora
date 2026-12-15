@@ -110,10 +110,12 @@ def discover(home=None):
         raise ValueError(f"credential token 文件不可读: {token_path}"
                          f"（root.json token_file={token_file!r}；{e}）"
                          ) from None
-    # strip 后空＝空白文件；尾换行残迹同收（尾换行使 Bearer 头病态、token
-    # 整串入 http.client 异常文本——评审环 R1 C2；token_urlsafe 无空白零漂移）
-    if not token:
-        raise ValueError(f"credential token 文件为空: {token_path}")
+    # strip 后空/残内嵌换行 fail-closed：换行使 Bearer 头病态、token 整串
+    # 入 http.client 异常文本（评审环 R1 C2＋R2 C1；token_urlsafe 无空白
+    # 零语义漂移）
+    if not token or "\n" in token or "\r" in token:
+        raise ValueError(f"credential token 文件空白病（空/内嵌换行）: "
+                         f"{token_path}")
     url = service["url"]
     if not isinstance(url, str) or not url:
         raise ValueError(f"service.json url 非法: {service_path}")
@@ -136,8 +138,8 @@ class ClientV4:
         request_id——mutation 必带）；urlopen timeout=30；恒 Bearer，
         session_id 非 None 才发 X-Agora-Session-Id；返回完整 result/meta
         信封；HTTPError 解析 body 为失败信封抛 ClientV4Error（body 非对象
-        信封降级占位 http-<status>）；其余 OSError（URLError/超时/读断）
-        收口 code="unreachable"。"""
+        信封降级占位 http-<status>）；其余 OSError（URLError/超时等连接面）
+        收口 code="unreachable"（读断 HTTPException 族不属此收口）。"""
         rid = request_id or "rq-" + secrets.token_hex(8)
         body = json.dumps({"request_id": rid,
                            "operation_id": operation_id or rid,

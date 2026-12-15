@@ -157,6 +157,11 @@ class TestDiscoverPointerChain(unittest.TestCase):
         (home / _View.token_file).write_text(_TOKEN + "\r\n",
                                              encoding="utf-8")
         self.assertEqual(discover(home=home)["token"], _TOKEN)  # strip 后合法
+        (home / _View.token_file).write_text("tk-se\ncret\n",
+                                             encoding="utf-8")  # R2 C1
+        with self.assertRaises(ValueError) as cm:  # 内嵌换行 fail-closed
+            discover(home=home)  # （防 Bearer 头病→token 入异常文本）
+        self.assertIn("token", str(cm.exception))
 
     def test_session_id_passthrough_and_home_relative_token(self):  # Req: F381
         home = self.sandbox / "h-sess"
