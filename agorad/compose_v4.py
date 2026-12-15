@@ -26,6 +26,18 @@ recovery/response/completion 四 workflow 构造器已在构造期 register/
 activate）。health_tick() 扫 running 任务 dead 会话恢复（版本入
 operation id，逐任务 ApiError 竞态跳过）＋timer catch_up＋approval
 sweep 同 tick 驱动，禁时间/空闲启发。
+
+评审环修正（2026-12-15，三分册＋ocr 实证）：①health_tick 逐任务隔离
+由 except ApiError 放宽为 except Exception——UnrecoverableEffectError
+（project_dir 失踪落 failed run）与网关 infra 错（OcUnavailable）穿
+透 ApiError 且每轮复发，炸掉整轮 tick（v3 health 扫描同口径「网关不
+可达≠会话死」）；②approval identity 走 _ApprovalIdentityFace 对位
+（ApprovalIdentity Protocol 注记「真实注入适配归装配侧」——真实
+IdentityService 无 get_principal/has_live_credential，直喂则首个
+pending approval 即 AttributeError 炸每轮 sweep）；③oc/gitx 缺省
+None＝装配留空合法（goal 签名即缺省），首次真实 dispatch/recover/
+alive 才缺件错——生产接线（Task2+）须注入真件；dispatch 驱动另需
+identity.bind_pointer 缝（本单边界外，已报备归生产 dispatch 单）。
 """
 
 import contextlib
@@ -52,9 +64,9 @@ from agorad.application.wiki import WikiService
 from agorad.application.workflow import WorkflowService
 from agorad.gitstore import GitStore
 
-# ApiError 经 transport 白名单面取（compose_v4 许可域：access/application/
+# 经 transport 白名单面取 P3OpsHttpV4（compose_v4 许可域：access/application/
 # workflows/gitstore/transport——禁直 import agorad.api，架构守卫锁）
-from agorad.transport.http_v4 import ApiError, P3OpsHttpV4
+from agorad.transport.http_v4 import P3OpsHttpV4
 from agorad.workflows.approval import ApprovalWorkflow
 from agorad.workflows.completion import CompletionWorkflow
 from agorad.workflows.dispatch import DispatchWorkflow
@@ -133,7 +145,34 @@ class _JoinUowStore:
         return self._store.uow()
 
     def __getattr__(self, name):
+        if name == "_store":  # copy/deepcopy 重建空实例时防递归
+            raise AttributeError(name)
         return getattr(self._store, name)
+
+
+class _ApprovalIdentityFace:
+    """ApprovalIdentity Protocol＋F344 唤醒面对位（Req: F379 组合根缝）。
+
+    ApprovalWorkflow orphan 判定需 get_principal/has_live_credential
+    （Protocol 注记「真实注入适配归装配侧」——真实 IdentityService 无此
+    二方法），唤醒另需 current_session；principal/live 读面直通裸 store
+    （零写面，join 代理无必要）。"""
+
+    def __init__(self, identity, store):
+        self._identity = identity
+        self._store = store
+
+    def current_session(self, principal_id):
+        return self._identity.current_session(principal_id)
+
+    def get_principal(self, principal_id):
+        return self._store.get_principal(principal_id)
+
+    def has_live_credential(self, principal_id) -> bool:
+        return any(
+            rec.principal_id == principal_id and rec.revoked_at_ms is None
+            for rec in self._store.credentials_v4_all()
+        )
 
 
 class V4Stack:
@@ -218,6 +257,9 @@ class V4Stack:
             sessions=self.sessions,
             clock=self.clock,
         )
+        # shortcut: identity 直喂 dispatch 的 bind 效果需 bind_pointer 缝（真实
+        # IdentityService 无此方法，effect_runner F341 鸭子面）——生产 dispatch
+        # 接线单须补 identity 侧适配或等价入口后才能驱动 dispatch.start
         self.dispatch = DispatchWorkflow(
             self.registry,
             self.tasks,
@@ -247,7 +289,7 @@ class V4Stack:
             self.store,
             self.operations,
             self.approval_service,
-            identity=self.identity,
+            identity=_ApprovalIdentityFace(self.identity, self.store),
             sessions=self.sessions,
             clock=self.clock,
         )
@@ -307,10 +349,12 @@ class V4Stack:
     def health_tick(self) -> dict:
         """扫 tasks_v4_all 中 running 行：绑定 session 缺席（未 bind）或
         alive 即跳过；仅 dead 才 recover（expected_version＝行版本、版本
-        入 operation id）；逐任务 try/except ApiError——竞态（窗口内终
-        态化/漂移）跳过本任务不炸整轮。timer catch_up 与 approval sweep
-        同 tick 驱动。禁时间/空闲启发。"""
-        recovered, skipped = [], []
+        入 operation id）；逐任务隔离——ApiError 竞态（窗口内终态化/漂
+        移）＋effect 族（Unrecoverable/Recoverable，如 project_dir 失踪
+        落 failed run）＋网关 infra 错（OcUnavailable 等，网关不可达≠会
+        话死）一律跳过本任务不炸整轮（v3 health 扫描同口径）。timer
+        catch_up 与 approval sweep 同 tick 驱动。禁时间/空闲启发。"""
+        recovered, skipped, skip_reasons = [], [], []
         for row in self.store.tasks_v4_all():
             if row.get("state") != "running":
                 continue
@@ -326,11 +370,14 @@ class V4Stack:
                     operation_id=f"health-{tid}-v{row['version']}",
                 )
                 recovered.append(tid)
-            except ApiError:
+            except Exception as e:  # noqa: BLE001 — 逐任务隔离（见 docstring）；v3 health 扫描同口径
                 skipped.append(tid)
+                # 留痕可观测（v3 无痕即失察同戒）：竞态/infra/永久坏行可区分
+                skip_reasons.append(f"{tid}: {type(e).__name__}: {str(e)[:200]}")
         return {
             "recovered": recovered,
             "skipped": skipped,
+            "skip_reasons": skip_reasons,
             "timer": self.timer_workflow.catch_up(),
             "approval": self.approval_workflow.sweep(),
         }

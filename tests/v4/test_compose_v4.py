@@ -22,6 +22,7 @@ from agorad.compose_v4 import (
     ROOT_PRINCIPAL_ID,
     SessionAdapter,
     V4Stack,
+    _ApprovalIdentityFace,
     gate_max_concurrent_from_env,
 )
 from agorad.model import TaskCreateSpec, WorkflowName, worker_principal_for_task
@@ -195,9 +196,14 @@ class TestAssembly(_StackBase):
             s.recovery,
             s.response,
             s.timer_workflow,
-            s.approval_workflow,
         ):
             self.assertIs(consumer._identity, s.identity, type(consumer))
+        # approval 走 identity face（Protocol 注记「真实注入适配归装配侧」）：
+        # face 委托同一 identity——current_session 直通、orphan 判定可跑
+        face = s.approval_workflow._identity
+        self.assertIsInstance(face, _ApprovalIdentityFace)
+        self.assertIs(face._identity, s.identity)
+        self.assertIs(face._store, s.store)
         # Timer/Approval 服务必须 tasks=tsvc
         self.assertIs(s.timer_service._tasks, s.tasks)
         self.assertIs(s.approval_service._tasks, s.tasks)
@@ -420,3 +426,53 @@ class TestHealthTick(_StackBase):
         # task id 随机——扫描序不定：恰一任务吃了 ApiError、另一任务照常恢复
         self.assertEqual(set(out["skipped"]) | set(out["recovered"]), {t1.id, t2.id})
         self.assertFalse(set(out["skipped"]) & set(out["recovered"]))
+
+    def test_unrecoverable_effect_isolated_per_task(self):  # Req: F379
+        """running＋死绑定＋project_dir 失踪→recover 抛 UnrecoverableEffect
+        （非 ApiError）——逐任务隔离跳过，tick 存活、timer/approval 照常
+        驱动（评审环 B 册 F1 锚：except ApiError 过窄即整轮炸）。"""
+        t, _ = self._running_task(bind_sid="sess-old", alive_map={"sess-old": False})
+        row = self.stack.store.get_task_v4(t.id)
+        with self.stack.store.uow():  # project_dir 置为盘上不存在路径
+            d = dict(row)
+            d["project_dir"] = "/nonexistent-abs/xyz"
+            d["version"] = 0  # store 分配版本
+            self.stack.store.put_task_v4(d)
+        out1 = self.stack.health_tick()
+        self.assertEqual(out1["skipped"], [t.id])
+        self.assertEqual(out1["recovered"], [])
+        self.assertIn("timer", out1)  # tick 存活：timer/approval 照常驱动
+        out2 = self.stack.health_tick()  # 次轮不再毒化
+        self.assertEqual(out2["skipped"], [t.id])
+
+    def test_orphan_approval_sweep_with_real_identity(self):  # Req: F379
+        """pending approval＋requester 主体缺席→orphan 判定走 identity
+        face（get_principal/has_live_credential）——session_deleted 收口，
+        sweep 不再 AttributeError（评审环 B/C 册 W2 锚：真实 Identity
+        Service 无此二方法，直喂即每轮 tick 炸）。"""
+        t, _ = self._running_task()  # 非 terminal 任务：orphan 判定进身份面
+        with self.stack.store.uow():
+            self.stack.store.put_approval_v4(
+                {
+                    "id": "ap-0f6071a2b3c4d5e6",
+                    "task_id": t.id,
+                    "requester_principal_id": "pr-ghost",
+                    "question": "q?",
+                    "state": "pending",
+                    "deadline_at_ms": NOW + 3_600_000,
+                    "spec": None,
+                    "attempted_decision": None,
+                    "resolved_at_ms": None,
+                    "metadata": {},
+                    "version": 0,
+                    "create_operation_id": "op-orphan",
+                    "created_at_ms": NOW,
+                    "updated_at_ms": NOW,
+                }
+            )
+        out = self.stack.health_tick()
+        self.assertIn("approval", out)
+        self.assertIn("orphaned", out["approval"])  # 判定收口而非 AttributeError
+        self.assertEqual(
+            self.stack.store.get_approval_v4("ap-0f6071a2b3c4d5e6")["state"], "orphaned"
+        )
