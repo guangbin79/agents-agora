@@ -394,6 +394,7 @@ v2 全新开发，无数据迁移：任务状态从零开始。`~/plaza` wiki �
 - F373 P3-8 scoped gate artifact reads——受 scope 约束的只读服务（2026-12-15，ag-a88413） → entries/F373.md
 - F374 邮件面收敛三腿——closed 降 notify＋issue-agent ext-stale 定向静默＋审批邮标题入题（2026-12-15，会话直改） → entries/F374.md
 - F375 P3-9 append-only events and machine reports——EventRecord／v4-events 追加族／EventService（2026-12-15，ag-f98744 立项；ag-b53d84 迁号恢复） → entries/F375.md
+- F376 LedgerService 审计账本运维面：get/export/switch/rollback（2026-12-15，ag-6f5fee） → entries/F376.md
 - ag-1488c5 审批 outcome 回流闭环——派发方代执行写回 pending→executed＋登记方回流（2026-12-08，HXNativeApp 三案三现） → entries/ag-1488c5.md
 - ag-419ad3 board_tui 桶归属口径对齐服务端——失败桶漂移修复（2026-11-30） → entries/ag-419ad3.md
 - ag-49312d 合并门基线语义——本地严格落后取 origin 基线＋push 直通（收编，2026-11-03，主树累计评审 H-5，8e41a21） → entries/ag-49312d.md
