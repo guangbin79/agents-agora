@@ -1379,6 +1379,18 @@ class TestRunErrSemantics(_CursesStubCase):
         self.assertTrue(any(s.startswith(" agora board  st  offline: boom")
                             for s in shown))  # 头行取首段
 
+    def test_row_text_control_chars_sanitized(self):  # Req: F383（评审环 R2）
+        """服务端 title/note/repo 自由串（可含控制字符）入行渲染先消毒。"""
+        rows = [Row("bucket", title="1 在飞 1", domain="bucket"),
+                Row("task", "t1", 0, "running", "标题\n第二行\tx\x00y",
+                    "ses-9", "1m", "", "fly", "r\neo")]
+        scr = _NoCtlStdscr()
+        draw_board(scr, {"rows": rows, "sel": 1, "top": 0, "filter": ""})
+        shown = [s for _, s in scr.lines]
+        self.assertTrue(shown)
+        self.assertTrue(all(not any(c in s for c in "\n\r\t\x00")
+                            for s in shown))
+
 
 class TestTinyGeometry(_CursesStubCase):
     """F177 矮窗契约：h≤2 底部提示行不再越界写（addnwstr ERR 不再逃逸）。"""
@@ -1554,12 +1566,29 @@ class TestFullViewLazyDetail(_CursesStubCase):
                 return 40, 100  # 高屏：版本尾行不被 24 行窗裁掉
         scr = _TallScr([ord("\r"), ord("q")])
         run(scr, c)
-        self.assertEqual(calls["n"], 2)                # 追到末页才停
-        self.assertEqual(c.calls[-1][2].get("cursor"), 1)  # 末页 cursor＝首页 token
+        hists = [x for x in c.calls if x[:2] == ("task", "history")]
+        self.assertEqual(len(hists), 2)                # 追到末页才停
+        self.assertNotIn("cursor", hists[0][2])        # 首页 cursor 缺省（wire 严检拒 null）
+        self.assertEqual(hists[1][2].get("cursor"), 1)  # 末页 cursor＝首页 token
         shown = [s for _, s in scr.lines]
         self.assertTrue(any("v12 done" in s for s in shown))  # 尾＝最新版
         self.assertFalse(any(s.startswith(("v1 ", "v2 "))
                              for s in shown))          # 最旧两版被 [-10:] 截去
+
+    def test_history_repeated_token_loop_guard(self):  # Req: F383（评审环 R2）
+        """病态恒同 token：环守卫断追（同 all_pages 口径），不挂死主循环。"""
+        calls = {"n": 0}
+
+        def hist_res(params):
+            calls["n"] += 1
+            return {"result": {"versions": [{"version": 1, "state": "todo",
+                                             "updated_at_ms": 1}],
+                               "next_page_token": 1}}
+        c = FakeClient(std_results({
+            ("task", "get"): {"result": task_wire()},
+            ("task", "history"): hist_res}))
+        run(_FakeStdscr([ord("\r"), ord("q")]), c)
+        self.assertEqual(calls["n"], 2)  # 首页＋一次重复即断，不死环
 
 
 class TestDoctorAction(_CursesStubCase):

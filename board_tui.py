@@ -754,8 +754,10 @@ def draw_board(stdscr, m, status="", err=None):
         attr = _color(r.domain)
         if r.kind in ("event", "group", "session"):
             attr |= curses.A_BOLD
-        # 组/会话头＝桶行式短题（F115 会话头同组头渲染）
-        text = r.title if r.kind in ("group", "session") else _row_text(r)
+        # 组/会话头＝桶行式短题（F115 会话头同组头渲染）；行文本消毒
+        # （评审环 R2：服务端 title/note/repo 自由串不越单行契约）
+        text = _clean(r.title if r.kind in ("group", "session")
+                      else _row_text(r))
         if m["top"] + i == m["sel"]:
             attr |= curses.A_REVERSE
         stdscr.addnstr(i + nb + 1, 0, text, w - 1, attr)
@@ -871,20 +873,23 @@ def run(stdscr, client, home=None):
 
     def _pull_detail():
         """F127 明细取新帧（F383：task.get＋task.history 追末页取版本尾
-        ——history 升序分页，首页＝最旧，尾＝末页）：失败保旧页，空页降
-        级提示（doctor/tail 同款）。"""
+        ——history 升序分页，首页＝最旧，尾＝末页；cursor 缺省不发，wire
+        严检拒 null——评审环 R2；重复 token 环守卫同 all_pages 口径）：
+        失败保旧页，空页降级提示（doctor/tail 同款）。"""
         nonlocal page
         try:
             t = client.call("task", "get", {"task_id": page_tid})["result"]
-            vers, cur = [], None
+            vers, cur, seen = [], None, set()
             while True:  # 版本升序分页：追到末页才是「尾」
-                h = client.call("task", "history",
-                                {"task_id": page_tid, "limit": 50,
-                                 "cursor": cur})["result"]
+                params = {"task_id": page_tid, "limit": 50}
+                if cur is not None:
+                    params["cursor"] = cur
+                h = client.call("task", "history", params)["result"]
                 vers += h.get("versions", [])
                 cur = h.get("next_page_token")
-                if cur is None:
+                if cur is None or cur in seen:  # 环守卫（同 all_pages 口径）
                     break
+                seen.add(cur)
             page = detail_page({"task": t, "history": vers[-10:]})
         except Exception as e:
             if not page:
