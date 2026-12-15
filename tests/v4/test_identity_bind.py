@@ -682,6 +682,35 @@ class TestBindPointer(_Base):
         auth = self.svc.authenticate(self._token_of(v), "ses-a")
         self.assertIsNotNone(auth)  # 绑定即活
 
+    def test_liveness_conflict_maps_recoverable(self):  # Req: F382 评审环R2
+        # 可等拒绝（目标 session 不 alive）→Recoverable（run waiting 口径，
+        # F341「新建 session 或在启动：可等」），不误判 permanent blocked
+        from agorad.access.effect_runner import RecoverableEffectError
+
+        pid, v1 = self._worker(tid="t7", sid="ses-a")
+        self.svc.bind_pointer(pid, "ses-a", v1.pointer_file)  # 首绑 v1
+        v2 = self.svc.create_worker_identity("t7", "ses-b")  # 换绑新 pointer
+        self.sessions.alive_set = set()  # 目标 ses-b 不 alive（旧号已死）
+        with self.assertRaises(RecoverableEffectError):
+            self.svc.bind_pointer(pid, "ses-b", v2.pointer_file)
+        self.assertTrue((self.home.path / v2.pointer_file).exists())
+
+    def test_expired_pointer_maps_unrecoverable(self):  # Req: F382 评审环R2
+        # 指针专属永久事实（SecretFileError 不入 ApiError 转换面）——
+        # 同壳转 Unrecoverable，effect 管道落账不楔 500 循环
+        from agorad.access.effect_runner import UnrecoverableEffectError
+
+        pid, v = self._worker()
+        pointer = self._write_pair("z/ses-a", pid, "ses-a",
+                                   token=self._token_of(v).encode("utf-8"))
+        (self.home.path / pointer).write_text(json.dumps(
+            {"version": 1, "principal_id": pid, "session_id": "ses-a",
+             "token_file": f"{pointer.rsplit('/', 1)[0]}/credential.token",
+             "expires_at_ms": 1}, sort_keys=True), encoding="utf-8")
+        with self.assertRaises(UnrecoverableEffectError) as ctx:
+            self.svc.bind_pointer(pid, "ses-a", pointer)
+        self.assertEqual(ctx.exception.code, "pointer_expired")
+
 
 class TestSessionShapeGate(_Base):
     def test_bind_rejects_none_and_non_str_session(self):  # Req: F321

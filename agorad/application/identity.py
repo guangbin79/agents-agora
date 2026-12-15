@@ -18,7 +18,8 @@ from typing import Optional, Protocol, runtime_checkable
 from agorad.api import ApiError
 from agorad.access.credential_files_v4 import (SecretFileError,
                                                consume_pointer, read_pointer)
-from agorad.access.effect_runner import UnrecoverableEffectError
+from agorad.access.effect_runner import (RecoverableEffectError,
+                                         UnrecoverableEffectError)
 from agorad.application.operation import OperationService
 from agorad.gitstore import CredentialV4
 from agorad.model import (Role, SessionBinding, validate_bind,
@@ -295,20 +296,23 @@ class IdentityService:
             expected_version=expected_binding_version)
         if pre is not None:  # 已消费 pointer 的同 operation 重放，不读文件
             return dict(pre.result)
+        missing_pointer = False
         try:
             issue = read_pointer(self._home, pointer_file, pid, session_id)
         except SecretFileError as err:
-            live_pre = self._store.credential_for_session(pid, session_id)
-            if (err.code != "pointer_missing" or pointer_digest is None
-                    or live_pre is None
-                    or pointer_digest != live_pre.token_sha256[:16]):
+            if err.code != "pointer_missing" or pointer_digest is None:
                 raise  # 伪造/越权/过期/坏形不恢复——原样外泄（指针保留）
-            issue = None  # 摘要对账成立：消费崩窗恢复（bind_pointer 缝）
+            missing_pointer = True  # 崩窗候选——digest 对账在统一 live 读后
         live = self._store.credential_for_session(pid, session_id)
         if live is None:
             raise ApiError(code="state_conflict",
                            message="无 live credential 可对账（指针保留）")
-        if issue is not None and live.token_sha256 != issue.token_sha256:
+        if missing_pointer:  # R2 单读：对账与 digest_ref 同源，零 TOCTOU 窗
+            if pointer_digest != live.token_sha256[:16]:
+                raise ApiError(code="state_conflict",
+                               message="指针缺席且摘要对账不符（指针保留）")
+            issue = None  # 摘要对账成立：消费崩窗恢复（bind_pointer 缝）
+        elif live.token_sha256 != issue.token_sha256:
             raise ApiError(code="state_conflict",
                            message="pointer token 与 live credential "
                                    "摘要不符（指针保留）")
@@ -617,18 +621,22 @@ class IdentityService:
         or_zero 单源）；operation_id 派生 pointer 摘要段（s<sha16> 目录
         名）——同 pointer 单一 operation 键，revoke/重签生新 pointer 即
         新键（确定性裸键会随 pointer_file/expected 漂移死锁，B 册 R1
-        同戒）。effect UoW 面两适配（F382 评审环 R1）：①语义拒绝统一转
-        UnrecoverableEffectError(code=api code)——frozen ApiError 不可穿
-        effect 的裸 store UoW CM（F317，实测 FrozenInstanceError）；转
-        Unrecoverable 后 _mutate 落账、重放零重执行，run failed＋task
-        blocked（blocked 可重派新 pointer 收敛，不楔 500 循环）。②
-        pointer 缺席恢复：bind 的消费在 join 面先于外层 effect 提交，
-        commit 失败/崩溃窗「指针已消费零记录」经 pointer_digest 与
-        live credential 对账补齐（仅内部缝开放；公开 session.bind 不
-        传，恒须文件证明）。"""
-        pid = _v4_seg(principal_id)
-        _named_session(session_id)
+        同戒）。effect UoW 面两适配（F382 评审环 R1/R2）：①语义拒绝统一
+        转 effect 错误型——frozen ApiError 不可穿 effect 的裸 store UoW
+        CM（F317，实测 FrozenInstanceError）；SecretFileError 同壳
+        （plain 但 _mutate 只认 Unrecoverable，否则 500 循环楔死）。
+        分类：version_conflict 与「目标 session 不 alive」→Recoverable
+        （重派生/可等收敛，run waiting，F341 口径）；其余（摘要不符/
+        失效/占用/idempotency/坏形/过期等指针专属永久事实）→
+        Unrecoverable(code=api code)——_mutate 落账重放零重执行，run
+        failed＋task blocked（blocked 可重派新 pointer 收敛，不楔 500
+        循环）。②pointer 缺席恢复：bind 的消费在 join 面先于外层
+        effect 提交，commit 失败/崩溃窗「指针已消费零记录」经
+        pointer_digest 与 live credential 对账补齐（仅内部缝开放；公开
+        session.bind 不传，恒须文件证明）。"""
         try:
+            pid = _v4_seg(principal_id)
+            _named_session(session_id)
             if not isinstance(pointer_file, str) or not pointer_file:
                 raise ApiError(code="invalid_argument",
                                message="pointer_file 须非空 str")
@@ -639,7 +647,15 @@ class IdentityService:
                              pointer_digest=digest[1:] if
                              digest.startswith("s") else None)
         except ApiError as err:  # frozen 不可穿裸 UoW CM——plain 壳外泄
-            raise UnrecoverableEffectError(str(err), code=err.code) from None
+            if err.code == "version_conflict" or (
+                    err.code == "state_conflict"
+                    and "不 alive" in str(err)):  # 可等/重派生——run waiting
+                raise RecoverableEffectError(str(err)) from None
+            raise UnrecoverableEffectError(str(err),
+                                           code=err.code) from None
+        except SecretFileError as err:  # 过期/坏形/伪造——指针专属永久事实
+            raise UnrecoverableEffectError(str(err),
+                                           code=err.code) from None
 
     def create_worker_identity(self, task_id, session_id) -> CredentialView:
         """worker_principal_for_task 稳定 id；新 session 新 secret 路径。"""
