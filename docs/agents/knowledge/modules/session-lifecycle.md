@@ -130,3 +130,12 @@ T+~40min  F160 梯子退避耗尽 → 终自重派收编（ce7fa4e）
 - 边界：锚定败不附行（不虚报已锚定）；subject 按不可信拍平（含全角分号 scrub 防拆行注入）；note 位于 raw 前服务权威位
 - 已知限制已收口（F240）：zombie 锚独立 refs/agora/rescue/zombie/<tid>，与 F235 cancel 锚（refs/agora/rescue/<tid>）互不覆盖
 - 配套教训（门端环境不对称）：AGORA_MAIL_TERMINAL＝F237 旋钮烙在 agorad 服务 env，门端 verify 继承而 worker 本地 env 看不见——「本地绿门端红」类失败先查服务端 agorad.env 环境变量泄漏；修法＝测试类 setUp 钉缺省（mock.patch.dict，同 test_v3_mail :629/:639 惯例），不改产品迁就环境
+
+### 6. env 身份稳定与终态回收（F410，2026-12-17）
+
+- **Id:** session-lifecycle/f410-env-identity-reclaim
+- **Source:** ag-16fb6e＋./docs/reqs/entries/F410.md；实现＝effect_runner.recorded_env/resolve_build_env＋env_reclaim.EnvReclaimer＋worker_home.drop_env
+- 缺口：恢复/重派恒重建 env（目录名带时间戳＋随机，重建必换路径）而读面只认派发记录——daemon 与 oc 同重启后交付验证认旧目录；closed/cancelled 后 env 与分支零回收
+- 机制三判据：①复用优先——recorded_env＝dispatch build_env 记录与 recovery create_session 记录按运行新近度取一（重建后读新路径），env_on_disk 在盘复用、不在盘才 build_env；②回收幂等——remove_env 非幂等（分支已删 branch -D 抛），回收面以确定性 oid `{tid}-env-reclaim-{leaf}` probe-first，失败落 reclaim_failed（error 入 result 不入 payload——canonical 稳定重试不炸）永不重开任务；③校验闸——记录路径不可信：leaf 含 `__wt-{tid}`＋parent 同主检出＋非符号链接＋非主检出，过闸才 remove_env（UoW 外）
+- 坑位：bind 发生在 run 在飞期——fail-closed 暂存闸若用 succeeded-only 权威读面会整链误杀 F409 暂存（「有权威记录且发散才拒；无记录放行」）；鸭子网关（compose 最小替身/测试 FakeGitx）无 head 面，新建 env 路径取 base 须 with_base 参数隔离——health_tick 逐任务隔离会把这类 AttributeError 吞成 skipped 假绿，看 recovered 空集才发现
+- 边界：挂点四处（DELIVERED 结算位＋closed 重入/取消直迁/门尾 queued cancel/external 交付确认）；只回收当前权威记录的 env 及分支，重建遗留旧 env/旧分支沿 F71 口径不修；回收异常零穿出（永不置换终态）

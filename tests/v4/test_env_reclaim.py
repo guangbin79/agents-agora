@@ -1,0 +1,486 @@
+"""Req: F410 — env 身份稳定与终态回收测试。
+
+复用优先（recovery _do_create_session 与重派 _do_build_env 共用 access
+解析器——权威记录 env 在盘复用、不在盘才 build_env）；completion_host
+读面回退 recovery create_session 记录（重建后解析新路径、deliver 快进
+新分支）；closed／取消直迁／门尾 queued cancel 三挂点回收
+（verify_failed/blocked 保留 env 钉）；回收失败落 reclaim_failed 永不
+触碰任务状态；校验闸三拒（命名约定外／符号链接／等于主检出）；worker
+home 暂存随行清扫＋发散注册行 fail-closed 不暂存 token。
+"""
+import json
+import os
+import pathlib
+import shutil
+import subprocess
+import tempfile
+import unittest
+
+from agorad.access import worker_home
+from agorad.access.completion_gate import CompletionGate
+from agorad.access.completion_host import ProductionCompletionHost
+from agorad.access.effect_runner import EFFECT_PRINCIPAL
+from agorad.access.env_reclaim import SYSTEM_PRINCIPAL, EnvReclaimer
+from agorad.access.gitx import Gitx
+from agorad.application import OperationService
+from agorad.application.review import ReviewService
+from agorad.application.task import TaskService
+from agorad.compose_v4 import _WorkerHomeIdentityFace
+from agorad.gitstore import GitStore, OperationRecord
+from agorad.model import WorkflowName
+from agorad.workflows.completion import CompletionWorkflow
+from agorad.workflows.dispatch import DispatchWorkflow
+from agorad.workflows.recovery import RecoveryEffectRunner
+from agorad.workflows.registry import WorkflowRegistry
+
+NOW = 1_700_000_000_000
+
+
+def _git(*args, cwd):
+    return subprocess.run(["git", *args], cwd=str(cwd), check=True,
+                          capture_output=True, text=True)
+
+
+def _init_repo(path):
+    path.mkdir(parents=True)
+    _git("init", "-q", "-b", "main", cwd=path)
+    _git("-c", "user.email=t@t", "-c", "user.name=t", "commit",
+         "--allow-empty", "-q", "-m", "init", cwd=path)
+
+
+class SpyGitx(Gitx):
+    """真 Gitx＋build_env 调用记录（复用断言＝零新建）。"""
+
+    def __init__(self):
+        super().__init__()
+        self.build_calls = []
+
+    def build_env(self, project_dir, tid, branch=None):
+        self.build_calls.append((project_dir, tid))
+        return super().build_env(project_dir, tid, branch)
+
+
+class FakeSessions:
+    def __init__(self):
+        self.envs = []
+
+    def create(self, env, boot, model=None, harness=None):
+        self.envs.append(env)
+        return f"s-{len(self.envs)}"
+
+
+class FakeIdentity:
+    """dispatch/recovery identity 鸭子面最小替身。"""
+
+    class _View:
+        pointer_file = "/ptr"
+
+    def create_worker_identity(self, task_id, session_id):
+        return self._View()
+
+    def current_session(self, principal_id):
+        return None
+
+    def bind_pointer(self, principal_id, session_id, pointer_file):
+        return {"bound": True}
+
+    def redispatch_worker_identity(self, task_id, new_session_id):
+        return {"credential": self._View()}
+
+
+class FakeHost:
+    """gate 宿主替身：效果结果可配（保留钉走 failed 路由）。"""
+
+    def __init__(self, verify="passed", integration="passed",
+                 deliver="delivered"):
+        self.verify_outcome = verify
+        self.integration_outcome = integration
+        self.deliver_outcome = deliver
+
+    def verify_env(self, task_id, *, head, base, effect_id):
+        return {"outcome": self.verify_outcome}
+
+    def verify_integration(self, task_id, *, head, base, effect_id):
+        return {"outcome": self.integration_outcome}
+
+    def deliver(self, task_id, *, head, base, effect_id):
+        return {"outcome": self.deliver_outcome}
+
+    def notify(self, task_id, *, effect_id):
+        return {"sent": True}
+
+
+class Recorder:
+    def __init__(self):
+        self.calls = []
+
+    def __call__(self, task_id, site):
+        self.calls.append((task_id, site))
+
+
+class _SessStub:
+    def env_of(self, sid):
+        return None
+
+
+class _Base(unittest.TestCase):
+    def setUp(self):
+        self.fix = pathlib.Path(tempfile.mkdtemp(prefix="agora-f410-"))
+        self.addCleanup(shutil.rmtree, self.fix, True)
+        self.repo = self.fix / "repo"
+        _init_repo(self.repo)
+        (self.fix / "sibling-keep").mkdir()  # 同级无关目录（不动钉）
+        self.store = GitStore(self.fix / "state")
+        self.ops = OperationService(self.store, clock=lambda: NOW)
+        self.gitx = SpyGitx()
+        self.home = self.fix / "agorahome"
+        self.home.mkdir()
+        self.reclaimer = EnvReclaimer(self.gitx, self.store, self.ops,
+                                      home=str(self.home))
+
+    # ---- 种子 ----
+
+    def put_task(self, tid="ag-t1", state="running", **extra):
+        d = {"id": tid, "version": 0, "state": state, "title": "t",
+             "goal": "g", "owner_principal_id": "pr-root",
+             "assignee_principal_id": f"pr-worker-{tid}",
+             "project_dir": str(self.repo), "created_at_ms": NOW,
+             "updated_at_ms": NOW, "after": []}
+        d.update(extra)
+        with self.store.uow():
+            self.store.put_task_v4(d)
+
+    def put_run(self, run_id, name, tid, updated=NOW, state="succeeded",
+                step="start", attempt=1):
+        with self.store.uow():
+            self.store.put_workflow_run(
+                {"id": run_id, "name": name, "workflow_version": 1,
+                 "version": 0, "state": state, "step": step,
+                 "attempt": attempt, "task_id": tid, "created_at_ms": NOW,
+                 "updated_at_ms": updated})
+
+    def put_effect(self, action, oid, result, principal=EFFECT_PRINCIPAL):
+        with self.store.uow():
+            self.store.put_operation(OperationRecord(
+                principal_id=principal, action=action, operation_id=oid,
+                payload=json.dumps({"payload": {}, "expected_version": None},
+                                   sort_keys=True, separators=(",", ":")),
+                result={"params": {}, "result": result}, version=0,
+                created_at_ms=NOW))
+
+    def seed_dispatch(self, tid="ag-t1", run_id="run-d1", env=None,
+                      updated=NOW):
+        """succeeded dispatch run＋build_env effect 记录（env 权威）。"""
+        if env is None:
+            env = self.gitx.build_env(str(self.repo), tid)
+            base = self.gitx.head(env)
+        else:
+            base = self.gitx.head(env)
+        self.put_run(run_id, "dispatch", tid, updated)
+        self.put_effect("dispatch_effect", f"{run_id}-start-1-1",
+                        {"env": env, "base": base})
+        return env, base
+
+    def seed_recovery(self, tid, env, sid, run_id="run-r1", updated=NOW):
+        self.put_run(run_id, "recovery", tid, updated)
+        self.put_effect("recovery_effect", f"{run_id}-start-1-2",
+                        {"env": env, "sid": sid})
+
+    def envs_on_disk(self, tid):
+        return [p for p in self.fix.iterdir()
+                if p.is_dir() and f"__wt-{tid}__" in p.name]
+
+    def op(self, action, oid):
+        return self.store.get_operation(SYSTEM_PRINCIPAL, action, oid)
+
+    def recovery_runner(self, tid, sessions=None):
+        return RecoveryEffectRunner(self.gitx, sessions or FakeSessions(),
+                                    FakeIdentity(), self.ops, self.store,
+                                    run_id="rr", step="start", attempt=1,
+                                    task_id=tid)
+
+    def _create_params(self, tid):
+        return {"task_id": tid, "project_dir": str(self.repo), "boot": "b",
+                "model": None, "harness": "opencode"}
+
+
+class TestReclaimClosed(_Base):
+    def test_closed_reclaims_env_worktree_branch(self):  # Req: F410
+        tid = "ag-c1"
+        self.put_task(tid)
+        env, _ = self.seed_dispatch(tid)
+        out = self.reclaimer(tid, "closed")
+        self.assertEqual(out, env)
+        self.assertFalse(pathlib.Path(env).exists())  # 目录消失
+        listing = _git("worktree", "list", "--porcelain",
+                       cwd=self.repo).stdout
+        self.assertNotIn(env, listing)  # worktree 注册摘除
+        self.assertEqual(
+            _git("branch", "--list", pathlib.Path(env).name,
+                 cwd=self.repo).stdout.strip(), "")  # 分支删净
+        self.assertTrue((self.fix / "sibling-keep").is_dir())  # 无关目录不动
+        rec = self.op("env_removed",
+                      f"{tid}-env-reclaim-{pathlib.Path(env).name}")
+        self.assertIsNotNone(rec)  # 确定性 oid 在案
+        self.assertEqual(rec.principal_id, "system-agorad")
+        self.assertEqual(json.loads(rec.payload)["payload"],
+                         {"task_id": tid, "env": env, "site": "closed"})
+
+    def test_reclaim_idempotent_second_noop(self):  # Req: F410
+        tid = "ag-i1"
+        self.put_task(tid)
+        env, _ = self.seed_dispatch(tid)
+        self.assertEqual(self.reclaimer(tid, "closed"), env)
+        self.assertIsNone(self.reclaimer(tid, "closed"))  # 重放零重执行
+        self.assertEqual(self.envs_on_disk(tid), [])
+        self.assertIsNone(self.op("reclaim_failed",
+                                  f"{tid}-env-reclaim-"
+                                  f"{pathlib.Path(env).name}"))
+
+
+class TestReuse(_Base):
+    def test_recovery_twice_single_env_same_path(self):  # Req: F410
+        tid = "ag-r2"
+        self.put_task(tid)
+        env, _ = self.seed_dispatch(tid)
+        seeded = len(self.gitx.build_calls)  # 种子建 env 的调用不计复用断言
+        sessions = FakeSessions()
+        runner = self.recovery_runner(tid, sessions)
+        p = self._create_params(tid)
+        o1 = runner._do_create_session(p)
+        o2 = runner._do_create_session(p)
+        self.assertEqual((o1["env"], o2["env"]), (env, env))  # 路径不变
+        self.assertEqual(sessions.envs, [env, env])  # 零重建
+        self.assertEqual(len(self.gitx.build_calls), seeded)  # 零新建
+        self.assertEqual(len(self.envs_on_disk(tid)), 1)  # 恰一个 env
+        # 暂存键稳定（F409 暂存键依赖 env 路径稳定）
+        worker_home.record_session(str(self.home), env, o1["sid"])
+        worker_home.record_session(str(self.home), o2["env"], o2["sid"])
+        self.assertEqual(worker_home.env_key(env),
+                         worker_home.env_key(o2["env"]))
+        self.assertTrue(
+            worker_home.staged_dir(str(self.home), env).parent.is_dir())
+
+    def test_rebuild_resolves_new_path_and_delivers_new_branch(self):
+        tid = "ag-rb"
+        self.put_task(tid)
+        env, _ = self.seed_dispatch(tid)
+        shutil.rmtree(env)  # 预删记录里的 env
+        sessions = FakeSessions()
+        out = self.recovery_runner(tid, sessions)._do_create_session(
+            self._create_params(tid))
+        env2 = out["env"]
+        self.assertNotEqual(env2, env)  # 重建换路径
+        self.seed_recovery(tid, env2, out["sid"], updated=NOW + 1000)
+        host = ProductionCompletionHost(self.gitx, None, None,
+                                        store=self.store)
+        resolved, err = host._resolve_env(tid)  # 读面回退 recovery 记录
+        self.assertIsNone(err)
+        self.assertEqual(resolved, env2)  # 解析到新路径
+        _git("commit", "--allow-empty", "-q", "-m", "wip", cwd=env2)
+        head2 = self.gitx.head(env2)
+        out = host.deliver(tid, head=head2, base="a" * 40, effect_id="e")
+        self.assertEqual(out, {"outcome": "delivered"})  # 快进新分支
+        self.assertEqual(self.gitx.head(str(self.repo)), head2)
+        self.assertFalse(pathlib.Path(env).exists())
+        self.assertTrue(pathlib.Path(env2).exists())
+
+    def test_redispatch_reuses_on_disk_env(self):  # Req: F410
+        tid = "ag-rd"
+        self.put_task(tid, state="blocked")
+        env, _ = self.seed_dispatch(tid)
+        seeded = len(self.gitx.build_calls)
+        registry = WorkflowRegistry(self.store, clock=lambda: NOW)
+        wf = DispatchWorkflow(registry, TaskService(self.store, self.ops),
+                              self.ops, gitx=self.gitx,
+                              sessions=FakeSessions(),
+                              identity=FakeIdentity(), clock=lambda: NOW)
+        ver = self.store.get_task_v4(tid)["version"]
+        out = wf.start(tid, "pr-root", "root", expected_version=ver,
+                       operation_id="op-d2")
+        self.assertEqual(len(self.gitx.build_calls), seeded)  # 在盘复用零新建
+        rec = self.store.get_operation(
+            EFFECT_PRINCIPAL, "dispatch_effect",
+            f'{out["run"].id}-start-1-1')
+        self.assertEqual(rec.result["result"]["env"], env)  # 落进新 run 记录
+
+
+class TestRetain(_Base):
+    def drive_wf(self, host):
+        gate = CompletionGate(self.store, self.ops, gitx=self.gitx,
+                              host=host)
+        registry = WorkflowRegistry(self.store, clock=lambda: NOW)
+        wf = CompletionWorkflow(registry, self.ops,
+                                ReviewService(self.store, self.ops), gate,
+                                reclaimer=Recorder(), clock=lambda: NOW)
+        return wf, registry
+
+    def test_verify_failed_and_blocked_keep_env(self):  # Req: F410
+        tid = "ag-vf"
+        self.put_task(tid, state="done",
+                      completion_result={"kind": "commit", "sha": "a" * 40})
+        env, base = self.seed_dispatch(tid)
+        wf, registry = self.drive_wf(FakeHost(verify="failed"))
+        out = wf.drive(tid, registry.new_run(
+            WorkflowName.COMPLETION, tid).id)
+        self.assertEqual(out["outcome"]["outcome"], "env_verify_failed")
+        row = self.store.get_task_v4(tid)
+        self.assertEqual(row["state"], "verify_failed")
+        self.assertTrue(pathlib.Path(env).exists())  # env 保留
+        tid2 = "ag-bl"
+        self.put_task(tid2, state="done",
+                      completion_result={"kind": "commit", "sha": base})
+        env2, _ = self.seed_dispatch(tid2, run_id="run-d2")
+        wf2, registry2 = self.drive_wf(FakeHost(deliver="failed"))
+        out2 = wf2.drive(tid2, registry2.new_run(
+            WorkflowName.COMPLETION, tid2).id)
+        self.assertEqual(out2["outcome"]["outcome"], "delivery_failed")
+        self.assertEqual(self.store.get_task_v4(tid2)["state"], "blocked")
+        self.assertTrue(pathlib.Path(env2).exists())  # env 保留
+
+
+class TestCancel(_Base):
+    def test_cancel_direct_reclaims_env(self):  # Req: F410
+        tid = "ag-cc"
+        self.put_task(tid)
+        self.seed_dispatch(tid)
+        tasks = TaskService(self.store, self.ops, reclaimer=self.reclaimer)
+        ver = self.store.get_task_v4(tid)["version"]
+        task = tasks.cancel("pr-root", "root", tid, expected_version=ver,
+                            operation_id="op-c")
+        self.assertEqual(task.state.value, "cancelled")
+        self.assertEqual(self.envs_on_disk(tid), [])  # env 消失
+
+    def test_gate_queued_cancel_reclaims_after_settle(self):  # Req: F410
+        tid = "ag-qc"
+        self.put_task(tid, state="done")
+        self.seed_dispatch(tid)
+        tasks = TaskService(self.store, self.ops,
+                            gate_state=lambda tid: True,
+                            reclaimer=self.reclaimer)
+        ver = self.store.get_task_v4(tid)["version"]
+        task = tasks.cancel("pr-root", "root", tid, expected_version=ver,
+                            operation_id="op-q")
+        self.assertEqual(task.cancel_state, "queued")
+        self.assertEqual(len(self.envs_on_disk(tid)), 1)  # 结算前不消失
+        gate = CompletionGate(self.store, self.ops, gitx=self.gitx,
+                              host=FakeHost())
+        registry = WorkflowRegistry(self.store, clock=lambda: NOW)
+        wf = CompletionWorkflow(registry, self.ops,
+                                ReviewService(self.store, self.ops), gate,
+                                reclaimer=self.reclaimer, clock=lambda: NOW)
+        out = wf._settle_cancel(registry.new_run(WorkflowName.COMPLETION,
+                                                 tid), tid)
+        self.assertEqual(out["task"].state.value, "cancelled")
+        self.assertEqual(self.envs_on_disk(tid), [])  # 门尾结算后消失
+
+    def test_external_deliver_confirm_reclaims_env(self):  # Req: F410
+        tid = "ag-ex"
+        self.put_task(tid, state="done",
+                      delivery={"deliverable": "external_branch",
+                                "status": "awaiting_external",
+                                "commit": "b" * 40})
+        self.seed_dispatch(tid)
+        tasks = TaskService(self.store, self.ops, reclaimer=self.reclaimer)
+        ver = self.store.get_task_v4(tid)["version"]
+        task = tasks.deliver("pr-root", "root", tid, ver, "delivered",
+                             commit="b" * 40, operation_id="op-ex")
+        self.assertEqual(task.state.value, "closed")
+        self.assertEqual(self.envs_on_disk(tid), [])  # 外部确认终局回收
+
+
+class TestFailureSemantics(_Base):
+    def test_remove_env_failure_reclaim_failed_task_untouched(self):
+        tid = "ag-f1"
+        self.put_task(tid, state="closed")
+        env, _ = self.seed_dispatch(tid)
+
+        class Boom(Gitx):
+            def remove_env(self, env_dir):
+                raise RuntimeError("boom")
+
+        r = EnvReclaimer(Boom(), self.store, self.ops, home=str(self.home))
+        self.assertIsNone(r(tid, "closed"))
+        self.assertTrue(pathlib.Path(env).exists())  # 目录未动
+        self.assertEqual(self.store.get_task_v4(tid)["state"], "closed")
+        rec = self.op("reclaim_failed",
+                      f"{tid}-env-reclaim-{pathlib.Path(env).name}")
+        self.assertIsNotNone(rec)  # reclaim_failed 在案
+        self.assertIn("boom", (rec.result or {}).get("error", ""))
+
+    def test_gate_rejects_out_of_convention(self):  # Req: F410 校验闸
+        tid = "ag-g1"
+        self.put_task(tid)
+        rogue = self.fix / "rogue-dir"
+        rogue.mkdir()
+        self.put_run("run-x", "dispatch", tid)
+        self.put_effect("dispatch_effect", "run-x-start-1-1",
+                        {"env": str(rogue / "not-wt"), "base": "0" * 40})
+        self.assertIsNone(self.reclaimer(tid, "closed"))
+        self.assertTrue(rogue.is_dir())  # 拒删
+        self.assertIsNotNone(self.op("reclaim_failed",
+                                     f"{tid}-env-reclaim-not-wt"))
+        self.assertIsNone(self.op("env_removed",
+                                  f"{tid}-env-reclaim-not-wt"))
+
+    def test_gate_rejects_symlink(self):  # Req: F410 校验闸
+        tid = "ag-g2"
+        self.put_task(tid)
+        env, _ = self.seed_dispatch(tid)
+        link = self.fix / f"{self.repo.name}__wt-{tid}__l"
+        os.symlink(env, link)
+        self.seed_dispatch(tid, run_id="run-l", env=str(link))
+        self.assertIsNone(self.reclaimer(tid, "closed"))
+        self.assertTrue(pathlib.Path(env).exists())  # 目标未动
+        self.assertTrue(link.is_symlink())
+
+    def test_gate_rejects_main_checkout(self):  # Req: F410 校验闸
+        tid = "ag-g3"
+        main = self.fix / f"repo__wt-{tid}__main"
+        _init_repo(main)
+        self.put_task(tid, project_dir=str(main))
+        self.seed_dispatch(tid, env=str(main))
+        self.assertIsNone(self.reclaimer(tid, "closed"))
+        self.assertTrue(main.is_dir())  # 主检出未动
+        self.assertIsNotNone(self.op("reclaim_failed",
+                                     f"{tid}-env-reclaim-{main.name}"))
+
+
+class TestWorkerHome(_Base):
+    def test_reclaim_sweeps_staged_home_and_registry(self):  # Req: F410
+        tid = "ag-w1"
+        self.put_task(tid)
+        env, _ = self.seed_dispatch(tid)
+        worker_home.record_session(str(self.home), env, "s-9")
+        staged = worker_home.staged_dir(str(self.home), env)
+        (staged / "bootstrap").mkdir(parents=True)
+        self.assertEqual(self.reclaimer(tid, "closed"), env)
+        self.assertFalse(staged.exists())  # 暂存子树随行清扫
+        self.assertIsNone(worker_home.session_env(str(self.home), "s-9"))
+
+    def test_divergent_registry_row_fail_closed(self):  # Req: F410/F409
+        tid = "ag-x"
+        self.put_task(tid)
+        env, _ = self.seed_dispatch(tid)
+        pid, sid = f"pr-worker-{tid}", "s-div"
+        src = self.home / "bootstrap" / pid / sid / "s1"
+        src.mkdir(parents=True)
+        (src / "credential.token").write_text("tok")
+        other = self.fix / f"other__wt-{tid}__0000"
+        other.mkdir()
+        face = _WorkerHomeIdentityFace(FakeIdentity(), str(self.home),
+                                       _SessStub(), self.store)
+        worker_home.record_session(str(self.home), other, sid)  # 发散行
+        face.bind_pointer(pid, sid, "/ptr")
+        self.assertFalse((worker_home.staged_dir(str(self.home), other)
+                          / "bootstrap").exists())  # fail-closed 不暂存
+        worker_home.staged_dir(str(self.home), env).mkdir(parents=True)
+        worker_home.record_session(str(self.home), env, sid)  # 一致行
+        face.bind_pointer(pid, sid, "/ptr")
+        tok = (worker_home.staged_dir(str(self.home), env) / "bootstrap"
+               / pid / sid / "s1" / "credential.token")
+        self.assertEqual(tok.read_text(), "tok")  # 一致面照常暂存
+
+
+if __name__ == "__main__":
+    unittest.main()

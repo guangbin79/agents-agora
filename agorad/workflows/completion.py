@@ -367,12 +367,15 @@ class CompletionEffectRunner:
 class CompletionWorkflow:
     """版本钉住完成入口（F340 registry/executor 复用，零网关直调）。"""
 
-    def __init__(self, registry, operations, review, gate, *, clock=None):
+    def __init__(self, registry, operations, review, gate, *, reclaimer=None,
+                 clock=None):
         self._registry = registry
         self._store = registry.store
         self._operations = operations
         self._review = review
         self._gate = gate
+        # Req: F410 终态 env 回收挂点（可选注入；callable(task_id, site)）
+        self._reclaimer = reclaimer
         self._clock = clock or (lambda: int(time.time() * 1000))
         self._executor = WorkflowExecutor(registry, operations,
                                           clock=self._clock)
@@ -420,6 +423,8 @@ class CompletionWorkflow:
             return plan["response"]
         if plan["kind"] == "closed":  # 纯通知恢复（零 verify/deliver）
             outcome, run_id = plan["outcome"], plan["run_id"]
+            if outcome.get("outcome") == DELIVERED:
+                self._reclaim_env(task_id, "closed")  # F410 重入同键补挂
         else:  # drive 锁外（delivery step 自持 task_lock 与 cancel 互斥）
             out = self.drive(task_id, plan["run_id"])
             outcome, run_id = out["outcome"], out["run"].id
@@ -709,6 +714,7 @@ class CompletionWorkflow:
                 outcome = self._finish_outcome(run_id)
                 if outcome.get("outcome") == DELIVERED:
                     outcome = self._notify_outcome(task_id, outcome)
+                    self._reclaim_env(task_id, "closed")  # F410 终态后回收
                 elif outcome.get("outcome") == AWAITING_EXTERNAL:
                     outcome = self._notify_outcome(task_id, outcome,
                                                    name=AWAITING_EXTERNAL)
@@ -748,6 +754,12 @@ class CompletionWorkflow:
             return {"outcome": name, "notify": "sent"}
         except RecoverableGateError:
             return {"outcome": name, "notify": "pending"}
+
+    def _reclaim_env(self, task_id, site):
+        """终态 env 回收（Req: F410）：终态已提交后尽力而为——reclaimer
+        自身吞异常，缺席（None＝装配留空）零效果。"""
+        if self._reclaimer is not None:
+            self._reclaimer(task_id, site)
 
     def _respond(self, task_id, run_id, outcome) -> dict:
         return {"task": data_to_resource(self._store.get_task_v4(task_id)),
@@ -840,6 +852,7 @@ class CompletionWorkflow:
                            mutate, ev=run.version,
                            ver_of=lambda: (self._store.get_workflow_run(
                                run.id) or {}).get("version"))
+        self._reclaim_env(task_id, "gate_cancel")  # F410 门尾结算后回收
         return self._respond(task_id, run.id, out.result["outcome"])
 
     def _settle_head_changed(self, run, task_id) -> dict:

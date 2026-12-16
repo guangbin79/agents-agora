@@ -1,7 +1,7 @@
 # opencode-agora 项目知识索引
 
 > 2026-10-27 首次归档（三天全弧：需求→设计→三计划→实装→狗粮）
-> Last updated: 2026-12-16（P4B-9 Req: F406：dsh 适配器 v4 迁移收尾——AGORA_WORKER 环境闸语义边界（封插件铸牌路径，挂载面直读洞另立）＋容器验证相位凭据链显式性＋mock 账面/泄漏守卫纪律，见 modules/multi-harness.md）
+> Last updated: 2026-12-17（P4B-9c Req: F410：env 身份稳定与终态回收——recorded_env 复用优先读面＋remove_env 非幂等的 probe-first 回收＋校验闸三拒＋在飞期 fail-closed 语义边界，见 modules/session-lifecycle.md §6）
 
 ## 架构决策
 
@@ -33,6 +33,7 @@
 - **危险工具审批闸（协议式写闸姊妹腿）**（F225，2026-11-29，ag-57bef7）：危险类工具调用（git push 全形态/rm/git clean/git reset --hard/git branch -D＋名册 .agora/dangerous-tools 子串增补）必须携经服务核验的批准引用——approved∧spec hash 匹配才放行（/approval_check 无鉴权信息面＝cred_for_sid 同判例；引用通道 input._approval（MCP）或 AGORA_APPROVAL= 前缀（bash））。三不变量：①spec 绑定单源在服务侧（worker 登记原文 {tool,input} 照录——LLM 不自算 hash；_norm_spec 剥 _-键/引用前缀后字面精确比对，无空白折叠——引号内空白差异即不匹配）；②无本地缓存（每调用现查服务——状态翻转即时生效）；③身份未知 fail-closed（not_worker＝主会话＝批准方放行）。已知接受面：approved 引用＝同 spec 永久能力令牌（无消费/时效）；嵌套解释器（sh -c 内嵌）与名册外非命令面不辖；同 approval_key 幂等返原行——终态后重登须换 key（拒因已载）。评审环教训：跨语言契约两侧各自 stub 自证＝双绿假象（信封漂移 blocker 三册齐报）——跨语言面须两侧测试形状互证或真服务端到端锁
 - **MCP 壳冷启动自愈**（F230，2026-11-30，ag-f2146f）：v3 tools 面首败（连接拒/未发现＝OSError 非 HTTPError）自 lift 恰一次（detached spawn＋agorad flock 单实例保与插件并发无害；AGORAD_URL 显式面不越权代拉；OC 发现归 agorad 自解析壳零复制）＋3 次退避重试（0.5/1/2s、首试零退避、每试重读 service.json——lift 换口自愈），重试期间不抛错不退出（stdio 挂起等就绪＝正常冷启动语义），耗尽才 -32000 如实报因；HTTPError/ValueError＝服务已应答不重试；失败不 memo（后续调用重跑周期＝daemon 迟起自愈路径，代价＝宕机态每调用 +3.5s——恢复性优先于失败态延迟，与 lift.ts ensureOnce 失败 memo 的取舍相反属有意）
 - **zombie 残值保底**（F239，2026-12-02，ag-1fdd9d）：僵死升级前探 env 未交付 commit（salvage_probe fail-open）→rescue_ref 锚主仓＋salvage_anchor 审计＋escalate note 残值行；与 F235 共用 refs/agora/rescue/<tid> 后写覆盖；锚分名空间见 F240；详见 modules/session-lifecycle.md §5
+- **env 身份稳定与终态回收**（F410，2026-12-17，ag-16fb6e）：恢复/重派共用 recorded_env（dispatch＋recovery 记录按新近度取一）在盘复用 env——路径稳定是 F409 暂存键前提；closed/取消直迁/门尾取消/external 确认四挂点回收（remove_env 非幂等→确定性 oid probe-first，失败落 reclaim_failed 永不重开任务）；记录路径不可信过校验闸才删；详见 modules/session-lifecycle.md §6
 - **编排计划助手三面分治**（F242–F250，2026-12-05，ag-9f9642）：orch 族只碰编排单零写账本、apply 顶层唯一建单入口（client_key＝orch:<page>:<label> 幂等＋拓扑序建单＋after 回读核对——after 建后不可补且不在幂等九字段之列）、briefing 只读；关系三值以失败语义分界（依赖下发 after 级联／串行不下发无级联／独立并行）；输出预算 60 行 6000 字节；详见 modules/dispatcher-orch-cli.md
 - **接口二审弧三标尺取证**（F285–F292，2026-12-11）：1712 测试全绿的主干上仍查出——after 链停链接线丢失（F285 恢复）、换号愈合漏 todo 态（F286）、doctor 读投影未接线（F287）、审批文案缺必填 task（F288）、文档代码相左 8 组（F289）、状态集 15 副本 domain 单源（F290）、AGORA_GATE_ARTIFACT_KEEP 落地（F291）、BOOT 进程归属纪律（F292）；测试全绿不作面可达证据，审计取证四件与遗留清单见 modules/interface-surfaces.md，pkill 误伤事故见 modules/dispatcher-orch-cli.md
 - **接口遗留项处置弧**（F295–F300，2026-12-11/12）：task_nudge 冻结三态闸＋root 写动词审计归操作者会话＋status 服务端判读（F295）、首派凭据指针 credential 化＋读闸拒因指 message_pull＋MCP 壳非对象 arguments 回 -32602（F296）、wheel 第三技能＋README 披露 legacy 回环端点（F297）、会话牌 30 天启动清扫回收＋插件缓存 1 小时惰性逐出（F298）、unpublished 按（仓，分支，根派发方）聚合封顶 3 次（F299）、改绑刷新 created_ms＋sweep 审计容错＋question 闸 fail-closed（F300）；详见 modules/interface-surfaces.md，派发教训（paths 表漏列／created_ms 写路径核查／需求号撞车处置）见 modules/dispatcher-orch-cli.md（Req: F310 沉淀）

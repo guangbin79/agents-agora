@@ -271,10 +271,12 @@ class TaskService:
                  clock=None, worker_busy: WorkerBusy | None = None,
                  gate_state: GateState | None = None,
                  completion=None, ancestry=None,
-                 root_principal_id: str = "pr-root-bootstrap"):
+                 root_principal_id: str = "pr-root-bootstrap",
+                 reclaimer=None):
         """completion/reverify 委托与 non_ff ancestry 判定为可选注入
         （Req: F357）——缺省调用对应入口 state_conflict（非裸
-        AttributeError）；root_principal_id 为 escalate 兜底收件人。"""
+        AttributeError）；root_principal_id 为 escalate 兜底收件人；
+        reclaimer＝终态 env 回收挂点（Req: F410，可选 callable）。"""
         self._store = store
         self._operations = operations
         self._clock = clock or (lambda: int(time.time() * 1000))
@@ -283,6 +285,7 @@ class TaskService:
         self._completion = completion
         self._ancestry = ancestry
         self._root_principal_id = root_principal_id
+        self._reclaimer = reclaimer
 
     # ---- 共用小闸 ----
 
@@ -1046,7 +1049,11 @@ class TaskService:
                 mutate=lambda: self._cancel_mutate(task_id, cancel_reason))
         except _Fail as f:  # 状态窗内漂移（CAS 失守面）：壳转真 ApiError
             raise f.err from None
-        return data_to_resource(out.result)
+        saved = data_to_resource(out.result)
+        if saved.state is TaskState.CANCELLED:  # queued 未结算不回收（F410）
+            if self._reclaimer is not None:
+                self._reclaimer(task_id, "cancel")  # 直迁提交后回收
+        return saved
 
     def _cancel_mutate(self, task_id, cancel_reason):
         row = self._store.get_task_v4(task_id)
@@ -1143,7 +1150,11 @@ class TaskService:
                                                         commit, base, reason))
             except _Fail as f:
                 raise f.err from None
-            return data_to_resource(out.result)
+            saved = data_to_resource(out.result)
+            if saved.state is TaskState.CLOSED:  # F410 external 终局回收
+                if self._reclaimer is not None:
+                    self._reclaimer(task_id, "closed")
+            return saved
 
     @staticmethod
     def _deliver_precheck(row, commit):

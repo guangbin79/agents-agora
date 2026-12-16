@@ -48,6 +48,8 @@ import time
 from agorad.access import worker_home  # Req: F409 暂存 home 组合根缝
 from agorad.access.completion_gate import CompletionGate
 from agorad.access.dsh import HarnessRouter
+from agorad.access.effect_runner import recorded_env  # Req: F410 权威读面
+from agorad.access.env_reclaim import EnvReclaimer  # Req: F410 终态回收
 from agorad.access.gate_resources import GateResources
 from agorad.application.approval import ApprovalService
 from agorad.application.artifact import ArtifactService
@@ -261,10 +263,11 @@ class _WorkerHomeIdentityFace:
     只会炸掉已成功的 run），OSError 吞＝该 worker 解析落空走既有节流与
     recovery 重派收敛。env 缺失回退 worker_home 注册行（跨重启重放缝）。"""
 
-    def __init__(self, identity, home, sessions_face):
+    def __init__(self, identity, home, sessions_face, store=None):
         self._identity = identity
         self._home = str(home)
         self._sessions_face = sessions_face
+        self._store = store  # Req: F410 fail-closed 权威校验读面
 
     def bind_pointer(self, principal_id, session_id, pointer_file) -> dict:
         out = self._identity.bind_pointer(principal_id, session_id, pointer_file)
@@ -276,11 +279,27 @@ class _WorkerHomeIdentityFace:
         self._stage(out["credential"].principal_id, new_session_id)
         return out
 
+    def _journal_staged(self, principal_id, env):
+        """Req: F410 fail-closed：journal 有权威 env 记录时，注册 env 须与
+        之一致才暂存——发散行绝不暂存，杜绝把 token 暂存进别的 env。无
+        任务行／无权威记录（未 dispatch、run 在飞缝）无从比对＝沿用
+        F409 行为放行。"""
+        if self._store is None:
+            return True
+        rows = [r for r in self._store.tasks_v4_all()
+                if r.get("assignee_principal_id") == principal_id]
+        if len(rows) != 1:
+            return True
+        journal, _base, err = recorded_env(self._store, rows[0]["id"])
+        return err is not None or journal == os.path.realpath(env)
+
     def _stage(self, principal_id, session_id):
         env = self._sessions_face.env_of(session_id) \
             or worker_home.session_env(self._home, session_id)
         if env is None:
             return
+        if not self._journal_staged(principal_id, env):
+            return  # 发散行 fail-closed：不暂存 token
         with contextlib.suppress(OSError):
             worker_home.stage_token(self._home, env, principal_id, session_id)
 
@@ -353,8 +372,16 @@ class V4Stack:
             self.store, self.operations, gitx=gitx, host=host, clock=self.clock
         )
         self.registry = WorkflowRegistry(self.store, clock=self.clock)
+        # Req: F410 终态 env 回收：DELIVERED 结算位＋closed 重入/取消直迁/
+        # 门尾取消/external 确认各挂点共享单实例（挂点全在 UoW 外——直传
+        # 裸 gitx；gitx 缺省 None＝装配留空合法，reclaimer=None 零效果）。
+        reclaimer = (
+            EnvReclaimer(gitx, self.store, self.operations, home=self.home)
+            if gitx is not None else None
+        )
         self.completion = CompletionWorkflow(
-            self.registry, self.operations, self.review, gate, clock=self.clock
+            self.registry, self.operations, self.review, gate,
+            reclaimer=reclaimer, clock=self.clock
         )
         self.tasks = TaskService(
             self.store,
@@ -364,6 +391,7 @@ class V4Stack:
             completion=self.completion,
             ancestry=(gitx.is_ancestor if gitx is not None else None),
             root_principal_id=ROOT_PRINCIPAL_ID,
+            reclaimer=reclaimer,
         )
         self.mailbox = MailboxService(self.store, self.operations, clock=self.clock)
         self.timer_service = TimerService(
@@ -383,7 +411,8 @@ class V4Stack:
         # （identity 走 _JoinUowStore＋专用 OperationService：effect uow 内
         # create_worker_identity/bind_pointer join 单事务，零嵌套 UoW）。
         # Req: F409——bind 面走 worker-home 包装：bind 成功后补拷 worker 牌
-        # 进暂存 home（dispatch 与 recovery 共一包装实例）。
+        # 进暂存 home（dispatch 与 recovery 共一包装实例）；F410 发散行
+        # fail-closed。
         self.dispatch = DispatchWorkflow(
             self.registry,
             self.tasks,
@@ -391,7 +420,7 @@ class V4Stack:
             gitx=_OffGuard(gitx) if gitx is not None else None,
             sessions=self.sessions,
             identity=_WorkerHomeIdentityFace(self.identity, self.home,
-                                             self.sessions),
+                                             self.sessions, self.store),
             clock=self.clock,
         )
         self.recovery = RecoveryWorkflow(
@@ -401,7 +430,7 @@ class V4Stack:
             gitx=_OffGuard(gitx) if gitx is not None else None,
             sessions=self.sessions,
             identity=_WorkerHomeIdentityFace(self.identity, self.home,
-                                             self.sessions),
+                                             self.sessions, self.store),
             clock=self.clock,
         )
         self.timer_workflow = TimerWorkflow(

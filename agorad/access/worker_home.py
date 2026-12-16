@@ -127,6 +127,36 @@ def stage_token(home, env_dir, principal_id, session_id):
     return True
 
 
+def drop_env(home, env_dir):
+    """env 回收随行清扫（Req: F410）：rmtree 暂存子树（键单源 env_key）＋
+    registry 追加墓碑行 {"sid": s, "env": null}——追加式不压缩重写口径不破
+    （评审环 B 册 W1/S1）；session_env 末次命中 null＝解析落空（该 sid 不再
+    解析到已回收 env），sweep 读非 str env 跳过。返回墓碑行数。"""
+    target = os.path.realpath(str(env_dir))
+    shutil.rmtree(staged_dir(home, env_dir), ignore_errors=True)
+    root = pathlib.Path(home) / _ROOT_REL
+    try:
+        lines = (root / _REGISTRY).read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return 0
+    sids = []
+    for line in lines:
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue  # 坏行逐行容错（同 sweep/session_env）
+        if (isinstance(row, dict) and row.get("env") == target
+                and isinstance(row.get("sid"), str)):
+            sids.append(row["sid"])
+    for sid in sids:
+        row = json.dumps({"sid": sid, "env": None}, sort_keys=True) + "\n"
+        fd = os.open(root / _REGISTRY,
+                     os.O_WRONLY | os.O_CREAT | os.O_APPEND, _TOKEN_MODE)
+        with os.fdopen(fd, "a", encoding="utf-8") as f:
+            f.write(row)
+    return len(sids)
+
+
 def sweep(home, on_disk=None):
     """create() 时清扫 env 已消失的条目：rmtree 暂存目录。判据 on_disk 注入
     gitx.env_on_disk（缺省同语义 is_dir，F71）。registry 追加式不压缩重写——

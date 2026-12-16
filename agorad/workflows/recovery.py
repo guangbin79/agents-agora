@@ -24,7 +24,8 @@ operation_id=<run_id>-<step>-<attempt>-<idx>、execute 前 replay 探针。
 alive＝ghost——零 duplicate session、零 task 修改、无新凭据，后续效果
 记 skipped，wake 以 outcome=ghost_notice 审计收口（ghost 仅收停手提
 示），run succeeded 终态（禁永久 waiting 环）。旧号死亡/缺席才
-create_session（env 经 gitx.build_env 内联重建，幂等）；issue_identity
+create_session（env 复用优先：权威记录在盘复用同一路径、不在盘才
+gitx.build_env 内联重建，F410）；issue_identity
 经 identity.redispatch_worker_identity 复用 principal 并 bind（旧
 token 同 UoW 撤销、pointer 按 digest 路径消费）；bind 复核
 current_session==新号。RecoverableEffectError（探活/绑定未就绪）：run
@@ -36,9 +37,10 @@ RUNNING 无 blocked 出边，禁伪转；阻断收敛归人工/后续单，F342 
 import os
 import time
 
-from agorad.api import ApiError
 from agorad.access.effect_runner import (RecoverableEffectError,
-                                         UnrecoverableEffectError)
+                                         UnrecoverableEffectError,
+                                         resolve_build_env)
+from agorad.api import ApiError
 from agorad.application.task import (data_to_resource, resource_to_data,
                                      task_lock)
 from agorad.model import (TaskState, WorkflowName, WorkflowRunState,
@@ -190,7 +192,10 @@ class RecoveryEffectRunner:
     def _do_create_session(self, p) -> dict:
         if self._ghost():  # 旧号仍活：零 duplicate
             return {"skipped": "ghost_notice"}
-        env = self._gitx.build_env(p["project_dir"], p["task_id"])
+        out = resolve_build_env(  # F410 复用优先（env_on_disk 判据在盘复用）
+            self._gitx, self._store, p["task_id"], p["project_dir"],
+            on_disk=getattr(self._gitx, "env_on_disk", None), with_base=False)
+        env = out["env"]
         sid = self._sessions.create(env, p["boot"], p.get("model"),
                                     p.get("harness"))
         return {"env": env, "sid": sid}

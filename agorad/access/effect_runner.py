@@ -30,6 +30,65 @@ EFFECT_ACTION = "dispatch_effect"
 # 对齐由 tests/v4/test_dispatch_workflow.py 钉死
 EFFECT_PRINCIPAL = "system-agorad"
 
+_RECOVERY_EFFECT = "recovery_effect"  # 与 workflows.recovery.RECOVERY_EFFECT
+# 同值（access 孤岛禁 workflows import——对齐由单测钉）
+_ENV_IDX = 1        # dispatch 效果序：preflight(0)→build_env(1)（completion_gate 同值）
+_RECOVERY_ENV_IDX = 2  # recovery 效果序：preflight(0)→probe_session(1)→create_session(2)
+
+
+def _on_disk(env_dir):
+    """env_on_disk 缺省同语义（F71）；鸭子网关注入 gitx.env_on_disk。"""
+    return bool(env_dir) and os.path.isdir(str(env_dir))
+
+
+def recorded_env(store, task_id):
+    """env 权威读面（Req: F410）：最新 succeeded dispatch run 的 build_env
+    记录与最新 succeeded recovery run 的 create_session 记录按运行新近度
+    取一——恢复重建（recovery 更新）后读面解析到新路径，重派复用（dispatch
+    更新）后认新 build_env 记录。返回 (env, base, error)。"""
+    cands = []
+    for name, idx, action in (("dispatch", _ENV_IDX, EFFECT_ACTION),
+                              ("recovery", _RECOVERY_ENV_IDX,
+                               _RECOVERY_EFFECT)):
+        runs = [r for r in store.workflow_runs_all()
+                if r["task_id"] == task_id and r["name"] == name
+                and r["state"] == "succeeded"]
+        if not runs:
+            continue
+        latest = max(runs, key=lambda r: (r["updated_at_ms"], r["id"]))
+        rec = store.get_operation(EFFECT_PRINCIPAL, action,
+                                  f"{latest['id']}-start-1-{idx}")
+        if rec is None:
+            continue
+        result = (rec.result or {}).get("result") or {}
+        env = result.get("env")
+        if isinstance(env, str) and env:  # 非法记录＝该级缺席（fail-soft）
+            cands.append(((latest["updated_at_ms"], latest["id"]),
+                          env, result.get("base")))
+    if not cands:
+        return None, None, (f"task {task_id} 无 env 权威记录"
+                            "（dispatch build_env/recovery create_session "
+                            "记录均缺席）")
+    _k, env, base = max(cands, key=lambda c: c[0])
+    return env, base, None
+
+
+def resolve_build_env(gitx, store, task_id, project_dir, on_disk=None,
+                      with_base=True):
+    """复用优先（Req: F410）：recorded_env 权威 env 在盘即复用——沿用旧
+    base（缺席/非法现取 head），env 落进本次 build_env 记录；不在盘才
+    build_env。on_disk 由调用方注入 gitx.env_on_disk（F71 判据）。
+    with_base=False＝只要 env（recovery create_session 记录无 base 位，
+    且鸭子网关可能无 head 面）。"""
+    env, base, err = recorded_env(store, task_id)
+    if err is None and (on_disk or _on_disk)(env):
+        if with_base and (not isinstance(base, str) or not base):
+            base = gitx.head(env)
+        return {"env": env, "base": base} if with_base else {"env": env}
+    env = gitx.build_env(project_dir, task_id)
+    return ({"env": env, "base": gitx.head(env)} if with_base
+            else {"env": env})
+
 
 class RecoverableEffectError(Exception):
     """瞬时失败：零记录可重试（run 保持 waiting／task 保持 dispatched）。"""
@@ -137,10 +196,11 @@ class DispatchEffectRunner:
         return {"ok": True, "project_dir": p["project_dir"]}
 
     def _do_build_env(self, p) -> dict:
-        env = self._gitx.build_env(p["project_dir"], p["task_id"])
-        # Req: F355——base＝env_base 权威记录（dispatch 期 HEAD，供
-        # CompletionGate 解析；不改 canonical params）
-        return {"env": env, "base": self._gitx.head(env)}
+        # Req: F410 复用优先——权威记录 env 在盘复用（沿用旧 base），不在盘
+        # 才新建；env/base 落进本次 build_env 记录（F355 base 权威不变）
+        return resolve_build_env(
+            self._gitx, self._store, p["task_id"], p["project_dir"],
+            on_disk=getattr(self._gitx, "env_on_disk", None))
 
     def _do_create_session(self, p) -> dict:
         env = self._chain["build_env"]["env"]  # 输出链：env 从记录结果取

@@ -40,7 +40,7 @@ import threading
 import time
 
 from agorad.access.completion_gate import RecoverableGateError
-from agorad.access.effect_runner import EFFECT_ACTION, EFFECT_PRINCIPAL
+from agorad.access.effect_runner import recorded_env
 
 __all__ = ["AmbientNotifier", "ProductionCompletionHost"]
 
@@ -50,7 +50,6 @@ _JOIN_SLACK = 10    # helper join 预算＝verify_timeout＋slack（子进程杀
 # ＋收尸宽限后仍须归位；逾时＝底层挂死——Recoverable 让位，防 t.join()
 # 无界楔死 store 单写者锁（B 册 R1）；僵尸 helper 持 repo flock 待进程
 # 重启由内核回收，恢复需重启）
-_BUILD_ENV_IDX = 1  # dispatch 效果序：preflight(0)→build_env(1)（同 gate）
 # 与 gateverify.GATE_ENV_STRIP 同口径（access 禁 import——两处同步改）
 _ENV_STRIP = frozenset({"AGORA_HOME", "AGORAD_URL", "AGORA_OC_URL",
                         "AGORA_OC_PASSWORD"})
@@ -166,22 +165,13 @@ class ProductionCompletionHost:
 
     def _resolve_env(self, task_id):
         """返回 (env_dir, error)；缺失/非法 fail-soft 落 infra_error
-        （读面 fail-closed 分工在 CompletionGate，宿主不抛）。"""
-        rows = [r for r in self.store.workflow_runs_all()
-                if r["task_id"] == task_id and r["name"] == "dispatch"
-                and r["state"] == "succeeded"]
-        if not rows:
-            return None, f"task {task_id} 无 succeeded dispatch run"
-        latest = max(rows, key=lambda r: (r["updated_at_ms"], r["id"]))
-        rec = self.store.get_operation(
-            EFFECT_PRINCIPAL, EFFECT_ACTION,
-            f"{latest['id']}-start-1-{_BUILD_ENV_IDX}")
-        if rec is None:
-            return None, f"task {task_id} build_env effect 记录缺失"
-        result = (rec.result or {}).get("result") or {}
-        env = result.get("env")
-        if not isinstance(env, str) or not env:
-            return None, f"task {task_id} env 记录非法: {env!r}"
+        （读面 fail-closed 分工在 CompletionGate，宿主不抛）。Req: F410
+        回退：recorded_env 派发记录之后认最新 succeeded recovery run 的
+        create_session 记录——确实重建过之后，验证与 deliver 解析到新
+        路径，merge_ff 快进新分支。"""
+        env, _base, err = recorded_env(self.store, task_id)
+        if err is not None:
+            return None, err
         return env, None
 
     # ---- verify_env / verify_integration ----
