@@ -85,28 +85,20 @@ class Handler(BaseHTTPRequestHandler):
                             "error": {"code": code, "message": message},
                             "meta": {"request_id": "mock", "replayed": False}})
 
-    def _read_json(self) -> dict:
-        n = int(self.headers.get("Content-Length") or 0)
-        if n <= 0:
-            return {}
-        try:
-            return json.loads(self.rfile.read(n).decode("utf-8"))
-        except (ValueError, UnicodeDecodeError):
-            return {}
-
     def _drain(self) -> dict:
         """读掉请求体再应答（keep-alive 铁律）：不排水的早应答会把 body 字节
         留在连接上被当下一条请求行解析 → 501 desync（F399 容器级 V1 实锤：
-        heartbeat 成功应答不读体，下一请求必 501）。返回解析后的 body。"""
-        body = self._read_json()
-        if not body:
-            n = int(self.headers.get("Content-Length") or 0)
-            if n > 0:
-                try:
-                    self.rfile.read(n)
-                except OSError:
-                    pass
-        return body
+        heartbeat 成功应答不读体，下一请求必 501）。精确读 n 字节后解析——
+        禁二次读（复审 F1：falsy body {} 走二读分支在已排干流上永久阻塞）。
+        返回解析后的 body（坏形/空体＝{}）。"""
+        n = int(self.headers.get("Content-Length") or 0)
+        if n <= 0:
+            return {}
+        raw = self.rfile.read(n)
+        try:
+            return json.loads(raw.decode("utf-8"))
+        except (ValueError, UnicodeDecodeError):
+            return {}
 
     def _bearer(self) -> str:
         v = self.headers.get("Authorization", "")

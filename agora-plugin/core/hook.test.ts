@@ -474,6 +474,7 @@ describe("index 插件入口（T5 实证：{id, setup(ctx)}＋tool/session hook�
       process.env.AGORA_OC_URL = savedUrl;
       resetLift();
       srv.stop();
+      rmRootFixture();
     }
   });
 
@@ -554,7 +555,7 @@ describe("index 插件入口（T5 实证：{id, setup(ctx)}＋tool/session hook�
       port: 0,
       fetch(req) {
         if (new URL(req.url).pathname === "/api/v4/session/heartbeat") {
-          return Response.json({ ok: true, result: { principal_id: "p", last_contact: 1 } }); // boot 解析核对面
+          return Response.json({ ok: true, result: { principal_id: "pr-worker-t-pull", last_contact: 1 } }); // boot 解析核对面（验属回显）
         }
         return new Response("{}", { status: 401 }); // lift 探活面（任意应答＝就绪）
       },
@@ -595,7 +596,7 @@ describe("index 插件入口（T5 实证：{id, setup(ctx)}＋tool/session hook�
       port: 0,
       fetch(req) {
         if (new URL(req.url).pathname === "/api/v4/session/heartbeat") {
-          return Response.json({ ok: true, result: { principal_id: "p", last_contact: 1 } }); // boot 解析核对面
+          return Response.json({ ok: true, result: { principal_id: "pr-worker-t-half", last_contact: 1 } }); // boot 解析核对面（验属回显）
         }
         return new Response("{}", { status: 401 }); // lift 探活面（任意应答＝就绪）
       },
@@ -620,6 +621,7 @@ describe("index 插件入口（T5 实证：{id, setup(ctx)}＋tool/session hook�
       setEnforce(false);
       srv.stop();
       rmSync(join(home, "bootstrap"), { recursive: true, force: true });
+      rmRootFixture();
     }
   });
 
@@ -632,7 +634,7 @@ describe("index 插件入口（T5 实证：{id, setup(ctx)}＋tool/session hook�
       port: 0,
       fetch(req) {
         if (new URL(req.url).pathname === "/api/v4/session/heartbeat") {
-          return Response.json({ ok: true, result: { principal_id: "p", last_contact: 1 } }); // boot 解析核对面
+          return Response.json({ ok: true, result: { principal_id: "pr-worker-t-half-inv", last_contact: 1 } }); // boot 解析核对面（验属回显）
         }
         return new Response("{}", { status: 401 }); // lift 探活面（任意应答＝就绪）
       },
@@ -671,7 +673,7 @@ describe("index 插件入口（T5 实证：{id, setup(ctx)}＋tool/session hook�
       port: 0,
       fetch(req) {
         if (new URL(req.url).pathname === "/api/v4/session/heartbeat") {
-          return Response.json({ ok: true, result: { principal_id: "p", last_contact: 1 } }); // boot 解析核对面
+          return Response.json({ ok: true, result: { principal_id: "pr-worker-rootfb", last_contact: 1 } }); // boot 解析核对面（root 回退不验属）
         }
         return new Response("{}", { status: 401 }); // lift 探活面（任意应答＝就绪）
       },
@@ -713,7 +715,7 @@ describe("index 插件入口（T5 实证：{id, setup(ctx)}＋tool/session hook�
       port: 0,
       fetch(req) {
         if (new URL(req.url).pathname === "/api/v4/session/heartbeat") {
-          return Response.json({ ok: true, result: { principal_id: "p", last_contact: 1 } }); // boot 解析核对面
+          return Response.json({ ok: true, result: { principal_id: "pr-worker-t-f27r", last_contact: 1 } }); // boot 解析核对面（验属回显）
         }
         return new Response("{}", { status: 401 }); // lift 探活面（任意应答＝就绪）
       },
@@ -756,7 +758,7 @@ describe("index 插件入口（T5 实证：{id, setup(ctx)}＋tool/session hook�
       port: 0,
       fetch(req) {
         if (new URL(req.url).pathname === "/api/v4/session/heartbeat") {
-          return Response.json({ ok: true, result: { principal_id: "p", last_contact: 1 } }); // boot 解析核对面
+          return Response.json({ ok: true, result: { principal_id: "pr-worker-rootfb", last_contact: 1 } }); // boot 解析核对面（root 回退不验属）
         }
         return new Response("{}", { status: 401 }); // lift 探活面（任意应答＝就绪）
       },
@@ -766,6 +768,7 @@ describe("index 插件入口（T5 实证：{id, setup(ctx)}＋tool/session hook�
     process.env.AGORA_OC_URL = `http://127.0.0.1:${srv.port}`;
     resetLift();
     resetCredPull();
+    rmRootFixture(); // 自包含：前测残留的 root.json 会让 s-tri-u 走 root 回退（判据漂移）
     const editArgs = (sid: string) => ({ tool: "edit", sessionID: sid, input: { filePath: join(repo, "a.md") } });
     try {
       await expect(hooks["tool.execute.before"](editArgs("s-tri-u"))).rejects.toThrow(/凭据未解析到/); // unknown→安全向拒
@@ -812,7 +815,7 @@ describe("index 插件入口（T5 实证：{id, setup(ctx)}＋tool/session hook�
       async fetch(req) {
         const url = new URL(req.url);
         if (url.pathname === "/api/v4/session/heartbeat") {
-          return Response.json({ ok: true, result: { principal_id: "p", last_contact: 1 } }); // ②态核对面
+          return Response.json({ ok: true, result: { principal_id: "pr-worker-t-f27", last_contact: 1 } }); // ②态核对面（验属回显）
         }
         if (url.pathname === "/api/v4/session/bind") {
           seenBind.push(await req.json());

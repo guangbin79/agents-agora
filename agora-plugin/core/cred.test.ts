@@ -53,7 +53,7 @@ function issueWorker(pid: string, sid: string, token: string, consume = false): 
 }
 
   /** v4 判定桩：heartbeat 恒 ok（②态/root 回退的服务端核对面）；bind 可选失败注入。 */
-  async function bootStub(opts: { failBind?: boolean } = {}) {
+  async function bootStub(opts: { failBind?: boolean; principal?: string } = {}) {
     const seen: any[] = [];
     const srv = await serveStub({
       port: 0,
@@ -61,7 +61,7 @@ function issueWorker(pid: string, sid: string, token: string, consume = false): 
         const url = new URL(req.url);
         const body = (await req.json().catch(() => ({}))) as Record<string, unknown>;
         if (url.pathname === "/api/v4/session/heartbeat") {
-          return Response.json({ ok: true, result: { principal_id: "p", last_contact: 1 } });
+          return Response.json({ ok: true, result: { principal_id: opts.principal ?? "pr-worker-stub", last_contact: 1 } });
         }
         if (url.pathname === "/api/v4/session/bind") {
           seen.push(body);
@@ -125,7 +125,7 @@ describe("resolveCredential 双态 boot（F399）", () => {
     issueWorker("pr-worker-ag-boot1", "ses-boot1", "tok-boot1", true); // ②态：指针已消费
     const cwd = join(root, "env-wt");
     mkdirSync(cwd, { recursive: true });
-    const { srv, seen } = await bootStub();
+    const { srv, seen } = await bootStub({ principal: "pr-worker-ag-boot1" });
     try {
       const r = await resolveCredential("ses-boot1", cwd, srv.port);
       expect(r.reason).toBe("worker"); // Req: F399 ②态
@@ -145,7 +145,7 @@ describe("resolveCredential 双态 boot（F399）", () => {
     resetCredPull();
     const pointerFile = issueWorker("pr-worker-ag-boot2", "ses-boot2", "tok-boot2");
     const sDir = pointerFile.split("/").at(-2) as string; // s<digest> 目录名
-    const { srv, seen } = await bootStub();
+    const { srv, seen } = await bootStub({ principal: "pr-worker-ag-boot2" });
     try {
       const cwd = join(root, "env-wt2");
       mkdirSync(cwd, { recursive: true });
@@ -180,7 +180,7 @@ describe("resolveCredential 双态 boot（F399）", () => {
       expect(getCredential("ses-boot3")).toBeUndefined();
       resetCredPull(); // 出节流窗
       // 重试复用同一 operation_id：重放幂等由服务端承担——第二桩仅证同键重发
-      const { srv: srv2, seen: seen2 } = await bootStub();
+      const { srv: srv2, seen: seen2 } = await bootStub({ principal: "pr-worker-ag-boot3" });
       try {
         const r2 = await resolveCredential("ses-boot3", cwd, srv2.port);
         expect(r2.reason).toBe("worker");
@@ -204,7 +204,7 @@ describe("resolveCredential 双态 boot（F399）", () => {
     }));
     const cwd = join(root, "main-repo");
     mkdirSync(cwd, { recursive: true });
-    const { srv } = await bootStub(); // root 回退同样过服务端 heartbeat 核对（C 册收口）
+    const { srv } = await bootStub({ principal: "pr-root-bootstrap" }); // root 回退同样过服务端 heartbeat 核对（C 册收口）
     try {
       const r = await resolveCredential("ses-main-1", cwd, srv.port);
       expect(r.reason).toBe("root"); // Req: F399 主会话 root 牌
@@ -225,7 +225,7 @@ describe("resolveCredential 双态 boot（F399）", () => {
     issueWorker("pr-worker-ag-iso", "ses-iso-a", "tok-iso-a", true); // ②态
     const cwd = join(root, "env-iso");
     mkdirSync(cwd, { recursive: true });
-    const { srv } = await bootStub();
+    const { srv } = await bootStub({ principal: "pr-worker-ag-iso" });
     try {
       const a = await resolveCredential("ses-iso-a", cwd, srv.port);
       expect(a.reason).toBe("worker");
@@ -328,7 +328,7 @@ describe("会话牌缓存生命周期（F298 保留面）", () => {
     const cwd = join(root, "env-half");
     mkdirSync(cwd, { recursive: true });
     cacheCredential({ token: "", sid: "ses-half", role: "worker", tid: "ag-half", envDir: cwd });
-    const { srv } = await bootStub();
+    const { srv } = await bootStub({ principal: "pr-worker-ag-half" });
     try {
       const r = await resolveCredential("ses-half", cwd, srv.port);
       expect(r.reason).toBe("worker");

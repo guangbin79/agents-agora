@@ -109,7 +109,11 @@ run_pi_staged() {  # Req: F399——v4 worker 凭据按 sid staged：session.jso
   sid="$(python3 -c 'import json
 try: print(json.load(open("/work/out/drv/session.json")).get("sessionId") or "")
 except Exception: pass' 2>/dev/null)"
-  [ -n "$sid" ] && stage_for_sid "$sid"
+  if [ -n "$sid" ]; then
+    stage_for_sid "$sid" || echo "STAGE-FAIL" > /work/out/stage-failed  # 证据归因标（复审 F5）
+  else
+    echo "STAGE-FAIL:no-sid" > /work/out/stage-failed
+  fi
   wait $PI_BG
   RC="$(cat /work/out/pi.rc 2>/dev/null || echo 1)"
 }

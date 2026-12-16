@@ -78,7 +78,7 @@ for line in open("/work/out/events-create.jsonl", encoding="utf-8"):
     if e.get("type") == "session":
         print(e.get("sessionId") or ""); break')"
   if [ -z "$sid" ]; then echo "stage: 未取得 sessionId" >&2; return 1; fi
-  stage_for_sid "$sid"
+  stage_for_sid "$sid" || { echo "stage: 投递失败（mock 死/口错——证据归因＝投递面非闸面）" >&2; return 1; }
   dsh --profile headless --patch /work/repo/dsh-shim/cordis.worker.yml \
     --json --session-id "$sid" "$prompt" >/work/out/events.jsonl 2>/work/out/stderr.log
 }

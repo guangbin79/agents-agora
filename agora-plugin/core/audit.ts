@@ -32,14 +32,16 @@ export function resetAudit(): void {
 }
 
 /** F49 同款控制符压平（恰一行不可伪造）。覆盖面与服务端 _check_text 的
- * isprintable() 闸对齐（B 册 R2）：C0/C1/DEL/U+2028/2029/孤代理（既有）＋
- * Cf 格式字符族（U+00AD 软连字符、U+200B-200F、U+202A-202E、U+2060-2064、
- * U+2066-206F、U+FEFF、U+FFF9-FFFB——Python isprintable()==False，漏压即
- * 整条上报被服务端拒＝选择性湮灭审计）。 */
+ * isprintable() 闸对齐（B 册 R2＋复审 F2）：C0/C1/DEL、Cf 格式字符族
+ * （00AD/061C/180E/200B-200F/202A-202E/2060-2064/2066-206F/FEFF/FFF9-FFFB）、
+ * Zl/Zp（2028/2029）、Zs 非 ASCII（00A0/1680/2000-200A/202F/205F/3000——NBSP
+ * 渲染近似空格不可见）、代理对（/u 旗下整对原子转义）、PUA（E000-F8FF）、
+ * 标签字符（E0020-E007F）、私用面 15/16（F0000-10FFFF）。残余缺口＝未赋值
+ * Cn（无法枚举）——服务端拒收即该条上报丢失，与 v3 一次性语义同口径。 */
 function flatten(s: string): string {
   return s.replace(
-    /[\x00-\x1f\x7f-\x9f\u00ad\u200b-\u200f\u2028\u2029\u202a-\u202e\u2060-\u2064\u2066-\u206f\ufeff\ufff9-\ufffb\ud800-\udfff]/g,
-    (c) => "\\u" + c.charCodeAt(0).toString(16).padStart(4, "0"),
+    /[\x00-\x1f\x7f-\x9f\u00a0\u00ad\u061c\u1680\u180e\u2000-\u200a\u200b-\u200f\u2028\u2029\u202a-\u202e\u202f\u205f\u2060-\u2064\u2066-\u206f\u3000\ud800-\udfff\ue000-\uf8ff\ufeff\ufff9-\ufffb\u{e0020}-\u{e007f}\u{f0000}-\u{10ffff}]/gu,
+    (c) => "\\u" + c.codePointAt(0)!.toString(16).padStart(c.codePointAt(0)! > 0xffff ? 6 : 4, "0"),
   );
 }
 
@@ -85,8 +87,6 @@ export function reportDeny(port: number | null, cred: Cred | null | undefined, e
     token: cred.token,
     sid: cred.sid,
     operationId: `gate-deny-${digest}`,
-  }).then((r) => {
-    // 首次必发（B 册 R2）：发送败态撤窗——同键窗内可重试，事件不永久丢失。
-    if (r === null || r.ok === false) seen.delete(key);
-  }).catch(() => {}); // v4Call 永不 reject；兜底守恒
+  }); // 一次性语义（与 v3 同口径）：发送败态静默吞；载荷经压平已服务端安全
+  //（残余未赋值 Cn 缺口见 flatten 注），禁撤窗重试（复审 F2：churn 面）
 }

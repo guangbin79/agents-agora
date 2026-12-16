@@ -78,40 +78,35 @@ describe("audit v4 event.report（Req: F399）", () => {
       },
     });
     try {
-      reportDeny(srv.port, worker, { sid: "s-bash", tool: "bash", target: "", reason: "零宽\u200b面" });
+      reportDeny(srv.port, worker, { sid: "s-bash", tool: "bash", target: "", reason: "零宽\u200b面\u00a0尾" });
       await flush();
       expect(seen).toHaveLength(1);
       const meta = seen[0].params.metadata;
       expect("target" in meta).toBe(false); // 空 target 整体缺键（禁占位伪造）
-      expect(meta.reason).toBe("零宽\\u200b面"); // Cf 压平（服务端 isprintable 闸对齐）
+      expect(meta.reason).toBe("零宽\\u200b面\\u00a0尾"); // Cf＋Zs 非 ASCII 压平（复审 F2：服务端 isprintable 闸对齐）
     } finally {
       srv.stop();
     }
   });
 
-  test("B 册 R2 发送败态撤窗：同键窗内可重试（首次必发契约不因败态永久丢事件）", async () => {
+  test("发送败态一次性语义（复审 F2：载荷压平后服务端安全，撤窗重试退役——churn 面）", async () => {
     // Req: F399
     const n: string[] = [];
-    let mode = 500;
     const srv = await serveStub({
       port: 0,
       fetch() {
-        n.push(mode === 500 ? "fail" : "ok");
-        return mode === 500 ? new Response("{}", { status: 500 }) : Response.json({ ok: true, result: {} });
+        n.push("hit");
+        return new Response("{}", { status: 500 });
       },
     });
     try {
       const ev = { sid: "s-retry", tool: "edit", target: "/x.md", reason: "r" };
-      reportDeny(srv.port, worker, ev); // 500：撤窗
+      reportDeny(srv.port, worker, ev); // 500：静默吞（v3 同口径一次性）
       await flush();
-      expect(n).toEqual(["fail"]);
-      mode = 200;
-      reportDeny(srv.port, worker, ev); // 撤窗后重发（成功入窗）
+      expect(n).toEqual(["hit"]);
+      reportDeny(srv.port, worker, ev); // 窗内节流（零重发）
       await flush();
-      expect(n).toEqual(["fail", "ok"]);
-      reportDeny(srv.port, worker, ev); // 成功后窗内节流
-      await flush();
-      expect(n).toEqual(["fail", "ok"]);
+      expect(n).toEqual(["hit"]);
     } finally {
       srv.stop();
     }

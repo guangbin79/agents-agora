@@ -215,8 +215,15 @@ async function resolveInner(sid: string, cwd: string, port: number | null): Prom
     // heartbeat 验 (principal, session) 活绑定——伪牌 401→unknown fail-closed；
     // lift 败态（port null）同 unknown，禁静默铸牌。
     if (port === null) return { reason: "unknown", cred: null };
+    // worker 形闸（复审 F3）：bootstrap 目录段须为 pr-worker- 派生形——root 牌
+    // 不钉 session，heartbeat 验「牌有效」不验「牌属本会话」，root 形目录段＋
+    // root 牌的伪造布局在此闸折断。
+    if (!pid.startsWith("pr-worker-")) return { reason: "unknown", cred: null };
     const hb = await v4Call(port, "session", "heartbeat", {}, { token, sid });
     if (hb === null || hb.ok === false) return { reason: "unknown", cred: null };
+    // 验属（复审 F3）：服务端认证主体须与目录段一致——root 牌（principal=
+    // pr-root-bootstrap）或他 principal 的牌在此折断。
+    if (hb.result.principal_id !== pid) return { reason: "unknown", cred: null };
     const cred: Cred = { token, sid, role: "worker", tid: tidOf(pid), envDir: cwd };
     cacheCredential(cred);
     return { reason: "worker", cred };
