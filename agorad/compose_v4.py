@@ -42,6 +42,7 @@ alive 才缺件错；dispatch 驱动的 identity.bind_pointer 缝已闭合
 
 import contextlib
 import os
+import threading
 import time
 
 from agorad.access.completion_gate import CompletionGate
@@ -123,6 +124,48 @@ class SessionAdapter:
 
     def messages(self, session_id):
         return self._face.messages(session_id)
+
+
+class _OffGuard:
+    """effect uow 守卫豁免代理（组合根装配缝）：GitStore UoW 守卫按线程
+    换装禁 subprocess/socket，而真网关面（gitx 的 git Popen／oc 的 HTTP）
+    恰是这两类——ProductionCompletionHost._off_guard 同构：调用在 helper
+    线程（非 UoW 属主）执行 join 传值、异常原样回穿。固定 join 预算防
+    楔死 store 单写者锁；face=None 直通（装配留空合法，Req: F403 生产
+    接线——F382/F341 效果面真件此前仅在 stub 下验证）。"""
+
+    _JOIN_TIMEOUT = 180.0
+
+    def __init__(self, face):
+        self._face = face
+
+    def __getattr__(self, name):
+        attr = getattr(self._face, name)
+        if not callable(attr):
+            return attr
+
+        def run(*args, **kwargs):
+            box = {}
+
+            def work():
+                try:
+                    box["value"] = attr(*args, **kwargs)
+                except BaseException as e:  # noqa: BLE001 ——原样回穿主线程
+                    box["error"] = e
+
+            t = threading.Thread(target=work, daemon=True)
+            t.start()
+            t.join(self._JOIN_TIMEOUT)
+            if t.is_alive():
+                raise RuntimeError(
+                    f"off-guard helper 逾 {self._JOIN_TIMEOUT:g}s 未归"
+                    f"（{name} 挂死疑）——让位重试，恢复需重启"
+                )
+            if "error" in box:
+                raise box["error"]
+            return box.get("value")
+
+        return run
 
 
 class _JoinUowStore:
@@ -212,7 +255,10 @@ class V4Stack:
         self.operations = OperationService(self.store, clock=self.clock)
         self.gate_resources = GateResources(self.home, self.max_concurrent)
         face = HarnessRouter(oc)
-        self.sessions = SessionAdapter(face)
+        # F403 生产接线：sessions 适配器整体 off-guard（UoW 守卫按线程换装，
+        # 真网关 oc HTTP 须在 helper 线程跑——单实例包装保 identity/
+        # dispatch/recovery/response/review/timer/approval 七处 assertIs 共享）
+        self.sessions = _OffGuard(SessionAdapter(face))
         # identity 走 join 代理＋专用 OperationService——effect uow 内真实
         # identity 调用（create_worker_identity/bind 各自开 uow）join 外层
         # 单事务而非嵌套（其余服务仍共享裸 store／同一 operations）
@@ -264,7 +310,7 @@ class V4Stack:
             self.registry,
             self.tasks,
             self.operations,
-            gitx=gitx,
+            gitx=_OffGuard(gitx) if gitx is not None else None,
             sessions=self.sessions,
             identity=self.identity,
             clock=self.clock,
@@ -273,7 +319,7 @@ class V4Stack:
             self.registry,
             self.tasks,
             self.operations,
-            gitx=gitx,
+            gitx=_OffGuard(gitx) if gitx is not None else None,
             sessions=self.sessions,
             identity=self.identity,
             clock=self.clock,

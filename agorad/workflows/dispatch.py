@@ -15,7 +15,9 @@ UnrecoverableEffectError：dispatch_fail operation（system-agorad）一次
 收口 run failed＋task 经新合法迁移 dispatched→blocked＋error 入该
 operation payload，不执行后续效果。blocked 重派保留 principal
 （worker_principal_for_task 稳定），新 session/pointer 由
-create_session/issue_identity 再生。per-task 锁（application.task.
+create_session/issue_identity 再生。首派前 worker principal 预落户
+（F382 已知前置的生产接线，Req: F403——assign 语义闸要求在案而
+issue_identity effect 在 assign 后）。per-task 锁（application.task.
 task_lock 模块级共享，Req: F342）串行并发同 task start/cancel/recover：
 一次环境/session 效果＋一次 dispatch_start 重放。
 
@@ -296,6 +298,12 @@ class DispatchWorkflow:
                            details={"version": task.version,
                                     "from": task.state.value})
         worker_pid = worker_principal_for_task(task.id)  # 重派稳定 principal
+        if self._store.get_principal(worker_pid) is None:
+            # F382 已知前置的生产接线（Req: F403）：assign 语义闸要求
+            # principal 在案，而 issue_identity effect 在 assign 之后——
+            # 首派在此预落户（幂等；UoW 独立提交）
+            with self._store.uow():
+                self._store.put_principal(worker_pid, "worker")
         self._tasks.assign_for_dispatch(task.id, worker_pid, expected_version)
         return self._registry.new_run(WorkflowName.DISPATCH, task.id)
 

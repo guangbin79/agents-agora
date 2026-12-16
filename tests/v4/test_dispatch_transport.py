@@ -77,6 +77,23 @@ class TestDispatchRoute(_Base):
                          (400, "invalid_argument"))
 
 
+class TestPreregisterWorkerPrincipal(_Base):
+    def test_dispatch_preregisters_worker_principal(self):  # Req: F403
+        """F382 已知前置的生产接线（F403 contract 红转绿钉子）：首派零
+        预置 principal——DispatchWorkflow 在 assign 前落户 worker
+        principal（幂等），dispatch 全链 succeeded。"""
+        tid, ver = self._owned("root")
+        self.assertIsNone(self.store.get_principal(f"pr-worker-{tid}"))
+        st, env = self._action("task", "dispatch",
+                               {"task_id": tid, "expected_version": ver},
+                               token=self.root_token,
+                               operation_id="op-prereg-1")
+        self.assertEqual((st, env["ok"]), (200, True), env)
+        self.assertEqual(env["result"]["run"]["state"], "succeeded")
+        self.assertEqual(
+            self.store.get_principal(f"pr-worker-{tid}")["role"], "worker")
+
+
 class _DispatchCalls:
     """dispatch 调用助手（assign 前置＋信封断言共用）。"""
 

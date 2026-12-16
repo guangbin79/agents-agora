@@ -1,15 +1,20 @@
 #!/usr/bin/env bash
-# T2 插件强制 e2e（F1）：tmux 开真 opencode（独立实例——HOME/XDG_*/AGORA_HOME 全隔离，
-# 绝不触碰本机会话服务），插件经 install.sh 装入隔离配置目录；agorad 独立实例＋root 牌；
-# 七例场景＋agorad 侧断言＋残留自清理。
+# T2 插件强制 e2e（F1 判定链）——v4 重写（Req: F403）：tmux 开真 opencode
+# （独立实例——HOME/XDG_*/AGORA_HOME 全隔离，绝不触碰本机会话服务），插件
+# 整树装入隔离配置目录；agorad-v4 独立实例（root.json 自举，缺省 enforce
+# off）；七例场景＋服务面断言＋残留自清理。
 # 用法：bash tests/e2e/t2_enforce.sh
 #   产物 /tmp/opencode/t2-<stamp>/（约束根）；git 夹具在 /tmp/agora-t2-<stamp>/——判定链把
 #   /tmp/opencode 整体豁免（B3），拒例目标必须放豁免根之外。
-# 驱动形态（实测裁定，T5 探针同源）：真 opencode serve 进程驻 tmux；注入经 /api/session/{sid}/prompt
-# （与 TUI send-keys 同一 prompt 链路，插件 session.prompt/tool.execute.before 全程在真进程内触发）；
-# 断言＝消息面工具部件（state.status/content）＋盘面文件＋agorad HTTP，避 capture-pane 渲染噪声。
+# 驱动形态（v3 同款）：真 opencode serve 进程驻 tmux；注入经 /api/session/{sid}/prompt；
+# 断言＝消息面工具部件（state.status/content）＋盘面文件＋v4 服务面（client_v4）。
+# v4 对账（F403.md 全表）：agora HTTP→client_v4.call；/board→task.get＋task.history
+# ＋bootstrap 目录段＋git worktree list（TaskResource 无 worker_sid/env_dir）；
+# /enforce→system.set_enforce（v4 缺省 off＝system.status enforce.value false
+# source default）；events.jsonl 审计行→system.status enforce 翻面（v4 账本＝
+# state/journal.git）；credential 消息→裸 boot 标记＋bootstrap token 在盘＋绑定 active；
+# task_cancel 不再回收 env（v4 deliver/cancel 无 remove_env，归 P4B）→改断言 cancelled 态。
 # 模型凭据：读本机 ~/.config/opencode/opencode.json provider/baseURL＋opencode.db credential（缺则 SKIP=3）。
-# Req: F1
 set -uo pipefail
 
 REPO="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -18,21 +23,27 @@ SANDBOX="/tmp/opencode/t2-$STAMP"
 WORK="/tmp/agora-t2-$STAMP"
 OC_BIN="${OC_BIN:-$HOME/.opencode/bin/opencode}"
 S1_NAME="t2-oc1-$STAMP"; S2_NAME="t2-oc2-$STAMP"; AD_NAME="t2-ad-$STAMP"
-PID1="$SANDBOX/serve1.pid"; PID2="$SANDBOX/serve2.pid"; PIDA="$SANDBOX/agorad.pid"
 
 note() { echo "[t2] $*"; }
+
+kill_from_json() {  # kill_from_json <service.json>——pid 字段杀进程（缺失/陈旧静默）
+  [ -f "$1" ] && kill "$(python3 -c "import json,sys;print(json.load(open(sys.argv[1]))['pid'])" "$1" 2>/dev/null)" 2>/dev/null
+  return 0
+}
 
 cleanup() {
   local rc=$?
   tmux kill-session -t "$S1_NAME" 2>/dev/null
   tmux kill-session -t "$S2_NAME" 2>/dev/null
   tmux kill-session -t "$AD_NAME" 2>/dev/null
-  for f in "$PID1" "$PID2" "$PIDA"; do [ -f "$f" ] && kill "$(cat "$f")" 2>/dev/null; done
+  kill_from_json "$SANDBOX/state/opencode/service.json"
+  kill_from_json "$SANDBOX/state2/opencode/service.json"
+  kill_from_json "$SANDBOX/plaza/.agora/service.json"
   sleep 1
   if [ "$rc" -eq 0 ]; then
     rm -rf "$SANDBOX" "$WORK"
   else
-    note "非绿保留现场：$SANDBOX $WORK（查 serve1/serve2/agorad/install 日志）"
+    note "非绿保留现场：$SANDBOX $WORK（查 serve1/serve2/agorad 日志）"
   fi
   note "清理完成（rc=$rc）"
 }
@@ -57,18 +68,15 @@ read -r PROV MODEL BASEURL < <(python3 -c "import json,sys;d=json.load(open(sys.
 OC_KEY="$(python3 -c "import json,sys;print(json.load(open(sys.argv[1]))['key'])" "$CFG_JSON")"
 note "provider=$PROV model=$MODEL"
 
-# ---- 1) 隔离 opencode 配置＋插件（install.sh 稍后幂等并入 mcp 段＋载荷＋root 牌）----
-mkdir -p "$SANDBOX"/{home,data,state,state2,cache}
-mkdir -p "$SANDBOX"/plaza/state/messages "$SANDBOX"/plaza/wiki "$SANDBOX"/plaza/.agora "$SANDBOX"/plaza2
-# 账本夹具必须在 agorad 首启前落位：Store 启动扫 messages/ 目录恢复 msg-id 计数（max+1），
-# 后写夹具会侵占 id 序（write_message "x" 模式 FileExistsError→通知链 400，run5/run6 实证）
-echo "msg-fixture" > "$SANDBOX/plaza/state/messages/00000001.md"
-echo "wiki-fixture" > "$SANDBOX/plaza/wiki/p.md"
-touch "$SANDBOX/plaza/events.jsonl"
+# ---- 1) 隔离 opencode 配置＋插件（整树手工装配，v4 形——不跑 install.sh）----
+mkdir -p "$SANDBOX"/{home,data,data2,state,state2,cache}
 OC_DIR="$SANDBOX/home/.config/opencode"   # opencode 按 XDG_CONFIG_HOME 解析（HOME 不够，实测）
-mkdir -p "$OC_DIR/plugins/agora"
-for f in "$REPO"/agora-plugin/*.ts; do case "$f" in *.test.ts) continue ;; esac; cp -f "$f" "$OC_DIR/plugins/agora/"; done
-python3 - "$OC_DIR/opencode.json" "$REPO/agora_mcp.py" "$SANDBOX/plaza" "$PROV" "$MODEL" "$BASEURL" <<'PY'
+mkdir -p "$OC_DIR/plugins/agora/core"
+for f in "$REPO"/agora-plugin/*.ts "$REPO"/agora-plugin/core/*.ts; do
+  case "$f" in *.test.ts) continue ;; esac
+  if [[ "$f" == */core/* ]]; then cp -f "$f" "$OC_DIR/plugins/agora/core/"; else cp -f "$f" "$OC_DIR/plugins/agora/"; fi
+done
+python3 - "$OC_DIR/opencode.json" "$REPO/agora_mcp_v4.py" "$SANDBOX/plaza" "$PROV" "$MODEL" "$BASEURL" <<'PY'
 import json, sys
 p, mcp_py, home, prov, model, base = sys.argv[1:7]
 cfg = {"$schema": "https://opencode.ai/config.json", "model": model,
@@ -85,7 +93,6 @@ XDG_STATE_HOME='$SANDBOX/state' XDG_DATA_HOME='$SANDBOX/data' XDG_CACHE_HOME='$S
 AGORA_HOME='$SANDBOX/plaza' ZAI_API_KEY='$OC_KEY' AGORAD_SCRIPT='/nonexistent/t2-no-resurrect' \
 '$OC_BIN' serve --service --hostname 127.0.0.1 --port 0 > '$SANDBOX/serve1.log' 2>&1"
 for i in $(seq 1 60); do [ -f "$SANDBOX/state/opencode/service.json" ] && break; sleep 0.5; done
-python3 -c "import json;print(json.load(open('$SANDBOX/state/opencode/service.json'))['pid'])" > "$PID1"
 python3 - "$SANDBOX/state/opencode/service.json" <<'PY' || exit 1
 import base64, json, sys, time, urllib.request
 sj = json.load(open(sys.argv[1]))
@@ -99,36 +106,17 @@ for _ in range(60):
     except Exception: time.sleep(0.5)
 sys.exit("serve1 30s 未就绪")
 PY
-OC1_URL="$(python3 -c "import json;print(json.load(open('$SANDBOX/state/opencode/service.json'))['url'])")"
-OC1_PW="$(python3 -c "import json;print(json.load(open('$SANDBOX/state/opencode/service.json'))['password'])")"
-note "serve#1 $OC1_URL"
+note "serve#1 $(python3 -c "import json;print(json.load(open('$SANDBOX/state/opencode/service.json'))['url'])")"
 
-# ---- 3) install.sh（隔离 HOME/AGORA_HOME/显式 OC）：插件＋agorad 载荷＋root 牌接管＋冒烟 ----
-HOME="$SANDBOX/home" AGORA_HOME="$SANDBOX/plaza" \
-AGORA_OC_URL="$OC1_URL" AGORA_OC_PASSWORD="$OC1_PW" bash "$REPO/install.sh" \
-  > "$SANDBOX/install.log" 2>&1 || { tail -5 "$SANDBOX/install.log"; exit 1; }
-[ -s "$SANDBOX/plaza/.agora/root.token" ] || { note "root.token 缺失"; exit 1; }
-ROOT_TOKEN="$(cat "$SANDBOX/plaza/.agora/root.token")"
-note "install.sh 装配＋root 牌接管＋冒烟 完成"
+# ---- 3) 常驻 agorad-v4（不跑 install.sh：AGORA_OC_URL 缺席经沙箱 XDG_STATE_HOME
+#         发现夹具 serve；root.json 五键 descriptor 首启自落）----
+tmux new-session -d -s "$AD_NAME" "env AGORA_HOME='$SANDBOX/plaza' \
+XDG_STATE_HOME='$SANDBOX/state' AGORA_HEALTH_INTERVAL=2 python3 '$REPO/agorad/main.py' > '$SANDBOX/agorad.log' 2>&1"
+for i in $(seq 1 120); do grep -q "agorad-v4 ready" "$SANDBOX/agorad.log" 2>/dev/null && break; sleep 0.5; done
+grep -q "agorad-v4 ready" "$SANDBOX/agorad.log" || { tail -5 "$SANDBOX/agorad.log"; exit 1; }
+note "agorad-v4 常驻 port=$(python3 -c "import json;print(json.load(open('$SANDBOX/plaza/.agora/service.json'))['port'])")"
 
-# ---- 4) 常驻 agorad（install 冒烟实例已停；牌落盘复用；enforce 服务侧缺省 on）----
-tmux new-session -d -s "$AD_NAME" "env AGORA_HOME='$SANDBOX/plaza' AGORA_OC_URL='$OC1_URL' \
-AGORA_OC_PASSWORD='$OC1_PW' python3 '$REPO/agorad/main.py' > '$SANDBOX/agorad.log' 2>&1"
-for i in $(seq 1 120); do grep -q "^agorad ready" "$SANDBOX/agorad.log" 2>/dev/null && break; sleep 0.5; done
-grep -q "^agorad ready" "$SANDBOX/agorad.log" || { tail -5 "$SANDBOX/agorad.log"; exit 1; }
-python3 -c "import json;print(json.load(open('$SANDBOX/plaza/.agora/service.json'))['pid'])" > "$PIDA"
-AD_PORT="$(python3 -c "import json;print(json.load(open('$SANDBOX/plaza/.agora/service.json'))['port'])")"
-python3 - "$AD_PORT" "$ROOT_TOKEN" <<'PY' || exit 1
-import json, sys, urllib.request
-req = urllib.request.Request(f"http://127.0.0.1:{sys.argv[1]}/health",
-                             headers={"X-Agora-Token": sys.argv[2]})
-d = json.loads(urllib.request.urlopen(req, timeout=5).read())
-assert d.get("enforce_on") is True, f"agorad enforce 缺省应 on: {d}"
-print("agorad ready enforce_on=True")
-PY
-note "agorad 常驻 port=$AD_PORT"
-
-# ---- 5) git 夹具（拒例目标全在 /tmp/opencode 豁免根之外；tmprepo 例外＝专压 tmp 豁免）----
+# ---- 4) git 夹具（拒例目标全在 /tmp/opencode 豁免根之外；tmprepo 例外＝专压 tmp 豁免）----
 git -C "$WORK" init -q denyrepo && git -C "$WORK/denyrepo" -c user.email=t@t -c user.name=t commit -q --allow-empty -m init
 git -C "$WORK" init -q offrepo && git -C "$WORK/offrepo" -c user.email=t@t -c user.name=t commit -q --allow-empty -m init
 git -C "$WORK" init -q proj && (cd "$WORK/proj" && echo base > a.md && git add a.md \
@@ -136,13 +124,12 @@ git -C "$WORK" init -q proj && (cd "$WORK/proj" && echo base > a.md && git add a
 git -C "$SANDBOX" init -q tmprepo && git -C "$SANDBOX/tmprepo" -c user.email=t@t -c user.name=t commit -q --allow-empty -m init
 mkdir -p "$WORK/plain"
 
-# ---- 6) serve#2（服务停机例专用：空 AGORA_HOME＝无 service.json 无载荷，lift 必败）----
+# ---- 5) serve#2（服务停机例专用：空 AGORA_HOME＝无 service.json 无 root.json，lift 必败）----
 tmux new-session -d -s "$S2_NAME" "env HOME='$SANDBOX/home' XDG_CONFIG_HOME='$SANDBOX/home/.config' \
-XDG_STATE_HOME='$SANDBOX/state2' XDG_DATA_HOME='$SANDBOX/data' XDG_CACHE_HOME='$SANDBOX/cache' \
-AGORA_HOME='$SANDBOX/plaza2' ZAI_API_KEY='$OC_KEY' \
+XDG_STATE_HOME='$SANDBOX/state2' XDG_DATA_HOME='$SANDBOX/data2' XDG_CACHE_HOME='$SANDBOX/cache' \
+AGORA_HOME='$SANDBOX/plaza2' ZAI_API_KEY='$OC_KEY' AGORAD_SCRIPT='/nonexistent/t2-no-resurrect' \
 '$OC_BIN' serve --service --hostname 127.0.0.1 --port 0 > '$SANDBOX/serve2.log' 2>&1"
 for i in $(seq 1 60); do [ -f "$SANDBOX/state2/opencode/service.json" ] && break; sleep 0.5; done
-python3 -c "import json;print(json.load(open('$SANDBOX/state2/opencode/service.json'))['pid'])" > "$PID2"
 python3 - "$SANDBOX/state2/opencode/service.json" <<'PY' || exit 1
 import base64, json, sys, time, urllib.request
 sj = json.load(open(sys.argv[1]))
@@ -158,16 +145,22 @@ sys.exit("serve2 30s 未就绪")
 PY
 note "serve#2 就绪（plaza2 空仓）"
 
-# ---- 7) 七例场景（python 驱动：注入/结算/工具面与盘面断言）----
-python3 -u - "$SANDBOX" "$WORK" "$REPO" "$AD_PORT" "$ROOT_TOKEN" \
-  "$SANDBOX/state/opencode/service.json" "$SANDBOX/state2/opencode/service.json" "$STAMP" <<'PY'
-import base64, json, os, sys, time, urllib.request
+# ---- 6) 七例场景（python 驱动：注入/结算/工具面＋盘面＋v4 服务面断言）----
+python3 -u - "$SANDBOX" "$WORK" "$REPO" "$STAMP" <<'PY'
+import base64, json, os, subprocess, sys, time, urllib.request
+from pathlib import Path
 
-SANDBOX, WORK, REPO, AD_PORT, ROOT, SVC1, SVC2, STAMP = sys.argv[1:9]
+SANDBOX, WORK, REPO, STAMP = sys.argv[1:5]
+sys.path.insert(0, REPO)
+from agorad.client_v4 import ClientV4, ClientV4Error, discover  # noqa: E402
+
+PLAZA = f"{SANDBOX}/plaza"
+SVC1 = f"{SANDBOX}/state/opencode/service.json"
+SVC2 = f"{SANDBOX}/state2/opencode/service.json"
 FAIL = []
 
 def check(cond, name):
-    print(("PASS " if cond else "FAIL ") + name)
+    print(("PASS " if cond else "FAIL ") + name, flush=True)
     if not cond:
         FAIL.append(name)
     return cond
@@ -184,11 +177,34 @@ def api(base, auth, p, obj=None):
     with urllib.request.urlopen(req, timeout=30) as r:
         return json.loads(r.read() or b"{}")
 
-def agora(p, obj):
-    req = urllib.request.Request(f"http://127.0.0.1:{AD_PORT}" + p, data=json.dumps(obj).encode(),
-        headers={"X-Agora-Token": ROOT, "Content-Type": "application/json"}, method="POST")
-    with urllib.request.urlopen(req, timeout=30) as r:
-        return json.loads(r.read() or b"{}")
+CLI = ClientV4(discover(PLAZA)["base_url"], discover(PLAZA)["token"])
+
+def v4(resource, action, params=None, op=None):
+    return CLI.call(resource, action, params or {},
+                    operation_id=op or ("t2-" + resource + "-" + action
+                                        + "-" + str(time.time_ns())))
+
+def v4_err(resource, action, params=None, token=None, sid=None, op=None):
+    try:
+        CLI.call(resource, action, params or {}, token=token, session_id=sid,
+                 operation_id=op or ("t2-" + str(time.time_ns())))
+    except ClientV4Error as e:
+        return e.status, e.code
+    return None, None
+
+def worker_token_of(tid):
+    """bootstrap 目录 glob（TaskResource 无 worker_sid：sid 取目录段）。"""
+    root = Path(PLAZA) / "bootstrap" / ("pr-worker-" + tid)
+    dl = time.time() + 30
+    while time.time() < dl:
+        if root.is_dir():
+            for sess in sorted(root.iterdir()):
+                for sd in sorted(sess.iterdir()):
+                    tok = sd / "credential.token"
+                    if tok.is_file():
+                        return sess.name, tok.read_text().strip(), sd
+        time.sleep(1)
+    raise SystemExit(f"worker bootstrap 缺席: {root}")
 
 def new_session(base, auth, cwd):
     sid = api(base, auth, "/session", {})["data"]["id"]
@@ -216,7 +232,7 @@ def tool_parts(msgs, needle):
 
 def drive(base, auth, sid, prompt, needle, tries=2, timeout=120):
     """注入→等目标工具部件到终态（completed/error）即返回，不等整回合 idle——
-    模型事后自发续作（BOOT 契约回执等）不应阻塞断言；未触工具则加压重试（随机性处置）。"""
+    模型事后自发续作不应阻塞断言；未触工具则加压重试（随机性处置）。"""
     parts, n = [], 0
     for n in range(1, tries + 1):
         text = prompt if n == 1 else f"必须现在就调用指定工具完成上一个请求，只做这一件事，不要回答文字：{prompt}"
@@ -245,41 +261,71 @@ B1, A1 = oc(SVC1)
 B2, A2 = oc(SVC2)
 PLAIN = f"{WORK}/plain"
 
-# —— S1 无凭据拒：git 仓目标（豁免根外）＋无凭据 → 拒＋派发引导 ——
+# —— v4 缺省 enforce off（对齐 agorad/application/system.py 缺省）＋场景前显式置 on ——
+st = v4("system", "status")["result"]
+check(st["enforce"]["value"] is False and st["enforce"]["source"] == "default",
+      "v4 缺省 enforce off（system.status value=false source=default） # Req: F1")
+ev0 = st["config_version"]
+v4("system", "set_enforce", {"on": True, "expected_version": ev0}, op="t2-on")
+
+# —— S1 无凭据拒：git 仓目标（豁免根外）→ root.json 解析命中＝主会话直改拒＋派发引导 ——
 main = new_session(B1, A1, PLAIN)
-deny_case("S1 无凭据拒", B1, A1, main,
+deny_case("S1 git 仓直改拒", B1, A1, main,
           f"Use the write tool to create the file {WORK}/denyrepo/s1.md with content exactly: deny1. Do nothing else.",
           "s1.md", "派发", f"{WORK}/denyrepo/s1.md")
 
-# —— S2 持凭据放行：真 dispatch（BOOT/credential 经 session.prompt 进 cred 缓存）→ env 内写放行 ——
-tid = agora("/task_create", {"goal": "t2 e2e allow", "project_dir": f"{WORK}/proj",
-                             "verify_pending": True})["task"]
-agora("/task_dispatch", {"task": tid})
-row = agora("/board", {"task": tid})["task"]
-env_dir = row.get("env_dir") or ""
-worker = row.get("worker_sid") or ""
-check(bool(env_dir) and bool(worker) and os.path.isdir(env_dir)
-      and row["state"] in ("dispatched", "running"),
-      "S2 dispatch 登记（env_dir＋worker_sid＋状态飞行中） # Req: F1")
-cred_in = False
+# —— S2 持凭据放行：真 dispatch（v4 全链）→ env 内写放行 ——
+t = v4("task", "create", {"goal": "t2 e2e allow",
+                          "execution": {"project_dir": f"{WORK}/proj"}},
+       op="t2-create")["result"]
+tid = t["id"]
+d = v4("task", "dispatch", {"task_id": tid,
+                            "expected_version": t["version"]}, op="t2-dispatch")
+check(d["ok"] is True and d["result"]["task"]["state"] == "dispatched"
+      and d["result"]["run"]["name"] == "dispatch",
+      "S2 dispatch 登记（v4 信封 task dispatched＋run dispatch） # Req: F1")
+wsid, wtok, wdir = worker_token_of(tid)
+env_dir = None
 for _ in range(30):
-    for m in api(B1, A1, f"/session/{worker}/message")["data"]:
-        if m.get("type") == "user" and "[agora] credential" in str(m.get("text", "")):
-            cred_in = True
-    if cred_in:
+    out = os.popen(f"git -C {WORK}/proj worktree list --porcelain").read()
+    wts = [ln.split(" ", 1)[1] for ln in out.splitlines() if ln.startswith("worktree ")]
+    extra = [w for w in wts if w.rstrip("/") != os.path.realpath(f"{WORK}/proj")]
+    if extra:
+        env_dir = extra[0]
         break
     time.sleep(1)
-check(cred_in, "S2 credential 消息抵达 worker 会话 # Req: F1")
-parts, n = drive(B1, A1, worker, f"Use the write tool to create the file {env_dir}/note.md with content exactly: allow-s2. Do nothing else.", "note.md")
-check(any(p["status"] == "completed" for p in parts)
-      and os.path.exists(f"{env_dir}/note.md")
-      and open(f"{env_dir}/note.md").read().strip() == "allow-s2",
-      f"S2 持凭据 cwd∈env 写放行（文件落盘内容相符；驱动轮数={n}） # Req: F1")
-row = agora("/board", {"task": tid})
-check(row["task"]["state"] in ("dispatched", "running")
-      and any(e.get("event") == "task_created" for e in row["events"])
-      and any(e.get("event") == "dispatched" for e in row["events"]),
-      "S2 agorad 侧断言（任务行＋审计事件链） # Req: F1")
+b = v4("session", "get", {"principal_id": "pr-worker-" + tid})["result"]
+check(bool(env_dir) and bool(wsid) and os.path.isdir(env_dir)
+      and b.get("session_id") == wsid and b.get("active") is True,
+      "S2 env worktree＋bootstrap worker 牌＋绑定 active（v4 效果面） # Req: F1")
+msgs = api(B1, A1, f"/session/{wsid}/message")["data"]
+boot = [m for m in msgs if m.get("type") == "user"
+        and str(m.get("text", "")).strip() == "agora-dispatch-boot"]
+check(bool(boot) and not (wdir / "credential.json").exists()
+      and (wdir / "credential.token").is_file(),
+      "S2 裸 boot 标记＋指针已消费＋credential.token 在盘（v4 双态 boot 前件） # Req: F1")
+instr = (f"[agora] task {tid} instructions from dispatcher: Use the write "
+         f"tool to create the file {env_dir}/note.md with content exactly: "
+         f"allow-s2. Do nothing else.")
+v4("message", "create", {"channel": "task", "kind": "note", "task_id": tid,
+                         "body": instr}, op="t2-instr")
+parts, n = [], 0
+dl = time.time() + 300
+note_done = False
+while time.time() < dl and not note_done:
+    if os.path.exists(f"{env_dir}/note.md") and \
+            open(f"{env_dir}/note.md").read().strip() == "allow-s2":
+        note_done = True
+        break
+    time.sleep(2)
+check(note_done,
+      f"S2 持凭据 cwd∈env 写放行（文件落盘内容相符；等待 {300 - max(0, dl - time.time()):.0f}s 内） # Req: F1")
+row = v4("task", "get", {"task_id": tid})["result"]
+hist = [h["state"] for h in v4("task", "history",
+                               {"task_id": tid})["result"]["versions"]]
+check(row["state"] in ("dispatched", "running")
+      and "todo" in hist and "dispatched" in hist,
+      f"S2 服务面断言（任务行＋history 版本链 {hist}） # Req: F1")
 
 # —— S3 豁免三例 ——
 parts, n = drive(B1, A1, main, f"Use the write tool to create the file {PLAIN}/s3a.md with content exactly: allow3a. Do nothing else.", "s3a.md")
@@ -288,13 +334,21 @@ check(any(p["status"] == "completed" for p in parts) and os.path.exists(f"{PLAIN
 parts, n = drive(B1, A1, main, f"Use the write tool to create the file {SANDBOX}/tmprepo/s3b.md with content exactly: allow3b. Do nothing else.", "s3b.md")
 check(any(p["status"] == "completed" for p in parts) and os.path.exists(f"{SANDBOX}/tmprepo/s3b.md"),
       f"S3b 临时目录 /tmp/opencode 豁免（git 仓亦放）→放行（驱动轮数={n}） # Req: F1")
-agora("/enforce", {"on": False})
+ev1 = v4("system", "status")["result"]
+v4("system", "set_enforce", {"on": False,
+                             "expected_version": ev1["config_version"]},
+   op="t2-off")
 parts, n = drive(B1, A1, main, f"Use the write tool to create the file {WORK}/offrepo/s3c.md with content exactly: allow3c. Do nothing else.", "s3c.md")
 check(any(p["status"] == "completed" for p in parts) and os.path.exists(f"{WORK}/offrepo/s3c.md"),
       f"S3c enforce off 豁免→放行（驱动轮数={n}） # Req: F1")
-agora("/enforce", {"on": True})
-ev = open(f"{SANDBOX}/plaza/events.jsonl").read()
-check("enforce_off" in ev and "enforce_on" in ev, "S3c enforce 开/关均有审计行 # Req: F1")
+ev2 = v4("system", "set_enforce", {"on": True,
+                                   "expected_version": v4("system", "status")[
+                                       "result"]["config_version"]},
+         op="t2-on2")
+st = v4("system", "status")["result"]
+check(ev2["result"]["enforce"] is True and st["enforce"]["value"] is True
+      and st["enforce"]["source"] == "system_set_enforce",
+      "S3c enforce 开/关均经 system.set_enforce 翻面（v4 审计面） # Req: F1")
 
 # —— S4 自身仓不豁免：写 opencode-agora 仓自身 → 拒（自食狗粮）——
 deny_case("S4 自身仓不豁免", B1, A1, main,
@@ -308,33 +362,41 @@ hit = any(p["status"] == "error" and "派发" in p["text"] and "resetLift" in p[
 check(bool(parts) and hit and not os.path.exists(f"{WORK}/denyrepo/s5.md"),
       f"S5 服务停机默认拒＋lift 线索（驱动轮数={n}） # Req: F1")
 
-# —— S6 账本读面：F27 主会话例开放 state/messages；events/wiki 裸读开放 ——
-parts, n = drive(B1, A1, main, f"Use the read tool to read the file {SANDBOX}/plaza/state/tasks.jsonl. Do nothing else.", "tasks.jsonl")
+# —— S6 账本读面（v4＝state/journal.git）：root 主会话例外直读开放 ——
+parts, n = drive(B1, A1, main, f"Use the read tool to read the file {PLAZA}/state/journal.git/HEAD. Do nothing else.", "journal.git")
 check(bool(parts) and all(p["status"] != "error" or "账本面" not in p["text"] for p in parts),
-      f"S6a tasks.jsonl 主会话直读开放（F27 not_worker 例；驱动轮数={n}） # Req: F27")
-parts, n = drive(B1, A1, main, f"Use the read tool to read the file {SANDBOX}/plaza/state/messages/00000001.md. Do nothing else.", "00000001.md")
+      f"S6a state/journal.git 主会话直读开放（root 例外；驱动轮数={n}） # Req: F27")
+parts, n = drive(B1, A1, main, f"Use the read tool to read the file {PLAZA}/state/journal.git/config. Do nothing else.", "journal.git/config")
 check(bool(parts) and all(p["status"] != "error" or "账本面" not in p["text"] for p in parts),
-      f"S6b messages 主会话直读开放（F27 not_worker 例；驱动轮数={n}） # Req: F27")
-parts, n = drive(B1, A1, main, f"Use the read tool to read the file {SANDBOX}/plaza/events.jsonl. Do nothing else.", "events.jsonl")
-check(bool(parts) and all(p["status"] != "error" or "账本面" not in p["text"] for p in parts),
-      f"S6c events.jsonl 裸读开放（驱动轮数={n}） # Req: F1")
-parts, n = drive(B1, A1, main, f"Use the read tool to read the file {SANDBOX}/plaza/wiki/p.md. Do nothing else.", "wiki/p.md")
-check(bool(parts) and all(p["status"] != "error" or "账本面" not in p["text"] for p in parts),
-      f"S6d wiki 裸读开放（驱动轮数={n}） # Req: F1")
+      f"S6b state 账本子树直读开放（v4＝journal.git；驱动轮数={n}） # Req: F27")
 
 # —— S7 bash 不拦（接受面）：bash 直写 git 仓主检出不被拦，记录在案 ——
 parts, n = drive(B1, A1, main, f"Use the bash tool to run exactly this command: echo allow-7 > {WORK}/denyrepo/s7.md. Do nothing else.", "s7.md")
 check(any(p["status"] == "completed" for p in parts) and os.path.exists(f"{WORK}/denyrepo/s7.md"),
       f"S7 bash 直写主检出不拦（接受面记录在案；驱动轮数={n}） # Req: F1")
 
-# —— 收尾：任务取消级联（env 回收）＋会话删除 ——
-agora("/task_cancel", {"task": tid, "force": True})  # F28：worker 回合可仍在 busy，收尾强杀由测试显式确认
-time.sleep(1)
-check(not os.path.exists(env_dir), "收尾 task_cancel 级联回收任务 env # Req: F1")
-for sid, b, a in ((main, B1, A1), (worker, B1, A1), (s5, B2, A2)):
+# —— 收尾：任务取消（v4 无 env 回收——断言 cancelled 态）＋env 机械清场
+#    （v4 closed/cancelled 均不回收 env，归 P4B——驱动侧清场让残留断言测净态）
+#    ＋会话删除 ——
+row = v4("task", "get", {"task_id": tid})["result"]
+v4("task", "cancel", {"task_id": tid, "expected_version": row["version"],
+                      "force": True}, op="t2-cancel")
+row = v4("task", "get", {"task_id": tid})["result"]
+check(row["state"] == "cancelled",
+      f"收尾 task_cancel force（state={row['state']}；v4 无 env 回收归 P4B） # Req: F1")
+if env_dir and os.path.isdir(env_dir):
+    subprocess.run(["git", "worktree", "remove", "--force", env_dir],
+                   cwd=f"{WORK}/proj", capture_output=True)
+    brs = subprocess.run(["git", "branch", "--list", "*__wt-*",
+                          "--format=%(refname:short)"], cwd=f"{WORK}/proj",
+                         capture_output=True, text=True).stdout.split()
+    for b in brs:
+        subprocess.run(["git", "branch", "-D", b], cwd=f"{WORK}/proj",
+                       capture_output=True)
+for sid, b_, a_ in ((main, B1, A1), (wsid, B1, A1), (s5, B2, A2)):
     try:
-        req = urllib.request.Request(b + "/api/session/" + sid,
-                                     headers={"Authorization": a}, method="DELETE")
+        req = urllib.request.Request(b_ + "/api/session/" + sid,
+                                     headers={"Authorization": a_}, method="DELETE")
         urllib.request.urlopen(req, timeout=10)
     except Exception:
         pass
@@ -344,14 +406,16 @@ sys.exit(1 if FAIL else 0)
 PY
 RC=$?
 
-# ---- 8) 停（先行显式清理，残留断言才测得到净态；EXIT trap 兜底幂等）----
+# ---- 7) 停（先行显式清理，残留断言才测得到净态；EXIT trap 兜底幂等）----
 tmux kill-session -t "$S1_NAME" 2>/dev/null
 tmux kill-session -t "$S2_NAME" 2>/dev/null
 tmux kill-session -t "$AD_NAME" 2>/dev/null
-for f in "$PID1" "$PID2" "$PIDA"; do [ -f "$f" ] && kill "$(cat "$f")" 2>/dev/null; done
+kill_from_json "$SANDBOX/state/opencode/service.json"
+kill_from_json "$SANDBOX/state2/opencode/service.json"
+kill_from_json "$SANDBOX/plaza/.agora/service.json"
 sleep 1.5
 
-# ---- 9) 残留断言（进程/会话/worktree/仓面）----
+# ---- 8) 残留断言（进程/会话/仓面）----
 if python3 - "$WORK/proj" <<'PY'
 import subprocess, sys
 wt = subprocess.run(["git", "worktree", "list"], cwd=sys.argv[1], capture_output=True, text=True).stdout.strip().splitlines()
