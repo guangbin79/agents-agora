@@ -229,6 +229,11 @@ async function resolveInner(sid: string, cwd: string, port: number | null): Prom
     return { reason: "worker", cred };
   }
   // 主会话回退：root.json 恰五键（零 v3 root.token 回退）；root 牌入缓存附牌。
+  // Req: F406 容器 worker 环境闸：容器只读挂 AGORA_HOME 可达生产 root.json
+  // （提权洞——root 牌即 dangerGate 全放行，DSH_APPROVAL_POLICY=never 下插件
+  // 这道门是唯一护栏），AGORA_WORKER=1 时禁回退、容器 worker 只认 bootstrap
+  // 双态；宿主会话不设此变量，行为不变。
+  if (process.env.AGORA_WORKER === "1") return { reason: "unknown", cred: null };
   // 防降级覆盖（F298 防 role 翻转 v4 镜像）：缓存已有 worker 牌（inject 旧文本
   // 形等）→root.json 回退不得把它覆写成 root。
   if (peekCredentialRole(sid) === "worker") return { reason: "unknown", cred: null };

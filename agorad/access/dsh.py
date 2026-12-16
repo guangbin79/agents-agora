@@ -385,6 +385,7 @@ class Dsh:
                 "-e", "HOME=/work/dsh-home", "-e", "DSH_HOME=/work/dsh-home",
                 "-e", "AGORA_HOME=/work/agora-home",
                 "-e", "AGORAD_SCRIPT=/dev/null",
+                "-e", "AGORA_WORKER=1",  # Req: F406 容器 worker 环境闸（root 回退禁）
                 "-e", "DSH_PERMISSION_MODE=danger-full-access",
                 "-e", "DSH_APPROVAL_POLICY=never",
                 "-v", f"{self.repo_root}:/work/repo:ro",

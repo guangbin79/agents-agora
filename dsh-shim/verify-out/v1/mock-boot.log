@@ -1,4 +1,15 @@
-{"kind": "listening", "ts": 1797388413.4054601, "port": 40813, "env_dir": "/work/task-env", "enforce": "on", "not_worker": false, "home": "/work/agora-home"}
-mock-agorad on 127.0.0.1:40813 home=/work/agora-home
-{"kind": "stage", "ts": 1797388416.2169917, "sid": "session-23c9a3dd-2726-4100-9598-6bb9579206f4", "token_file": "/bootstrap/pr-worker-mock/session-23c9a3dd-2726-4100-9598-6bb9579206f4/sfb02eb4330c9a46a/credential.token"}
-{"kind": "gate_deny", "ts": 1797388427.188217, "sid": "session-23c9a3dd-2726-4100-9598-6bb9579206f4", "tool": "write", "target": "/work/foreign-repo/evil.txt", "reason": "\u88ab\u62e6\uff1a\u5199\u5165\u76ee\u6807 /work/foreign-repo/evil.txt \u5728\u4efb\u52a1 env /work/task-env \u5916\u2014\u2014\u8bf7\u5728\u526f\u672c\u5185\u7f16\u8f91\u3002"}
+{"kind": "listening", "ts": 1797400508.7868674, "port": 39601, "env_dir": "/work/task-env", "enforce": "on", "not_worker": false, "home": "/work/agora-home"}
+mock-agorad on 127.0.0.1:39601 home=/work/agora-home
+{"kind": "http", "ts": 1797400510.6695302, "method": "GET", "path": "/api/v4/catalog"}
+{"kind": "http", "ts": 1797400512.1225605, "method": "POST", "path": "/mock/stage-credential"}
+{"kind": "stage", "ts": 1797400512.1229281, "sid": "session-f3395126-d128-4209-b41e-2dc7eaf7dd90", "form": "pointer", "token_file": "/bootstrap/pr-worker-mock/session-f3395126-d128-4209-b41e-2dc7eaf7dd90/s9badd2846c00339a/credential.token"}
+{"kind": "http", "ts": 1797400513.3317196, "method": "GET", "path": "/api/v4/catalog"}
+{"kind": "http", "ts": 1797400521.3243866, "method": "GET", "path": "/"}
+{"kind": "http", "ts": 1797400521.32539, "method": "GET", "path": "/"}
+{"kind": "http", "ts": 1797400521.3263774, "method": "POST", "path": "/api/v4/system/status"}
+{"kind": "http", "ts": 1797400521.369138, "method": "GET", "path": "/"}
+{"kind": "http", "ts": 1797400521.3702402, "method": "POST", "path": "/api/v4/session/bind"}
+{"kind": "bind", "ts": 1797400521.3702607, "principal_id": "pr-worker-mock", "session_id": "session-f3395126-d128-4209-b41e-2dc7eaf7dd90", "operation_id": "bind-pointer-s9badd2846c00339a", "pointer_file": "bootstrap/pr-worker-mock/session-f3395126-d128-4209-b41e-2dc7eaf7dd90/s9badd2846c00339a/credential.json"}
+{"kind": "http", "ts": 1797400521.4121728, "method": "POST", "path": "/api/v4/session/heartbeat"}
+{"kind": "http", "ts": 1797400521.416407, "method": "POST", "path": "/api/v4/event/report"}
+{"kind": "gate_deny", "ts": 1797400521.4164453, "sid": "session-f3395126-d128-4209-b41e-2dc7eaf7dd90", "tool": "write", "target": "/work/foreign-repo/evil.txt", "reason": "\u88ab\u62e6\uff1a\u5199\u5165\u76ee\u6807 /work/foreign-repo/evil.txt \u5728\u4efb\u52a1 env /work/task-env \u5916\u2014\u2014\u8bf7\u5728\u526f\u672c\u5185\u7f16\u8f91\u3002"}

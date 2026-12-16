@@ -106,6 +106,16 @@ class PyprojectContractTest(unittest.TestCase):
                 if path.startswith(prefix):
                     self.assertIn(f"include {path}", mf, path)
 
+    def test_dsh_shim_packaged(self):  # Req: F406
+        """dsh-shim 容器载荷入打包面（pyproject 数据清单＋MANIFEST.in sdist
+        同源双锁）：patch 挂载点（agorad/access/dsh.py 钉 /work/repo/dsh-shim/
+        cordis.worker.yml）＋shim 源（相对导入 ../agora-plugin/core/* 同布局
+        可解析）。防装包后容器 worker 必断的打包盲点。"""
+        mf = (REPO / "MANIFEST.in").read_text(encoding="utf-8")
+        for path in ("dsh-shim/agora-shim.ts", "dsh-shim/cordis.worker.yml"):
+            self.assertIn(f'"{path}"', self.text)
+            self.assertIn(f"include {path}", mf)
+
     def test_version_attr(self):
         self.assertIn('attr = "agorad.main._VERSION"', self.text)
 

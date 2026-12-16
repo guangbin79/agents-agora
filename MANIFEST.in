@@ -7,4 +7,6 @@ exclude agora-plugin/*.test.ts
 exclude agora-plugin/core/*.test.ts
 prune agora-plugin/tests
 include agora-plugin/tests/httpstub.ts
+include dsh-shim/agora-shim.ts
+include dsh-shim/cordis.worker.yml
 recursive-include skills *

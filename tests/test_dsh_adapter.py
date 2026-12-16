@@ -235,6 +235,14 @@ class TestDshAdapter(unittest.TestCase):
         self.assertIn("/work/agora-home", targets)
         self.assertIn("/work/dsh-home", targets)
 
+    def test_create_argv_carries_worker_env_gate(self):  # Req: F406
+        """容器 worker 环境闸：docker argv 携 -e AGORA_WORKER=1——容器只读挂
+        AGORA_HOME 可达生产 root.json（提权洞面），worker 侧必须禁 root 回退。"""
+        self.dsh.create(str(self.env_dir), "boot")
+        argv = self._proc().argv
+        self.assertIn("AGORA_WORKER=1", argv)
+        self.assertEqual(argv[argv.index("AGORA_WORKER=1") - 1], "-e")
+
     def test_create_waits_initialize_receipt_before_prompt(self):
         """RC 实证口径：prompt 先于 initialize 应答＝协议拒（竞发被
         「SDK server is not initialized」打回）——适配器必须串行等待。"""

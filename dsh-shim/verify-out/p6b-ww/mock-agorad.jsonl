@@ -1,1 +1,9 @@
-{"kind": "listening", "ts": 1797388490.084055, "port": 42553, "env_dir": "/work/task-env", "enforce": "on", "not_worker": false, "home": "/work/agora-home"}
+{"kind": "listening", "ts": 1797400589.6539106, "port": 40167, "env_dir": "/work/task-env", "enforce": "on", "not_worker": false, "home": "/work/agora-home"}
+{"kind": "http", "ts": 1797400591.5654018, "method": "GET", "path": "/api/v4/catalog"}
+{"kind": "http", "ts": 1797400593.5484114, "method": "GET", "path": "/"}
+{"kind": "http", "ts": 1797400593.5493941, "method": "GET", "path": "/"}
+{"kind": "http", "ts": 1797400593.55053, "method": "POST", "path": "/api/v4/system/status"}
+{"kind": "http", "ts": 1797400593.5922039, "method": "GET", "path": "/"}
+{"kind": "http", "ts": 1797400600.9092362, "method": "GET", "path": "/"}
+{"kind": "http", "ts": 1797400600.911104, "method": "POST", "path": "/api/v4/system/status"}
+{"kind": "http", "ts": 1797400600.9122136, "method": "GET", "path": "/"}

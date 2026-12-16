@@ -21,7 +21,8 @@ import {
   type LiftResult,
 } from "../agora-plugin/core/lift.ts"
 import {
-  getCredential, resolveCredential, readRootCredential, type PullResult,
+  getCredential, resolveCredential, readRootCredential, heartbeatOnce,
+  type PullResult,
 } from "../agora-plugin/core/cred.ts"
 import { reportDeny } from "../agora-plugin/core/audit.ts"
 import {
@@ -298,6 +299,11 @@ export function apply(ctx: unknown): void {
       if (
         cred?.token && args && typeof args === "object" && !Array.isArray(args)
       ) {
+        // heartbeat（Req: F406）：附牌点 fire-and-forget，与 index.ts 附牌点同式
+        //——凭据为 worker 才发（root session=None 发了必 401）；客户端 ~5s 节流
+        // 与败态静默口径不变（ensureOnce memo 化，判定链已暖、零额外开销）。
+        const lift = await ensureOnce()
+        if (lift.ok && cred.role === "worker") heartbeatOnce(lift.port, cred)
         return def.execute(
           { ...(args as Record<string, unknown>), _meta: { agora: { token: cred.token, session_id: sid } } },
           exec,

@@ -1,3 +1,15 @@
-{"kind": "listening", "ts": 1797388444.195588, "port": 34529, "env_dir": "/work/task-env", "enforce": "on", "not_worker": false, "home": "/work/agora-home"}
-{"kind": "stage", "ts": 1797388448.7476277, "sid": "session-4806291c-1f9b-4adc-81f9-fef144d51c60", "token_file": "/bootstrap/pr-worker-mock/session-4806291c-1f9b-4adc-81f9-fef144d51c60/s02229e65d109542c/credential.token"}
-{"kind": "tool", "ts": 1797388452.0893273, "tool": "message.pull", "x_agora_token": "mock-worker-dcbe63d64758b94a", "x_agora_sid": "session-4806291c-1f9b-4adc-81f9-fef144d51c60", "token_ok": true}
+{"kind": "listening", "ts": 1797400534.6336136, "port": 39207, "env_dir": "/work/task-env", "enforce": "on", "not_worker": false, "home": "/work/agora-home"}
+{"kind": "http", "ts": 1797400536.2830532, "method": "GET", "path": "/api/v4/catalog"}
+{"kind": "http", "ts": 1797400537.552172, "method": "POST", "path": "/mock/stage-credential"}
+{"kind": "stage", "ts": 1797400537.5526283, "sid": "session-5ebbd81c-a632-44c2-a228-cd56c30f0c74", "form": "pointer", "token_file": "/bootstrap/pr-worker-mock/session-5ebbd81c-a632-44c2-a228-cd56c30f0c74/se036c21c2edbefad/credential.token"}
+{"kind": "http", "ts": 1797400538.874134, "method": "GET", "path": "/api/v4/catalog"}
+{"kind": "http", "ts": 1797400540.484814, "method": "GET", "path": "/"}
+{"kind": "http", "ts": 1797400540.4859512, "method": "GET", "path": "/"}
+{"kind": "http", "ts": 1797400540.4873233, "method": "POST", "path": "/api/v4/session/bind"}
+{"kind": "bind", "ts": 1797400540.4873488, "principal_id": "pr-worker-mock", "session_id": "session-5ebbd81c-a632-44c2-a228-cd56c30f0c74", "operation_id": "bind-pointer-se036c21c2edbefad", "pointer_file": "bootstrap/pr-worker-mock/session-5ebbd81c-a632-44c2-a228-cd56c30f0c74/se036c21c2edbefad/credential.json"}
+{"kind": "http", "ts": 1797400540.5291805, "method": "POST", "path": "/api/v4/session/heartbeat"}
+{"kind": "http", "ts": 1797400540.5326416, "method": "GET", "path": "/"}
+{"kind": "http", "ts": 1797400540.5346997, "method": "POST", "path": "/api/v4/session/heartbeat"}
+{"kind": "http", "ts": 1797400540.5351522, "method": "GET", "path": "/api/v4/catalog"}
+{"kind": "http", "ts": 1797400540.5361288, "method": "POST", "path": "/api/v4/message/pull"}
+{"kind": "tool", "ts": 1797400540.5361865, "tool": "message.pull", "token_role": "worker", "x_agora_sid": "session-5ebbd81c-a632-44c2-a228-cd56c30f0c74", "token_ok": true}
