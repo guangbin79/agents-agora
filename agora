@@ -938,10 +938,19 @@ def _rel_row(kind, x, y, why):
 
 def upsert_relations(relations, rows):
     """结构化关系 upsert（F401 纯函数，upsert_relation 的 plan 面替身）：
-    content 现值＋CLI 行列表，同无序对只留新行（新行替换旧行）。"""
-    drop = {_rel_pair(r) for r in (_rel_row(k, x, y, w) for x, k, y, w in rows)}
+    content 现值＋CLI 行列表，同无序对只留新行（新行替换旧行）；批量行
+    间去重（完全同形行只留一条——服务端仅 after 查重复边）。"""
+    new = [_rel_row(k, x, y, w) for x, k, y, w in rows]
+    drop = {_rel_pair(r) for r in new}
     kept = [r for r in relations if _rel_pair(r) not in drop]
-    return kept + [_rel_row(k, x, y, w) for x, k, y, w in rows]
+    out, seen = kept, {json.dumps(r, sort_keys=True, ensure_ascii=False)
+                       for r in kept}
+    for r in new:
+        k = json.dumps(r, sort_keys=True, ensure_ascii=False)
+        if k not in seen:
+            seen.add(k)
+            out.append(r)
+    return out
 
 
 def _note_item(line):
@@ -1616,15 +1625,19 @@ def run_orch_review(a):
         return 1
     sheet = content_sheet(row["content"], tmap)
     vt = {}
-    for tid in sorted(set(tmap.values())):  # task.get 明细投影（缺→None 行写 ?）
+    for tid in sorted(set(tmap.values())):  # task.get 明细投影
         try:
             r = _call4(client, "task", "get", {"task_id": tid})
             vt[tid] = {"state": r.get("state"),
                        "created_ms": r.get("created_at_ms"),
                        "updated_ms": r.get("updated_at_ms"),
                        "delivery": r.get("delivery") or {}}
-        except (Fail, Transient):
-            vt[tid] = None
+        except Transient:
+            raise  # 服务不可达不折 ?——复盘要新鲜数据，重跑即是
+        except Fail as e:
+            if getattr(e, "status", None) != 404:
+                raise
+            vt[tid] = None  # 任务已删→行写 ?（缺席语义，B3 裁决收窄）
     m = review_model(sheet, vt, time.time())
     print(json.dumps(m, ensure_ascii=False) if a.json else render_review(m))
     if a.note:
@@ -1637,31 +1650,7 @@ def run_orch_review(a):
     return 0
 
 
-# --- apply（F245）：照单落账（顶层子命令——orch 族不碰账本的硬不变量，设计 §5.11） ---
-
-def topo_order(sheet, labels):
-    """labels 在依赖∪串行图上的拓扑序（只看两端都在子集内的边）；并列取
-    label 小的先（确定性）；成环 → ValueError（CLI 路径先经 lint E4 拦下）。"""
-    want = set(labels)
-    indeg, succ = {}, {}
-    for x, y in order_edges(sheet):
-        if x in want and y in want:
-            succ.setdefault(x, []).append(y)
-            indeg[y] = indeg.get(y, 0) + 1
-    q = sorted(lb for lb in want if not indeg.get(lb))
-    out = []
-    while q:
-        n = q.pop(0)
-        out.append(n)
-        for y in succ.get(n, ()):
-            indeg[y] -= 1
-            if not indeg[y]:
-                q.append(y)
-        q.sort()
-    if len(out) != len(want):
-        raise ValueError("E4: 依赖/串行关系成环，不能排序")
-    return out
-
+# --- apply（F245→F401）：照 plan 落账（顶层子命令——orch 族不碰账本的硬不变量，设计 §5.11） ---
 
 def intended_after(sheet, label):
     """恰有一个「依赖」前驱时返回该前驱 label（after 只在单前驱时下发，
@@ -1726,11 +1715,38 @@ def _only_labels(raw):
     return scope
 
 
+def _after_order(sheet, todo):
+    """dry-run 落账序（F401 评审环 B1 修复）：只看「依赖」边（server
+    _pred_map/_topo_order 同源——串行不建边不参与环、不入序），ready 按
+    label 升序确定性出队；after 成环 Fail（服务端 create/update 已拒，
+    此为纯函数自守）。"""
+    want = set(todo)
+    indeg, succ = {}, {}
+    for r in sheet["relations"]:
+        if r["kind"] == "依赖" and r["a"] in want and r["b"] in want:
+            succ.setdefault(r["a"], []).append(r["b"])
+            indeg[r["b"]] = indeg.get(r["b"], 0) + 1
+    heap = sorted(lb for lb in want if not indeg.get(lb))
+    out = []
+    while heap:
+        n = heap.pop(0)
+        out.append(n)
+        for m in succ.get(n, ()):
+            indeg[m] -= 1
+            if not indeg[m]:
+                heap.append(m)
+        heap.sort()
+    if len(out) != len(want):
+        raise Fail("after 依赖图成环——服务端 plan.apply 亦拒")
+    return out
+
+
 def apply_plan_rows(row, only):
     """dry-run 纯函数（F401，零服务依赖、零 import agorad.application.plan）：
     plan.get 行＋only → 拓扑序落账清单 [{label,status,after,group,model,
-    verify,paths}]。after＝依赖前驱 label（已绑定投影成 tid——与 plan.apply
-    服务端 reuse∪本 UoW 解析同形）。"""
+    verify,paths}]。排序与 after 解析均只看「依赖」边——与 plan.apply
+    服务端解析同形（串行不入图）；after＝依赖前驱 label（已绑定投影成
+    tid——与服务端 reuse∪本 UoW 解析同形）。"""
     sheet = content_sheet(row["content"],
                           (row.get("application") or {}).get("task_map"))
     tids = {t["label"]: t["tid"] for t in sheet["tasks"]}
@@ -1740,7 +1756,7 @@ def apply_plan_rows(row, only):
     if bad:
         raise Fail(f"plan 内无此 task label: {', '.join(bad)}")
     todo = [lb for lb in scope if not tids[lb]]
-    order = topo_order(sheet, todo)
+    order = _after_order(sheet, todo)
     rows = []
     for lb in order:
         t = next(x for x in sheet["tasks"] if x["label"] == lb)
@@ -1765,13 +1781,15 @@ def run_apply(a):
     row = _plan_get(client, pid)
     if not row["content"]["tasks"]:
         raise Fail(f"plan 无 task: {pid}")
+    try:  # 串行成环等 server-valid 形状下 wave_map 会 ValueError——提示降级
+        pending = plan_model(content_sheet(row["content"]), 0)["pending"]
+    except (ValueError, KeyError):
+        pending = 0
+    if pending:  # 两种模式都提示（A1 ambiguous 裁决：不拦，orch plan 是裁定面）
+        print(f"注意: 有 {pending} 对待判任务对（orch plan 查看与裁定）",
+              file=sys.stderr)
     if not a.apply:
         rows = apply_plan_rows(row, only)
-        pending = plan_model(content_sheet(row["content"]),
-                             0)["pending"]
-        if pending:
-            print(f"注意: 有 {pending} 对待判任务对（orch plan 查看与裁定）",
-                  file=sys.stderr)
         if a.json:
             print(json.dumps(rows, ensure_ascii=False))
         else:

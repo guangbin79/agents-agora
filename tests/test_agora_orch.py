@@ -325,6 +325,10 @@ class TestContentConversion(unittest.TestCase):
         rels = agora.upsert_relations(rels, [("alpha", "依赖", "beta", "要用产物")])
         self.assertEqual([r["type"] for r in rels], ["after"])  # 同对只留新行
         self.assertEqual(agora._rel_pair(rels[0]), frozenset(("alpha", "beta")))
+        rels = agora.upsert_relations(rels, [("alpha", "依赖", "beta", "要用产物"),
+                                             ("beta", "串行", "gamma", "x"),
+                                             ("beta", "串行", "gamma", "x")])
+        self.assertEqual(len([r for r in rels if r["type"] == "serial"]), 1)  # 批量行间去重（评审环 B2）
         self.assertEqual(agora._note_item("2026-12-16 10:00 裁决 | 采纳"),
                          {"type": "裁决", "text": "2026-12-16 10:00 采纳"})
         self.assertEqual(agora._note_item("无戳行"),
@@ -403,12 +407,12 @@ class TestPlan(unittest.TestCase):
 
 
 class TestApplyModel(unittest.TestCase):
-    def test_order_intended_after_params(self):  # Req: F245
+    def test_order_intended_after_params(self):  # Req: F245/F401
         dia = ("| a | b | 依赖 | ? |", "| a | c | 依赖 | ? |", "| b | d | 依赖 | ? |", "| c | d | 依赖 | ? |")
         s = agora.parse_sheet(page(rows4(), dia, goals4()))
-        o = agora.topo_order(s, ["d", "c", "b", "a"])
-        self.assertLess(o.index("a"), o.index("b")); self.assertLess(o.index("b"), o.index("d")); self.assertLess(o.index("c"), o.index("d"))
         self.assertEqual((agora.intended_after(s, "b"), agora.intended_after(s, "d"), agora.intended_after(s, "a")), ("a", None, None))
+        o = agora._after_order(s, ["d", "c", "b", "a"])  # 只看依赖边（服务端同源）
+        self.assertEqual(o, ["a", "b", "c", "d"])
         sd = agora.parse_sheet(page(rows4(), dia + ("| a | b | 依赖 | ? |",), goals4()))
         self.assertEqual(agora.intended_after(sd, "b"), "a")  # R1 B3：同种依赖重复行去重，after 不丢
         tmp = Path(tempfile.mkdtemp()); (tmp / "R1").mkdir(); cwd = os.getcwd(); os.chdir(tmp)
@@ -921,13 +925,17 @@ class _LiveStack:
                 time.sleep(0.05)
             if not sj.exists():
                 raise RuntimeError(f"v4 stack 60s 未就绪: {done.get('err')}")
+        except BaseException:  # 启动败→自救（B4 裁决：不留线程/目录残骸）
+            shutil.rmtree(self.home, ignore_errors=True)
+            raise
         finally:
             sv4.make_server_v4 = orig
 
     def close(self):
-        if self._server is not None:
-            self._server.shutdown()  # serve_forever 返回→finally 收净三件
-        self.thread.join(timeout=30)
+        srv, th = self._server, self.thread
+        if srv is not None and th.is_alive():  # serve 已死则 shutdown 会挂死
+            srv.shutdown()  # serve_forever 返回→finally 收净三件
+        th.join(timeout=30)
         shutil.rmtree(self.home, ignore_errors=True)
 
 
@@ -1223,6 +1231,26 @@ class TestOrchOnline(unittest.TestCase):
         notes = plan4(pid)["content"]["notes"]
         self.assertEqual([n["type"] for n in notes].count("复盘"), 1)
         self.assertTrue(any("任务 1" in n["text"] for n in notes))
+
+    def test_apply_serial_cycle_dry_run_matches_server(self):  # Req: F401（评审环 B1）
+        # 串行成环 server-valid（服务端环检只看 after 边）：dry-run 不得
+        # 比服务端更严——预览序与建单序均按 after 图 label 升序。导入面
+        # lint E4/E15 只认 after 链，故先以依赖链导入再经 relate 改串行成环。
+        dirs = self._seed_page_dirs()
+        pid = self._new(rows=ROWS_OK[:2] + (ROWS_OK[2].replace("RepoB", "RepoA"),),
+                        rels=("| alpha | beta | 依赖 | ? |",
+                              "| beta | gamma | 依赖 | ? |"),
+                        goals=GOALS_OK, regress="gamma", repo_dirs=dirs)
+        run_cli4(["orch", "relate", pid, "alpha", "串行", "beta", "?"])
+        run_cli4(["orch", "relate", pid, "beta", "串行", "gamma", "?"])
+        run_cli4(["orch", "relate", pid, "gamma", "串行", "alpha", "?"])
+        p = run_cli4(["apply", pid])
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn("alpha　新建　after=-", p.stdout)  # after 图空→label 序
+        p = run_cli4(["apply", pid, "--apply"])
+        self.assertEqual((p.returncode, p.stderr), (0, ""), p.stdout)
+        app = plan4(pid)["application"]
+        self.assertEqual(sorted(app["task_map"]), ["alpha", "beta", "gamma"])
 
     def test_bind_retired_and_lint_offline(self):  # Req: F401
         self.assertEqual(run_cli4(["orch", "bind", "pl-" + "0" * 16,
