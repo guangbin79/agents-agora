@@ -407,6 +407,7 @@ v2 全新开发，无数据迁移：任务状态从零开始。`~/plaza` wiki �
 - F398 P4A-6b v4 MCP 壳冷启动容忍（2026-12-16，ag-30f4dc） → entries/F398.md
 - F399 P4A-7 OpenCode 插件 v4 凭据与机器动作（2026-12-16，ag-17778b） → entries/F399.md
 - F400 P4A-4b CLI core verbs on client_v4（2026-12-16，ag-58e6c9） → entries/F400.md
+- F401 P4A-4c orch on plan resources and remaining verbs（2026-12-16，ag-153b45） → entries/F401.md
 - F402 P4A-5b TUI parity：board 翻页取全＋escalate 高亮取最新（2026-12-16，ag-7b557c） → entries/F402.md
 - F404 P4A-6c rotate_root 后原子刷新 root descriptor（2026-12-16，ag-d7fd36） → entries/F404.md
 - F405 P4A-6d keep-alive 早错误断连——读体前应答必置 close_connection（2026-12-16，ag-5eba73） → entries/F405.md
