@@ -1093,9 +1093,10 @@ class TestDoctorPage(unittest.TestCase):
 
 
 class TestLoadBoard(unittest.TestCase):
-    def test_three_calls_shape_and_mapping(self):  # Req: F48/F383
-        """恰三次取数：board 一次＋session.list 一次（principal→session
-        映射）＋message.list 一次（system/escalate 单页上限 50）。"""
+    def test_three_calls_shape_and_mapping(self):  # Req: F48/F383/F402
+        """单页时恰三次取数：board 一次（next_page_token 空不续翻）＋
+        session.list 一次（principal→session 映射）＋message.list 一次
+        （system/escalate limit=50 latest=True 最新尾窗）。"""
         c = FakeClient(std_results(
             bindings=[{"principal_id": "pr-root", "session_id": "ses-root",
                        "version": 1}]))
@@ -1104,12 +1105,63 @@ class TestLoadBoard(unittest.TestCase):
             ("task", "list", {"view": "board", "limit": 50}),
             ("session", "list", {}),
             ("message", "list", {"channel": "system", "kind": "escalate",
-                                 "limit": 50})])
+                                 "limit": 50, "latest": True})])
         self.assertEqual(s["chain"], ["t1"])
         self.assertEqual(s["tasks"]["t1"]["state"], "running")
         self.assertEqual(s["sessions"], {"pr-root": "ses-root"})
         self.assertEqual([e["kind"] for e in ev], ["escalate"])
         self.assertEqual(s["buckets"], buckets())
+
+    def test_board_pagination_until_null_summary_first_page(self):  # Req: F402
+        """next_page_token 非空按同形 page_token 续翻至 null；summary
+        （buckets/forest）恒取首页；续页 items 顺次并入 chain/tasks。"""
+        forest = [{"id": t, "children": []} for t in ("p1", "p2", "p3")]
+
+        def board(params):
+            first = params.get("page_token") is None
+            return {"result": {
+                "items": [trow(tid="p1"), trow(tid="p2")] if first
+                else [trow(tid="p3")],
+                "next_page_token": "k1" if first else None,
+                "summary": {"buckets": buckets(active=["p1", "p2", "p3"])
+                            if first else buckets(active=["wrong"]),
+                            "counts": {}, "forest": forest}}}
+
+        c = FakeClient({("task", "list"): board,
+                        ("session", "list"): {"result": {"bindings": []}},
+                        ("message", "list"): {"result": {"items": [],
+                                                         "next_page_token":
+                                                             None}}})
+        s, _ = load_board(c)
+        self.assertEqual(s["chain"], ["p1", "p2", "p3"])
+        self.assertEqual(s["tasks"]["p3"]["id"], "p3")
+        self.assertEqual(s["buckets"],
+                         buckets(active=["p1", "p2", "p3"]))  # 首页 summary
+        self.assertEqual(s["parents"], {"p1": None, "p2": None, "p3": None})
+        walks = [p for r, a, p in c.calls if (r, a) == ("task", "list")]
+        self.assertEqual(walks, [{"view": "board", "limit": 50},
+                                 {"view": "board", "limit": 50,
+                                  "page_token": "k1"}])
+
+    def test_board_pagination_cap_twenty_pages(self):  # Req: F402
+        """token 恒非空也在 20 页上限（1000 任务）截断：恰 20 次 task.list。"""
+        def board(params):
+            n = 0 if params.get("page_token") is None \
+                else int(params["page_token"])
+            return {"result": {"items": [trow(tid=f"c{n}")],
+                               "next_page_token": str(n + 1),
+                               "summary": {"buckets": buckets(),
+                                           "counts": {}, "forest": []}}}
+
+        c = FakeClient({("task", "list"): board,
+                        ("session", "list"): {"result": {"bindings": []}},
+                        ("message", "list"): {"result": {"items": [],
+                                                         "next_page_token":
+                                                             None}}})
+        s, _ = load_board(c)
+        walks = [p for r, a, p in c.calls if (r, a) == ("task", "list")]
+        self.assertEqual(len(walks), 20)  # 首页＋19 续页
+        self.assertEqual(s["chain"], [f"c{n}" for n in range(20)])
 
     def test_forest_flattened_to_parent_map(self):  # Req: F383
         """嵌套 summary.forest 拍平为 {task_id: parent_id}。"""

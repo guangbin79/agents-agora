@@ -161,9 +161,11 @@ _SCHEMA_MESSAGE_CREATE = _schema("channel", "kind", "body", channel=_S,
                                  kind=_S, body=_S, tag=_S, task_id=_S,
                                  to_principal_id=_S, repo=_S)
 _SCHEMA_MESSAGE_GET = _schema("message_id", message_id=_S)
+# F402：latest＝尾窗读（true 与 page_token 互斥，业务层严检）
 _SCHEMA_MESSAGE_LIST = _schema(channel=_S, kind=_S, tag=_S, task_id=_S,
                                repo=_S, from_principal_id=_S,
-                               to_principal_id=_S, page_token=_I, limit=_I)
+                               to_principal_id=_S, page_token=_I, limit=_I,
+                               latest=_B)
 _SCHEMA_MESSAGE_PULL = _schema(limit=_I)
 _SCHEMA_MESSAGE_ACK = _schema("through_sequence", "expected_cursor_version",
                               through_sequence=_I,
@@ -805,7 +807,8 @@ class MessageHttpV4(TaskHttpV4):
             repo=p.get("repo"), kind=p.get("kind"), tag=p.get("tag"),
             from_principal_id=p.get("from_principal_id"),
             to_principal_id=p.get("to_principal_id"),
-            page_token=p.get("page_token"), limit=p.get("limit", 20))
+            page_token=p.get("page_token"), limit=p.get("limit", 20),
+            latest=p.get("latest", False))
 
     def _h_message_pull(self, spec, auth, req, token, session_id):
         actor = self._actor(spec, req, auth)

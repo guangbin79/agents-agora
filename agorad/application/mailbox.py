@@ -425,11 +425,15 @@ class MailboxService:
     def list(self, actor_principal_id, actor_role, *, channel=None,
              task_id=None, repo=None, kind=None, tag=None,
              from_principal_id=None, to_principal_id=None,
-             page_token=None, limit=20):
+             page_token=None, limit=20, latest=False):
         role = self._role(actor_role)
         actor = self._seg(actor_principal_id)
         if type(limit) is not int or not 1 <= limit <= 50:
             raise _invalid("limit 须 int 1..50（bool 拒）")
+        if type(latest) is not bool:  # Req: F402——latest 尾窗读（bool 严检）
+            raise _invalid("latest 须 bool 或缺省")
+        if latest and page_token is not None:
+            raise _invalid("latest=true 与 page_token 互斥")
         if page_token is not None and (type(page_token) is not int
                                        or page_token < 0):
             raise _invalid("page_token 须 sequence 整数 ≥0（bool 拒）")
@@ -463,6 +467,8 @@ class MailboxService:
                 and self._visible(actor, role, r, task_vis=task_vis,
                                   peer_repos=peer_repos)]
         rest = [r for r in rows if r["sequence"] > (page_token or 0)]
+        if latest:  # Req: F402——尾窗升序、游标恒 null（读后无续页）
+            return {"items": rest[-limit:], "next_page_token": None}
         page = rest[:limit]
         return {"items": page,
                 "next_page_token": page[-1]["sequence"]

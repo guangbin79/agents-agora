@@ -5,7 +5,7 @@
 ## 版本
 
 - api_version: 4；catalog_version: 5（每次注册 +1，单调）
-- content_hash: 92d719fa76d94cad0dc93b5aa84d2565d95c5a5efd8d45297bcb96a4c767c588
+- content_hash: 5d3b0c910b4cde5994b181bfbb722cea2ebfa80f3e644e60ef9d897bbf8d2425
 
 ## 信封（静态规范）
 
@@ -19,7 +19,7 @@
 | message.ack | root, dispatcher, worker | own | message | True（operation_id 必填） | False | False | through_sequence, expected_cursor_version | through_sequence:integer（必填）；expected_cursor_version:integer（必填） |
 | message.create | root, dispatcher, worker | own | message | True（operation_id 必填） | False | False | channel, kind, body | channel:string（必填）；kind:string（必填）；body:string（必填）；tag:string（可选）；task_id:string（可选）；to_principal_id:string（可选）；repo:string（可选） |
 | message.get | root, dispatcher, worker | own | message | False（可省） | False | False | message_id | message_id:string（必填） |
-| message.list | root, dispatcher, worker | own | message | False（可省） | False | False | （无） | channel:string（可选）；kind:string（可选）；tag:string（可选）；task_id:string（可选）；repo:string（可选）；from_principal_id:string（可选）；to_principal_id:string（可选）；page_token:integer（可选）；limit:integer（可选） |
+| message.list | root, dispatcher, worker | own | message | False（可省） | False | False | （无） | channel:string（可选）；kind:string（可选）；tag:string（可选）；task_id:string（可选）；repo:string（可选）；from_principal_id:string（可选）；to_principal_id:string（可选）；page_token:integer（可选）；limit:integer（可选）；latest:boolean（可选） |
 | message.pull | root, dispatcher, worker | own | message | False（可省） | False | False | （无） | limit:integer（可选） |
 
 ## 错误映射（ERROR_HTTP / ERROR_MCP 单源；timeout/unavailable 不入 ERROR_MCP——MCP 壳按传输层故障统一映射 -32000，HTTP 侧 408/503）

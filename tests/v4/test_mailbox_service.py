@@ -619,6 +619,56 @@ class TestList(_Base):
                                                     page_token=b),
                        "invalid_argument")
 
+    def test_latest_tail_and_default_unchanged(self):  # Req: F402
+        """latest=True 取匹配行尾窗（升序、next_page_token 恒 null）；
+        缺省分页零变化（F334 首页语义）。"""
+        root = "pr-root"
+        base = self.mbox.list(root, "root", limit=50)
+        self.assertEqual([i["sequence"] for i in base["items"]],
+                         [1, 2, 3, 4, 5, 6, 7])
+        latest = self.mbox.list(root, "root", limit=3, latest=True)
+        self.assertEqual([i["sequence"] for i in latest["items"]],
+                         [5, 6, 7])  # 尾窗升序
+        self.assertIsNone(latest["next_page_token"])
+        self.assertEqual(self.mbox.list(root, "root", limit=50), base)
+
+    def test_latest_escalate_over_fifty(self):  # Req: F402
+        """system/escalate 超 50 条后 latest 尾窗恰含最新升级（TUI 高亮
+        语义）；缺省仍取最旧首页。escalate 落 system 通道（用户不可写）
+        经 store 直接种子。"""
+        root = "pr-root"
+        with self.store.uow():
+            for i in range(55):
+                self.store.put_message_v4({
+                    "id": f"esc-{i:02d}", "sequence": 0,
+                    "channel": "system", "kind": "escalate",
+                    "task_id": f"ag-{i}", "repo": None,
+                    "from_principal_id": "pr-system",
+                    "to_principal_id": "pr-root",
+                    "body": f"escalate：任务 ag-{i} 需 owner 处置",
+                    "tag": None, "created_at_ms": NOW + i, "wake": True})
+        win = self.mbox.list(root, "root", channel="system",
+                             kind="escalate", limit=50, latest=True)
+        seqs = [i["sequence"] for i in win["items"]]
+        self.assertEqual(len(seqs), 50)
+        self.assertEqual(seqs, list(range(seqs[0], seqs[0] + 50)))
+        self.assertEqual(win["items"][-1]["task_id"], "ag-54")  # 最新在窗内
+        self.assertIsNone(win["next_page_token"])
+        head = self.mbox.list(root, "root", channel="system",
+                              kind="escalate", limit=50)
+        self.assertEqual(head["items"][0]["id"], "esc-00")  # 缺省＝最旧首页
+        self.assertIsNotNone(head["next_page_token"])
+
+    def test_latest_validation(self):  # Req: F402
+        """latest 须 bool；latest=true 与 page_token 同发即拒。"""
+        for bad in ("yes", 1, 0, None, 1.5):
+            self._code(lambda b=bad: self.mbox.list("pr-root", "root",
+                                                    latest=b),
+                       "invalid_argument")
+        self._code(lambda: self.mbox.list("pr-root", "root", latest=True,
+                                          page_token=1),
+                   "invalid_argument")
+
     def test_peer_scope_empty_not_affecting_other_channels(self):  # Req: F334
         with self.store.uow():
             self.store.put_principal("pr-w3", "worker")

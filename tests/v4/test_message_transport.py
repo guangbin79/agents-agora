@@ -560,6 +560,38 @@ class TestChannelBehavior(_HttpBase):
                              (403, "unauthorized"), params)
 
 
+class TestListLatest(_HttpBase):
+    def test_latest_tail_default_and_wire_guards(self):  # Req: F402
+        """HTTP latest=true 取 staff 尾窗（token 恒 null）、缺省仍首页；
+        latest+page_token 同发与非 bool latest 经 wire schema 400。"""
+        for i in range(3):
+            self._mk("root", {"channel": "staff", "kind": "note",
+                              "body": f"late-{i}", "repo": "/repo/staff"})
+        st, env = self._action("message", "list",
+                               {"channel": "staff", "limit": 2,
+                                "latest": True},
+                               token=self.root_token, request_id="rq-lat")
+        self.assertEqual((st, env["ok"]), (200, True), env)
+        self.assertEqual([i["body"] for i in env["result"]["items"]],
+                         ["late-1", "late-2"])  # 尾窗升序
+        self.assertIsNone(env["result"]["next_page_token"])
+        st, env = self._action("message", "list",
+                               {"channel": "staff", "limit": 2},
+                               token=self.root_token, request_id="rq-lat0")
+        self.assertEqual([i["body"] for i in env["result"]["items"]],
+                         ["late-0", "late-1"])  # 缺省＝最旧首页
+        st, env = self._action("message", "list",
+                               {"channel": "staff", "latest": True,
+                                "page_token": 1},
+                               token=self.root_token, request_id="rq-lat2")
+        self.assertEqual((st, env["error"]["code"]),
+                         (400, "invalid_argument"))  # 互斥
+        st, env = self._action("message", "list", {"latest": "yes"},
+                               token=self.root_token, request_id="rq-lat3")
+        self.assertEqual((st, env["error"]["code"]),
+                         (400, "invalid_argument"))  # wire schema 严检
+
+
 class TestForeignAndAbsent(_HttpBase):
     def test_get_absent_and_foreign_null(self):  # Req: F336
         s = self._mk("root", {"channel": "staff", "kind": "note",

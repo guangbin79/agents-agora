@@ -3,8 +3,9 @@
 
 模型层纯函数与 curses 壳分离：build_rows（五桶计数行＋链树任务行＋升级事件
 行）与 handle_key（键位表→Action）可测；壳只拉数据、画行、执行 Action。
-数据面＝client_v4（task.list view=board 恰一次＋session.list 绑定映射＋
-message.list system/escalate 单页）；root 牌经 client_v4.discover 读 F380
+数据面＝client_v4（task.list view=board 按 next_page_token 翻页至尾或
+20 页上限＋session.list 绑定映射＋message.list system/escalate
+latest 尾窗）；root 牌经 client_v4.discover 读 F380
 工件（七键 service.json＋五键 root.json），端口漂移自愈比较 base_url；
 会话 tail 只读 $XDG_DATA_HOME/opencode/opencode.db（sqlite ro，失败降级
 为提示行）。桶归属/着色全按服务端 buckets 成员查，TUI 零分类逻辑。
@@ -458,18 +459,27 @@ def _boot_client(home=None):
 
 
 def load_board(client):
-    """board 全帧（F48/F383）：恰三次取数——一次 task.list(view=board,
-    limit=50)（评审环 R1 修正：client.board() 无 limit 入参，直调同形保
-    持恰一次；单页上限＝wire max，>50 任务余量行不可见而 counts 恒全量，
-    记 F383.md）＋一次 session.list（root 作用域建 principal→session 绑
-    定映射，供 tail 目标与会话头）＋一次 message.list（system/escalate
-    单页上限 50，int token 恒单页不经 all_pages；页＝sequence 升序首页＝
-    最旧 50 条，语义记 F383.md）。summary.forest 显式栈拍平为
-    {task_id: parent_id}，父不在可见集→根（镜像服务端投影规则，防跨页
-    父子联接 KeyError）；离线由壳兜住。"""
+    """board 全帧（F48/F383/F402）：task.list(view=board, limit=50) 按
+    next_page_token 翻页至尾或 20 页上限（1000 任务；summary 各页相同恒
+    取首页）＋一次 session.list（root 作用域建 principal→session 绑定
+    映射，供 tail 目标与会话头）＋一次 message.list（system/escalate
+    limit=50 latest=True——int token 场景尾窗读，超 50 条后新升级仍在
+    窗内高亮）。summary.forest 显式栈拍平为 {task_id: parent_id}，父不在
+    可见集→根（镜像服务端投影规则，防跨页父子联接 KeyError）；离线由壳
+    兜住。"""
     top = client.call("task", "list",
                       {"view": "board", "limit": 50})["result"]
-    items = top.get("items", [])
+    items = list(top.get("items", []))
+    tok = top.get("next_page_token")
+    for _ in range(19):
+        # shortcut: 20 页上限截断（>1000 任务余量不可见），更大仓再续翻
+        if not tok:
+            break
+        page = client.call("task", "list",
+                           {"view": "board", "limit": 50,
+                            "page_token": tok})["result"]
+        items.extend(page.get("items", []))
+        tok = page.get("next_page_token")
     ids = {t["id"] for t in items}
     parents = {}
     stack = [(n, None)
@@ -477,13 +487,14 @@ def load_board(client):
     while stack:               # 显式栈拍平：链深由远端 JSON 定，不触递归上限
         n, up = stack.pop()
         tid = n["id"]
-        if tid in ids:         # 页外任务不进映射（items 单页截断面）
+        if tid in ids:         # 上限截断面外任务不进映射
             parents[tid] = up if up in ids else None
         stack.extend((c, tid) for c in n.get("children") or ())
     bindings = client.call("session", "list", {})["result"].get("bindings", [])
     escalates = client.call("message", "list",
-                            {"channel": "system", "kind": "escalate",
-                             "limit": 50})["result"].get("items", [])
+                            dict(channel="system", kind="escalate",
+                                 limit=50, latest=True))["result"] \
+        .get("items", [])
     return {"tasks": {t["id"]: t for t in items},
             "chain": [t["id"] for t in items],
             "parents": parents,
