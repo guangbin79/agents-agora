@@ -4,13 +4,17 @@
 夹具一律临时目录，不触真机 plaza；固定 now＝2026-12-08（周二），本周起点＝12-07 周一 00:00。
 """
 import importlib.util
+import json
 import os
+import sys
 import tempfile
 import unittest
 from datetime import datetime
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(REPO))  # Req: F413 体检单源（agorad.installer）导入位
+import agorad.installer
 
 _spec = importlib.util.spec_from_file_location(
     "agora_checkup", REPO / "scripts" / "agora-checkup.py")
@@ -159,6 +163,8 @@ class HourlySmokeTest(unittest.TestCase):
         class R:
             returncode, stdout, stderr = 0, "0", ""
         real_sh = ck.sh
+        real_svc = agorad.installer.service_home_problems  # Req: F413 服务面单源桩位
+        agorad.installer.service_home_problems = lambda home, user_home=None: []
         ck.sh = lambda args, **kw: R()
         try:
             with tempfile.TemporaryDirectory(dir="/tmp/opencode") as tmp:
@@ -167,6 +173,7 @@ class HourlySmokeTest(unittest.TestCase):
                 self.assertIn(" ok", (home / "checkup.log").read_text(encoding="utf-8"))
         finally:
             ck.sh = real_sh
+            agorad.installer.service_home_problems = real_svc
 
     def test_view_updated_ms_null_no_crash(self):
         # 评审环 F2：view JSON 携显式 null updated_ms（domain int|None）不崩，照常出问题条
@@ -267,6 +274,38 @@ class HourlySmokeTest(unittest.TestCase):
             rows = [ln for ln in (home / "ops" / "defects.md").read_text(encoding="utf-8").splitlines()
                     if ln.startswith("- ")]
             self.assertEqual(len(rows), 1, rows)
+
+
+class V3ResidueSingleLineTest(unittest.TestCase):
+    """Req: F413 v3 残留只报一行（不迁移；其余体检跳过）。"""
+
+    def test_run_checks_v3_residue_only_line(self):
+        with tempfile.TemporaryDirectory(dir="/tmp/opencode") as tmp:
+            home = Path(tmp) / "plaza"
+            (home / ".agora").mkdir(parents=True)
+            (home / ".agora" / "service.json").write_text(json.dumps(
+                {"pid": 1, "port": 1, "started": 1.0, "version": "0", "oc_version": "x",
+                 "api_version": 3, "storage_version": 3, "backend": "git"}) + "\n",
+                encoding="utf-8")
+            self.assertEqual(ck.run_checks(ck.Paths(str(home)), now=NOW),
+                             ["v3 残留：不在原地升级——把目录改名挪开，或把 AGORA_HOME 指到全新目录"])
+
+
+class PayloadVersionSrcTest(unittest.TestCase):
+    """Req: F413 漂移源读 PAYLOAD_VERSION 记录的仓（不写死路径）；缺位回落缺省装位。"""
+
+    def test_src_from_payload_version(self):
+        with tempfile.TemporaryDirectory(dir="/tmp/opencode") as tmp:
+            home = Path(tmp) / "plaza"
+            pv = home / ".agora" / "agorad"
+            pv.mkdir(parents=True)
+            (pv / "PAYLOAD_VERSION").write_text("/tmp/repo-x\nabc\n", encoding="utf-8")
+            self.assertEqual(ck.Paths(str(home)).src, "/tmp/repo-x")
+
+    def test_src_fallback_default(self):
+        with tempfile.TemporaryDirectory(dir="/tmp/opencode") as tmp:
+            self.assertEqual(ck.Paths(str(tmp)).src,
+                             os.path.join(os.path.expanduser("~"), "agents-agora"))
 
 
 if __name__ == "__main__":

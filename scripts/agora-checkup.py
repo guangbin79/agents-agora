@@ -51,7 +51,11 @@ class Paths:
     def __init__(self, agora_home, user_home=None):
         user_home = user_home or os.path.expanduser("~")
         self.home = agora_home
-        self.src = os.path.join(user_home, "agents-agora")          # 部署漂移 diff 源（repo 模式）
+        try:  # Req: F413 漂移源＝PAYLOAD_VERSION 记录的仓（不写死路径）；缺位回落缺省装位
+            self.src = open(os.path.join(agora_home, ".agora/agorad/PAYLOAD_VERSION"), encoding="utf-8").read().split("\n", 1)[0].strip()
+        except (OSError, ValueError):
+            self.src = ""
+        self.src = self.src or os.path.join(user_home, "agents-agora")
         self.agora_cli = os.path.join(user_home, ".local/bin/agora")
         self.mail_bridge = os.path.join(agora_home, ".agora/mail-bridge.sh")
         self.log = os.path.join(agora_home, "checkup.log")
@@ -64,10 +68,15 @@ def run_checks(p, now=None):
     now = time.time() if now is None else now
     problems = []
 
-    # 1) 服务探活
-    if sh(["pgrep", "-f", "agorad/main.py"]).returncode != 0:
-        problems.append("服务探活：agorad 进程不在（pgrep agorad/main.py 空）——勿盲拉起，先看 "
-                        + os.path.join(p.home, ".agora/install-agorad.log"))
+    # 1) 服务面体检（Req: F413 v4 零副作用：形判/活性/descriptor/注册/单元/带鉴权探针——实现单源 agorad.installer）
+    try:
+        from agorad.installer import service_home_problems
+        svc = service_home_problems(p.home, os.path.expanduser("~"))
+    except ImportError as e:
+        svc = ["体检自检：agorad.installer 不可导入（" + str(e) + "）——载荷未随装？"]
+    if svc[:1] == ["v3 残留：不在原地升级——把目录改名挪开，或把 AGORA_HOME 指到全新目录"]:
+        return svc  # v3 形只输出这一行，跳过其余体检（不做迁移）
+    problems.extend(svc)
 
     # 2+3) 在飞僵态候选＋done 滞留（view/ 只读账本面；实时判断以 status CLI 为准）
     for f in glob.glob(os.path.join(p.view, "*.json")):
@@ -245,6 +254,7 @@ def weekly_report(p, now=None):
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else list(argv)
     p = Paths(discover_home())
+    sys.path.insert(0, os.path.join(p.home, ".agora"))  # 部署态载荷位（体检单源 agorad.installer，Req: F413）
     if "--weekly" in argv:
         weekly_report(p)
     else:

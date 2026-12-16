@@ -133,28 +133,46 @@ class TestDeliverSkillParity(unittest.TestCase):
 
 
 class TestToolCountContract(unittest.TestCase):
-    # Req: F289 工具计数单源对齐：文档各处计数 == len(v3_mcp_tools())
+    # Req: F289 工具计数单源对齐：SKILL 计数 == len(v3_mcp_tools())（v3 口径，
+    # Task 14a 统一翻面）；README 计数 == v4 目录动作数（Req: F413——与
+    # catalog_version 注册同源，文档与目录漂移即红）
     COUNT_DOCS = [REPO / "README.md", REPO / "README.zh-CN.md"] + sorted(
         (REPO / "skills").glob("*/SKILL.md"))
-    COUNT_PATTERNS = (  # 五种文档写法
+    COUNT_PATTERNS = (  # 五种文档写法（SKILL v3 25 件口径，Task 14a 翻）
         r"(\d+) MCP tools",
         r"(\d+) 个 MCP 工具",
         r"MCP \((\d+) tools\)",
         r"MCP（(\d+) 工具）",
         r"tools/list (\d+) 件",
     )
+    README_PATTERNS = (  # Req: F413 README 四种 v4 actions 写法
+        r"(\d+) MCP actions",
+        r"(\d+) 个 MCP 动作",
+        r"MCP \((\d+) actions\)",
+        r"MCP（(\d+) 动作）",
+    )
+
+    @staticmethod
+    def _v4_action_count():  # Req: F413 v4 目录动作数＝catalog_version 注册同源（构造器逐表注册）
+        import agorad.transport.http_v4 as h4
+        return sum(len(t) for n, t in vars(h4).items()
+                   if n.endswith("_ACTION_TABLE"))
 
     def test_tool_counts_equal_v3_mcp_tools(self):
         expected = len(v3_mcp_tools())
         for path in self.COUNT_DOCS:
             text = path.read_text(encoding="utf-8")
             hits = 0
-            for pat in self.COUNT_PATTERNS:
+            patterns, want = (
+                (self.README_PATTERNS, self._v4_action_count())
+                if path.name.startswith("README")
+                else (self.COUNT_PATTERNS, expected))
+            for pat in patterns:
                 for m in re.finditer(pat, text):
                     hits += 1
                     self.assertEqual(
-                        expected, int(m.group(1)),
-                        f"{path.relative_to(REPO)} 计数漂移 {m.group(0)!r} != {expected}")
+                        want, int(m.group(1)),
+                        f"{path.relative_to(REPO)} 计数漂移 {m.group(0)!r} != {want}")
             if path.name.startswith("README"):
                 self.assertGreaterEqual(hits, 1, f"{path.name} 计数至少命中一处")
 

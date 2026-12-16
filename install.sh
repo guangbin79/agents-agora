@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # agora 三部件装配＋root 牌接管（F1，T4）。幂等：连跑两遍落盘结果不变。
-# 流程：依赖检查→骨架（含 F12 名册）→MCP 注册（合并不覆盖）→插件/skills 复制→root 牌接管→持牌冒烟→停。
+# 流程：依赖检查→旧残留拒装→在线单元守卫→骨架（含 F12 名册）→插件/skills 复制→root 牌接管→持牌冒烟→探针→MCP 注册（F413 移冒烟后）→停。
 # 更新路径：git pull 后重跑本脚本——插件（~/.config/opencode/plugins/agora）与 agorad
 # 载荷（$AGORA_HOME/.agora/agorad）是拷贝不是引用，拉新代码不重跑不生效。
 set -euo pipefail
@@ -54,10 +54,33 @@ trap cleanup EXIT
 
 # ---- 1) 依赖检查 ----
 missing=""
-for c in python3 git opencode bun; do  # setsid 软依赖（F27）：macOS 原生无，缺位走拉起处 nohup 兜底
+for c in python3 git opencode; do  # setsid 软依赖（F27）：macOS 原生无，缺位走拉起处 nohup 兜底
   command -v "$c" >/dev/null 2>&1 || missing="$missing $c"
 done
 [ -z "$missing" ] || fail "缺依赖:$missing —— 安装后重试"
+
+# ---- 1a) 旧版残留拒装（Req: F413 不在原地升级）：非 v4 形 service.json 或 root.token 在位即拒；先中和 EXIT trap 键（cleanup 扫尾以 AGORA_HOME 为门）保被拒目录零写入 ----
+v4="$(PYTHONPATH="$([ -n "$PKG" ] && dirname "${AGORA_AGORAD_SRC:-}" || echo "$REPO")" python3 -c 'import json,sys
+from agorad.installer import is_v4_service_json
+try: print(int(is_v4_service_json(json.load(open(sys.argv[1],encoding="utf-8")))))
+except (OSError,ValueError): print(0)' "$SERVICE_JSON" 2>/dev/null)" || v4=""
+if [ -e "$AGORA_HOME/.agora/root.token" ] || { [ -e "$SERVICE_JSON" ] && [ "$v4" != 1 ]; }; then
+  RESIDUE_HOME="$AGORA_HOME"; AGORA_HOME=""
+  fail "install: $RESIDUE_HOME 带旧版残留，不在原地升级——两条出路：把目录改名挪开（如 mv \"$RESIDUE_HOME\" \"$RESIDUE_HOME.v3\" 留存），或把 AGORA_HOME 指到全新目录后重跑本脚本"
+fi
+
+# ---- 1b) 在线单元守卫（Req: F413）：生产单元在线即先停（先 path 后 service）；单元文件缺席零触碰；systemctl 缺席而本 home agorad 在线→fail 出手动指引 ----
+if [ -e "$HOME/.config/systemd/user/agorad.service" ]; then
+  if command -v systemctl >/dev/null 2>&1; then
+    if systemctl --user is-active --quiet agorad.service; then
+      echo "install: 在线 agorad 单元先停（先 path 后 service，避免旧实例抢占新装）"
+      systemctl --user stop agorad.path
+      systemctl --user stop agorad.service
+    fi
+  elif [ -e "$SERVICE_JSON" ] && python3 -c 'import json,socket,sys; d=json.load(open(sys.argv[1])); socket.create_connection(("127.0.0.1",int(d["port"])),timeout=0.5).close()' "$SERVICE_JSON" 2>/dev/null; then
+    fail "install: agorad 在线而 systemctl 缺席，无法自动停单元——请手动 systemctl --user stop agorad.path agorad.service（或按 service.json 的 pid 处置）后重跑"
+  fi
+fi
 
 # ---- 2) 骨架 ----
 mkdir -p "$AGORA_HOME/state/messages" "$AGORA_HOME/wiki" "$AGORA_HOME/.agora"
@@ -94,34 +117,6 @@ chmod 600 "$AGORA_HOME/.agora/agorad.env"  # 存量收权：只动权限不动�
 ## 自动捕获（体检脚本追加，裁决后移入上表并删除本节对应行）
 EOF
 )
-
-# ---- 3) MCP 注册（mcp 段合并不覆盖；注册形状 T5 对账）----
-# F31：pkg 模式命令走 PATH 入口 agora-mcp；repo 模式仍指本仓壳（命令 JSON bash 侧构造作 heredoc 第 4 参）
-mkdir -p "$OC_DIR"
-if [ -n "$PKG" ]; then
-  MCP_CMD='["agora-mcp"]'
-else
-  MCP_CMD="$(python3 -c 'import json,sys;print(json.dumps([sys.argv[1],sys.argv[2]]))' python3 "$REPO/agora_mcp_v4.py")"  # Req: F384 入口翻 v4 壳
-fi
-python3 - "$OC_DIR/opencode.json" "$REPO/agora_mcp_v4.py" "$AGORA_HOME" "$MCP_CMD" <<'PY'
-import json, sys
-from pathlib import Path
-p, mcp_py, home = (Path(a) for a in sys.argv[1:4])
-cfg = {}
-if p.exists():
-    try:
-        cfg = json.loads(p.read_text(encoding="utf-8"))
-    except ValueError:
-        sys.exit(f"install: {p} 非法 JSON——拒改，请手修后重试")
-if not isinstance(cfg, dict):
-    sys.exit(f"install: {p} 顶层须为 JSON 对象——拒改")
-cfg.setdefault("mcp", {})["agora"] = {  # 重跑同值覆写＝幂等；他 server 原样保留
-    "type": "local",
-    "command": json.loads(sys.argv[4]),
-    "environment": {"AGORA_HOME": str(home)},
-}
-p.write_text(json.dumps(cfg, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-PY
 
 # ---- 4) 插件复制（opencode 只扫插件目录；整目录复制保相对导入；测试件不随装）----
 mkdir -p "$PLUGIN_DIR" "$PLUGIN_DIR/core"
@@ -340,9 +335,43 @@ if code != 200 or not env.get("ok") \
     sys.exit(f"install: 冒烟失败（HTTP {code}: {str(env)[:200]}）"
              "——持牌 /api/v4/system.status 未达（须 200＋ok＋api_version=4）")
 PY
+# ---- 3b) 安装探针（Req: F413）：起 v4 壳喂一帧带鉴权 tools/call——root 牌只经 stdin（不上 argv/stdout），实现单源 agorad.installer ----
+[ -n "$PKG" ] && { command -v agora-mcp >/dev/null 2>&1 || fail "install: pkg 模式 PATH 缺 agora-mcp——分发不完整，请重装 agents-agora"; } && set -- agora-mcp || set -- python3 "$REPO/agora_mcp_v4.py"
+PYTHONPATH="$([ -n "$PKG" ] && dirname "${AGORA_AGORAD_SRC:-}" || echo "$REPO")" python3 -c 'import sys
+from agorad.installer import probe_shell_v4
+sys.exit(probe_shell_v4(sys.argv[1], sys.argv[2:]))' "$AGORA_HOME" "$@" \
+  || fail "install: 安装探针未过（v4 壳带鉴权 tools/call 须信封 ok＋api_version=4，见上方报因）"
 elif [ -n "$AD_PID" ]; then
   fail "install: agorad ready 后复查窗内死亡——legacy 拉起失败（日志 $LOG 留痕）"  # 恢复基线响亮失败（B 册 W1）：legacy 无重启机制，静默 0 即假成功
 fi
+
+# ---- 3c) MCP 注册（mcp 段合并不覆盖；注册形状 T5 对账）——Req: F413 移至冒烟/探针后：中途失败不留「有注册没 daemon」----
+# F31：pkg 模式命令走 PATH 入口 agora-mcp；repo 模式仍指本仓壳（命令 JSON bash 侧构造作 heredoc 第 4 参）
+mkdir -p "$OC_DIR"
+if [ -n "$PKG" ]; then
+  MCP_CMD='["agora-mcp"]'
+else
+  MCP_CMD="$(python3 -c 'import json,sys;print(json.dumps([sys.argv[1],sys.argv[2]]))' python3 "$REPO/agora_mcp_v4.py")"  # Req: F384 入口翻 v4 壳
+fi
+python3 - "$OC_DIR/opencode.json" "$REPO/agora_mcp_v4.py" "$AGORA_HOME" "$MCP_CMD" <<'PY'
+import json, sys
+from pathlib import Path
+p, mcp_py, home = (Path(a) for a in sys.argv[1:4])
+cfg = {}
+if p.exists():
+    try:
+        cfg = json.loads(p.read_text(encoding="utf-8"))
+    except ValueError:
+        sys.exit(f"install: {p} 非法 JSON——拒改，请手修后重试")
+if not isinstance(cfg, dict):
+    sys.exit(f"install: {p} 顶层须为 JSON 对象——拒改")
+cfg.setdefault("mcp", {})["agora"] = {  # 重跑同值覆写＝幂等；他 server 原样保留
+    "type": "local",
+    "command": json.loads(sys.argv[4]),
+    "environment": {"AGORA_HOME": str(home)},
+}
+p.write_text(json.dumps(cfg, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+PY
 
 # ---- 8) 停（只停本脚本拉起的实例）----
 if [ -n "$AD_PID" ]; then

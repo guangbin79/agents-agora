@@ -32,7 +32,7 @@ The difference in one line: **the LLM holds the steering wheel; the machine hold
 
 ## Quick Start
 
-Prerequisites: [opencode](https://opencode.ai) v2 (`curl -fsSL https://opencode.ai/v2/install | bash`), [bun](https://bun.sh) (`curl -fsSL https://bun.sh/install | bash`), `git`, `python3` ≥ 3.10 (stdlib only — zero pip dependencies). Dispatching dsh/pi harness tasks additionally needs docker plus the worker image (built from `dsh-shim/` / `pi-shim/`).
+Prerequisites: [opencode](https://opencode.ai) v2 (`curl -fsSL https://opencode.ai/v2/install | bash`), `git`, `python3` ≥ 3.10 (stdlib only — zero pip dependencies). Dispatching dsh/pi harness tasks additionally needs docker plus the worker image (built from `dsh-shim/` / `pi-shim/`).
 
 ```bash
 git clone https://github.com/guangbin79/agents-agora.git
@@ -46,7 +46,7 @@ pipx install agents-agora
 agora-install
 ```
 
-That's it. The installer is idempotent (safe to re-run); it registers the MCP server, copies the plugin + skills, and leaves a root credential at `$AGORA_HOME/.agora/root.token` (0600).
+That's it. The installer is idempotent (safe to re-run); it registers the MCP server, copies the plugin + skills, and leaves a root credential at `$AGORA_HOME/.agora/root.json` (0600 descriptor referencing a 0600 `credential.token`). It refuses to install over a home carrying an older-version residue (service.json not in v4 shape, or a legacy `root.token`) — rename that directory aside, or point `AGORA_HOME` at a fresh one.
 
 Now just talk to your opencode session as usual:
 
@@ -87,7 +87,7 @@ Two capabilities this control plane buys in practice:
 
 ```text
 Human ──▶ Main session (skills: agora-dispatch / agora-dispatch-gate / agora-ops)
-              │  MCP (25 tools)
+              │  MCP (69 actions)
               ▼
          agorad — Python stdlib service on localhost
          state authority (git journal) · verify gate · auto-merge · message routing
@@ -98,7 +98,7 @@ Human ──▶ Main session (skills: agora-dispatch / agora-dispatch-gate / ago
 
 Task lifecycle: `create → dispatch → worker codes → verify (service-run) → auto-merge (ff-only) → closed`
 
-After install, your session gains three skills (agora-dispatch / agora-dispatch-gate / agora-ops) and 25 MCP tools. There is no background planner: the model you talk to **is** the orchestrator — task creation, `after:` chains, cancels, escalation replies are all model decisions from conversation context. agorad stays the state authority: verify executor, merge gate, message router, audit ledger.
+After install, your session gains three skills (agora-dispatch / agora-dispatch-gate / agora-ops) and 69 MCP actions. There is no background planner: the model you talk to **is** the orchestrator — task creation, `after:` chains, cancels, escalation replies are all model decisions from conversation context. agorad stays the state authority: verify executor, merge gate, message router, audit ledger.
 
 Wiki pages under `$AGORA_HOME/wiki/` (everything outside the service-owned `tasks/` prefix) are writable through `wiki_write`/`wiki_read`. The default write is a full-page overwrite; `mode: "append"` is a server-side atomic append (read-concat-write inside the storage write lock, a missing trailing newline is added first), and `wiki_read` returns the page text plus its `hash` (sha256) — pass that back as `expected_hash` for a compare-and-swap guard: on mismatch the write is rejected with 409 and the current hash, page untouched (F180). Client-side read-modify-write races (the F106 incident shape) are closed on the server side. The `wiki_write` path is wiki-root-relative — never prefix it with `wiki/` (such writes are rejected; a prefixed path would nest into `wiki/wiki/`, F219).
 
@@ -209,7 +209,7 @@ Deployment note: the plugin and service payloads are copies — after upgrading 
 | Cross-repo dependencies | manual sequencing | yes | `after:` chains, parallel when unrelated |
 | Merge | manual | varies | automatic, only when both gates are green |
 | Audit trail | none | partial | append-only git journal, every state change |
-| Install footprint | — | heavy runtimes | python3 stdlib + git + bun |
+| Install footprint | — | heavy runtimes | python3 stdlib + git |
 
 ## Configuration
 

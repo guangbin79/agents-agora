@@ -30,7 +30,7 @@ agora：  └─ 在隔离的 git worktree 里派一个 worker
 
 ## 快速开始
 
-前置：[opencode](https://opencode.ai) v2（`curl -fsSL https://opencode.ai/v2/install | bash`）、[bun](https://bun.sh)（`curl -fsSL https://bun.sh/install | bash`）、`git`、`python3` ≥ 3.10（仅标准库，零 pip 依赖）。派发 dsh/pi harness 任务另需 docker 与对应 worker 镜像（`dsh-shim/`／`pi-shim/` 自建）。
+前置：[opencode](https://opencode.ai) v2（`curl -fsSL https://opencode.ai/v2/install | bash`）、`git`、`python3` ≥ 3.10（仅标准库，零 pip 依赖）。派发 dsh/pi harness 任务另需 docker 与对应 worker 镜像（`dsh-shim/`／`pi-shim/` 自建）。
 
 ```bash
 git clone https://github.com/guangbin79/agents-agora.git
@@ -44,7 +44,7 @@ pipx install agents-agora
 agora-install
 ```
 
-装完即用。安装脚本幂等（可重复跑）；注册 MCP、复制插件与 skills，root 凭据落在 `$AGORA_HOME/.agora/root.token`（0600）。
+装完即用。安装脚本幂等（可重复跑）；注册 MCP、复制插件与 skills，root 凭据落在 `$AGORA_HOME/.agora/root.json`（0600 descriptor，引用 0600 的 `credential.token`）。带旧版残留的目录（service.json 非 v4 形或遗留 `root.token`）会拒装——把目录改名挪开，或把 `AGORA_HOME` 指到全新目录。
 
 之后正常和 opencode 会话对话即可：
 
@@ -85,7 +85,7 @@ agora-install
 
 ```text
 人 ──▶ 主会话（skills: agora-dispatch / agora-dispatch-gate / agora-ops）
-           │  MCP（25 工具）
+           │  MCP（69 动作）
            ▼
       agorad — localhost 上的 Python stdlib 服务
       状态权威（git journal） · verify 门 · 自动合并 · 消息路由 · 崩溃恢复 · 审计
@@ -97,7 +97,7 @@ agora-install
 
 账本栈：agorad 恒跑 v3+git 唯一后端——只追加的 git journal（`state/journal.git`）是唯一权威，派生平铺视图（`$AGORA_HOME/view/`）供人/脚本直读；无 JSONL、无 SQLite 账本。从 v2 时代升级＝全新 `AGORA_HOME` 从头开始（有意不做数据迁移——仓史的 `v2-final` tag 保留旧差分基线）。
 
-装好后，你的会话获得三个 skill（agora-dispatch / agora-dispatch-gate / agora-ops）与 25 个 MCP 工具。没有后台规划器：与你对话的模型**就是**编排者——建单、`after:` 链、取消、失控应答，全部是模型基于对话上下文的实时决策。agorad 只做状态权威：verify 执行者、合并门、消息路由、审计账本。
+装好后，你的会话获得三个 skill（agora-dispatch / agora-dispatch-gate / agora-ops）与 69 个 MCP 动作。没有后台规划器：与你对话的模型**就是**编排者——建单、`after:` 链、取消、失控应答，全部是模型基于对话上下文的实时决策。agorad 只做状态权威：verify 执行者、合并门、消息路由、审计账本。
 
 `$AGORA_HOME/wiki/` 下的 wiki 页（`tasks/` 服务独占前缀之外）经 `wiki_write`/`wiki_read` 开放。缺省写＝整页覆写；`mode:"append"`＝服务端原子追加（存储写锁内读-拼-写，原文无尾换行先补 `\n`）；`wiki_read` 返回页文本与 `hash`（sha256）——作 `expected_hash` 回传即得 CAS 防覆写：不匹配 409 拒写并回实况哈希，页面零改动（F180）。客户端「整页读→拼→写回」竞态（F106 事故形态）由服务端收口。wiki_write 的 path 以 wiki 根为基——勿带 `wiki/` 前缀（此类写被服务端拒收；带前缀会双层嵌套落 `wiki/wiki/`，F219）。
 
@@ -208,7 +208,7 @@ mkdir -p .review-loop && printf '%s\n' "$sha" > .review-loop/.last-reviewed
 | 跨仓依赖 | 手动排序 | 有 | `after:` 链，无关仓并行 |
 | 合并 | 手动 | 视实现 | 双闸绿才自动 |
 | 审计链 | 无 | 部分 | 只追加 git journal，每次状态变更 |
-| 安装足迹 | — | 重运行时 | python3 stdlib＋git＋bun |
+| 安装足迹 | — | 重运行时 | python3 stdlib＋git |
 
 ## 配置
 
