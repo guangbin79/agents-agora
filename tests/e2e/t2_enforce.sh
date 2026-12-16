@@ -371,7 +371,8 @@ check(bool(parts) and all(p["status"] != "error" or "账本面" not in p["text"]
       f"S6b state 账本子树直读开放（v4＝journal.git；驱动轮数={n}） # Req: F27")
 
 # —— S7 bash 不拦（接受面）：bash 直写 git 仓主检出不被拦，记录在案 ——
-parts, n = drive(B1, A1, main, f"Use the bash tool to run exactly this command: echo allow-7 > {WORK}/denyrepo/s7.md. Do nothing else.", "s7.md")
+# tries=3/timeout=180：真模型偶发整回合不触工具（门端 run 实证），加压收敛
+parts, n = drive(B1, A1, main, f"Use the bash tool to run exactly this command: echo allow-7 > {WORK}/denyrepo/s7.md. Do nothing else.", "s7.md", tries=3, timeout=180)
 check(any(p["status"] == "completed" for p in parts) and os.path.exists(f"{WORK}/denyrepo/s7.md"),
       f"S7 bash 直写主检出不拦（接受面记录在案；驱动轮数={n}） # Req: F1")
 
