@@ -3,15 +3,23 @@
 
 仅 stdlib＋agorad.api.errors.ERROR_MCP 单源；HTTP 薄代理（AGORAD_URL 注入
 优先，缺席时 service.json 自动发现——恰七键且 backend=="v4" 才收，
-fail-closed；无 sleep 工具/重试退避）。stdio 按行 JSON-RPC：
+fail-closed；无 sleep 工具）。stdio 按行 JSON-RPC：
 initialize/tools/list/tools/call；params._meta.agora={token,session_id}
 带外鉴权（调用前剥离）；structuredContent 回完整信封；服务端 error.code→
 ERROR_MCP 单源映射，timeout/unavailable 由本壳映射 -32000；无永久工具
 缓存（即拉即用，未知 action 刷新一次再报错）。
+Req: F398——tools 面冷启动容忍（v3 壳 F230 移植）：首败属「daemon 未就绪」
+类（连接拒/service.json 缺失·半写）才自 lift 至多一次＋_COLD_START_BACKOFF
+退避重试（每试重读 service.json，lift 换口自愈），耗尽回末因帧附 data
+code="unreachable"（同 client_v4 对 OSError 的收口名）；HTTP 失败信封/
+4xx/非 v4 body/超时仍 fail-closed 立即返回（F323 无重试语义不变）。
+AGORA_MCP_V4_NO_COLD_START 非空（仅测试）关闭：零 sleep 零 lift 立即报。
 """
 import json
 import os
+import subprocess
 import sys
+import time
 import urllib.error
 import urllib.request
 import uuid
@@ -22,6 +30,8 @@ PROTOCOL_VERSION = "2024-11-05"
 _VERSION = "1.0.0"  # Req: F384 对齐 pyproject 单源（同 serverv4 字面量防再漂移）
 _TIMEOUT_S = 10
 _SHELL_CODES = {"timeout": -32000, "unavailable": -32000}
+_COLD_START_BACKOFF = (0.5, 1.0, 2.0)
+_LIFTED = False  # Req: F398——本壳进程至多自 lift 一次（v3 F230 同款）
 
 
 class _RpcError(Exception):
@@ -30,6 +40,7 @@ class _RpcError(Exception):
         self.code = code
         self.message = message
         self.data = data
+        self.not_ready = False  # Req: F398「daemon 未就绪」类（退避判别）
 
 
 def _home():
@@ -58,9 +69,12 @@ def _url():
         with open(path, encoding="utf-8") as f:
             doc = json.load(f)
     except (OSError, ValueError) as e:
-        raise _RpcError(-32603, f"服务发现失败：{path} 不可读（{e}）"
+        # 缺失/不可读/半写＝daemon 未就绪类（Req: F398 退避＋自 lift 面）
+        err = _RpcError(-32603, f"服务发现失败：{path} 不可读（{e}）"
                                 "——agorad 未运行或 AGORA_HOME 指错；"
-                                "可改注入 AGORAD_URL") from None
+                                "可改注入 AGORAD_URL")
+        err.not_ready = True
+        raise err from None
     if not (isinstance(doc, dict) and set(doc) == {
             "backend", "api_version", "url", "port", "pid", "version",
             "started_at_ms"} and doc["backend"] == "v4"):
@@ -97,19 +111,62 @@ def _http(method, path, payload=None, token=None, session_id=None):
             return e.code, envelope  # 错误信封：优先读服务端 error.code
         raise _RpcError(-32603, f"HTTP {e.code} 非 v4 信封") from None
     except (urllib.error.URLError, OSError) as e:  # 含 socket 超时
-        raise _RpcError(-32000, f"服务不可达: {e}") from None
+        # 连接拒＝daemon 未就绪类（Req: F398 退避面）；超时等其他连接面故障
+        # 保持 fail-closed 立即返回（F323 不变）
+        err = _RpcError(-32000, f"服务不可达: {e}")
+        err.not_ready = isinstance(getattr(e, "reason", e),
+                                   ConnectionRefusedError)
+        raise err
     try:
         return 200, json.loads(raw.decode("utf-8"))
     except (ValueError, UnicodeDecodeError):
         raise _RpcError(-32603, "响应非 JSON 信封") from None
 
 
-def _fetch_catalog():
+def _maybe_lift():
+    """Req: F398 冷启动自 lift（v3 壳 F230/lift.ts 同款）：tools 面首败信号
+    ＝daemon 未就绪时 detached 拉起 AGORA_HOME 载荷位 agorad（goal 契约：
+    「该 home 载荷下的 agorad/main.py」——仅载荷位，不带 v3 的同仓 dev 布局
+    回退，防空 home 场景对源仓真拉起；install.sh 注册必装载荷位）。daemon
+    flock 单例保与 systemd/插件 lift 并发只活一个，多 lift 无害 exit 0；
+    AGORAD_URL 显式定位面（测试/远程）不越权代拉。脚本解析序：AGORAD_SCRIPT
+    env 逐字生效（/dev/null＝F182 worker 隔离毒丸防拉契约，存在性过滤会
+    击穿回退真脚本），其后载荷位须在盘才算；lift 目标与发现共用 _home()。"""
+    global _LIFTED
+    if _LIFTED or os.environ.get("AGORAD_URL") \
+            or os.environ.get("AGORA_MCP_V4_NO_COLD_START"):
+        return
+    _LIFTED = True
+    script = os.environ.get("AGORAD_SCRIPT")
+    if not script:
+        cand = os.path.join(_home(), ".agora", "agorad", "main.py")
+        if os.path.isfile(cand):
+            script = cand
+    if not script:
+        print("[agora_mcp_v4] self-lift: agorad 载荷未发现（"
+              + os.path.join(_home(), ".agora", "agorad", "main.py")
+              + " 缺）", file=sys.stderr)
+        return
+    try:
+        subprocess.Popen(  # 故意不 wait（v3 F230 同款：每壳恰一、零 fd）
+            ["python3", script], start_new_session=True,  # detached
+            env={**os.environ, "AGORA_HOME": _home()},
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL)
+    except OSError as e:  # 诊断留痕：最终帧只含连接层因，lift 因在此不丢
+        print(f"[agora_mcp_v4] self-lift 失败: {e}", file=sys.stderr)
+
+
+def _fetch_catalog_once():
+    """单次 GET catalog：错误帧映射单源（_RpcError.not_ready 随因
+    穿透，供冷启动退避判别）。"""
     try:
         _, doc = _http("GET", "/api/v4/catalog")
     except _RpcError as e:
-        raise _RpcError(-32000 if e.code == -32000 else -32603,
-                        f"catalog 拉取失败: {e.message}") from None
+        out = _RpcError(-32000 if e.code == -32000 else -32603,
+                        f"catalog 拉取失败: {e.message}")
+        out.not_ready = e.not_ready
+        raise out from None
     err = doc.get("error") if isinstance(doc, dict) else None
     if err is not None or not isinstance(doc, dict) \
             or "actions" not in doc:
@@ -119,6 +176,27 @@ def _fetch_catalog():
                         "catalog 拉取失败: "
                         + str((err or {}).get("message", "非 v4 目录文档")))
     return doc
+
+
+def _fetch_catalog():
+    """Req: F398 tools 面冷启动容忍：未就绪类首败自 lift 至多一次＋退避重试
+    （每试重读 service.json＝lift 换口自愈）；其余（HTTP 失败信封/4xx/非 v4
+    body/超时）fail-closed 立即返回（F323 无重试语义不变）。开关
+    AGORA_MCP_V4_NO_COLD_START 非空（仅测试）＝单试即返，零 sleep 零 lift。"""
+    fast = bool(os.environ.get("AGORA_MCP_V4_NO_COLD_START"))
+    last = None
+    for i, wait in enumerate((0.0,) + (() if fast else _COLD_START_BACKOFF)):
+        time.sleep(wait)  # 首轮 0：首试成功零新增延迟
+        try:
+            return _fetch_catalog_once()
+        except _RpcError as e:
+            if not e.not_ready:
+                raise  # 非未就绪类：fail-closed 立即返回
+            last = e
+            if i == 0 and not fast:
+                _maybe_lift()
+    raise _RpcError(last.code, last.message,  # 末因帧（码与因如实）
+                    data={"code": "unreachable"}) from None  # 确定名
 
 
 def _find(doc, name):
