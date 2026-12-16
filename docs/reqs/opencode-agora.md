@@ -408,6 +408,7 @@ v2 全新开发，无数据迁移：任务状态从零开始。`~/plaza` wiki �
 - F399 P4A-7 OpenCode 插件 v4 凭据与机器动作（2026-12-16，ag-17778b） → entries/F399.md
 - F400 P4A-4b CLI core verbs on client_v4（2026-12-16，ag-58e6c9） → entries/F400.md
 - F402 P4A-5b TUI parity：board 翻页取全＋escalate 高亮取最新（2026-12-16，ag-7b557c） → entries/F402.md
+- F405 P4A-6d keep-alive 早错误断连——读体前应答必置 close_connection（2026-12-16，ag-5eba73） → entries/F405.md
 - ag-1488c5 审批 outcome 回流闭环——派发方代执行写回 pending→executed＋登记方回流（2026-12-08，HXNativeApp 三案三现） → entries/ag-1488c5.md
 - ag-419ad3 board_tui 桶归属口径对齐服务端——失败桶漂移修复（2026-11-30） → entries/ag-419ad3.md
 - ag-49312d 合并门基线语义——本地严格落后取 origin 基线＋push 直通（收编，2026-11-03，主树累计评审 H-5，8e41a21） → entries/ag-49312d.md
