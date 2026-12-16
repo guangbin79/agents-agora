@@ -12,6 +12,14 @@
 
 ## Decisions
 
+### 环境闸语义边界：闸封插件铸牌路径，挂载面直读洞另立（F406）（2026-12-16）
+
+- **Id:** multi-harness/env-gate-scope
+- **Source:** ./docs/reqs/entries/F406.md＋终闸 C 册（ag-4de3a7）
+- AGORA_WORKER=1 闸插在 cred.ts resolveInner 的 root.json 回退分支头＝只封「插件把 root 牌铸给容器 worker」的路径（goal 契约定义的洞）；容器 worker 被诱导以 shell 直读 ro 挂载内的生产 root.json/credential.token 后直呼服务端（host 网络可达）属**挂载面预存洞**——dsh.py 挂载行为非闸单边界，声明口径须精确（「封死」过度声明被 C 册打回修正）
+- 根治方向（待后续单）：容器不挂生产 home，凭据材料改 staging 投递；pullEnforce 的 readRootCredential 读旗面属声明边界（只读旗不铸牌，非新增提权面）
+- 已知假设：宿主误设 AGORA_WORKER=1 会使主会话 root 流恒拒（安全向可用性损失）；变量名系契约逐字
+
 ### 判死探针 harness 路由＋oc 世代误杀闸（2026-11-30）
 
 - **Id:** multi-harness/death-probe-routing
@@ -70,6 +78,14 @@
 - **When to reuse:** 消费方只要小投影时按其真实字段集供面，勿复用全量渲染视图
 
 ## Strategies
+
+### 容器验证相位凭据链显式性＋mock 账面纪律（F406）（2026-12-16）
+
+- **Id:** multi-harness/verify-cred-chain
+- **Source:** dsh-shim/verify.sh＋mock-agorad.py（ag-4de3a7；经验 20261216-134906-e417）
+- 凡跑工具调用的容器验证相位必须显式走生产凭据链（staged 投递→①态 bind），禁止吃「回退兜底＋宽松对端」红利——F399 时代 v4/p4r 未投凭据靠 root 回退＋mock 不鉴权碰巧过闸，F406 双面收紧（AGORA_WORKER 闸＋mock worker 牌鉴权）即全 401 断
+- mock 账面纪律：账本零裸 token（token_ok 布尔＋token_role 枚举），牌值只落 mockctl/*.token（0600）供泄漏守卫定向 grep（守卫只扫归档 $OUT 面，禁扫 RUN_ROOT——牌文件在其中必假阳）；判别器设计＝heartbeat 落账按「解析核对＋附牌」次数计（≥2）而非按存在性（解析核对恒有 1 次，存在性断言无判别力）
+- 红先绿后实证：红点须有判别力——race 相「缓存 root 牌抑制重解析」使 bind=0 成真红点；appr 相竞窗构造（首请求落账后才投递）使 worker 牌审批行=0 成真红点
 
 ### 容器配方要点（2026-11-29）
 
@@ -178,6 +194,7 @@
 
 ## Open Questions
 
+- 挂载面直读洞（F406 终闸 C 册 HIGH 升级）：容器 ro 挂生产 home＋host 网络＝worker shell 可直读 root 牌直呼服务端——根治须改 dsh.py 挂载为 staging 投递（非 F406 边界），待派发方立后续单
 - F194（在飞）：core 跨运行时净化＋双桥退役——完成后「双桥先例」转过渡态档案，纯净判据有望从 grep 锚升级为运行时直载
 - inject_silent 免唤醒面：待上游 SDK 开面（dsh agent.inject 封闭、pi RPC 无免唤醒输入面）
 - F196 残留条件触发立项（见注册区伪造残留条）

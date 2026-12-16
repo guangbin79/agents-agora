@@ -1,7 +1,7 @@
 # opencode-agora 项目知识索引
 
 > 2026-10-27 首次归档（三天全弧：需求→设计→三计划→实装→狗粮）
-> Last updated: 2026-12-16（P4A-4a Req: F382：task.dispatch 公共路由入册 catalog 68→69（TaskHttpV4 叠加表 entry=workflow、服务闸权威）＋IdentityService.bind_pointer 缝闭合（digest 派生 operation 键＋_JoinUowStore join 单事务）；P3 Operations 节 2026-12-16 update）
+> Last updated: 2026-12-16（P4B-9 Req: F406：dsh 适配器 v4 迁移收尾——AGORA_WORKER 环境闸语义边界（封插件铸牌路径，挂载面直读洞另立）＋容器验证相位凭据链显式性＋mock 账面/泄漏守卫纪律，见 modules/multi-harness.md）
 
 ## 架构决策
 
