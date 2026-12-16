@@ -1360,6 +1360,9 @@ class _V4Handler(http.server.BaseHTTPRequestHandler):
     def do_POST(self):
         parts = [p for p in self.path.split("?", 1)[0].split("/") if p]
         if len(parts) != 4 or parts[0] != "api" or parts[1] != "v4":
+            # Req: F405——读体前早错误应答即断连：未读体污染 keep-alive 下
+            # 一请求，声明长度不可信禁排空（三个早错误分支同理）
+            self.close_connection = True
             err = ApiError(code="not_found",
                            message=f"无此资源: {self.path}")  # legacy 同 404
             self._send(err.http_status, failure(err))
@@ -1367,10 +1370,12 @@ class _V4Handler(http.server.BaseHTTPRequestHandler):
         try:
             n = int(self.headers.get("Content-Length", 0))
         except ValueError:
+            self.close_connection = True
             err = ApiError(code="invalid_argument", message="坏 Content-Length")
             self._send(err.http_status, failure(err))
             return
         if n < 0 or n > _MAX_BODY_BYTES:  # read(-1)＝读到 EOF，禁（B 册 F1）
+            self.close_connection = True
             err = ApiError(code="invalid_argument",
                            message="Content-Length 越界")
             self._send(err.http_status, failure(err))

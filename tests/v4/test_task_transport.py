@@ -3,6 +3,7 @@
 dispatch 已接线）逐 action×spec.roles HTTP200+ok=true 正例；start 恰
 worker（前置仅服务层 assign_for_dispatch 夹具）；worker 嵌套最小键
 继承；verify 整键恒 403。"""
+import http.client
 import json
 import unittest
 
@@ -10,10 +11,11 @@ from agorad.application.identity import IdentityService
 from agorad.application.operation import OperationService
 from agorad.application.task import TaskService
 from agorad.compose_v4 import _JoinUowStore
-from agorad.transport.http_v4 import TaskHttpV4, make_test_server
+from agorad.transport.http_v4 import _MAX_BODY_BYTES, TaskHttpV4, make_test_server
 from agorad.workflows.dispatch import DispatchWorkflow
 from agorad.workflows.registry import WorkflowRegistry
-from tests.v4.test_identity_transport import BOOT, EXPECTED, _Base as _HttpBase
+from tests.v4.test_identity_transport import BOOT, EXPECTED
+from tests.v4.test_identity_transport import _Base as _HttpBase
 
 _TASK_ROLES = ("root", "dispatcher", "worker")
 # (resource, action) → (mutation, telemetry, roles, scope)——task 面目录形状
@@ -556,6 +558,51 @@ class TestErrorsAndLegacy(_Base):
             st, env = self._call(method, path, {})
             self.assertEqual((st, env["error"]["code"]),
                              (404, "not_found"), path)
+
+    def test_early_error_closes_connection(self):  # Req: F405——读体前
+        # 早错误（404/坏 CL/越界）应答即断连：未读体不得污染 keep-alive
+        # 下一请求（声明长度不可信，禁排空）；新连接上请求正常。
+        # 本仓 handler 缺省 HTTP/1.0（每响应即断）——缺陷只在 keep-alive
+        # 语境可见（F399 容器验收同场景），故仅本测试实例开 HTTP/1.1。
+        self.server.RequestHandlerClass.protocol_version = "HTTP/1.1"
+        body = json.dumps({"request_id": "rq-1", "params": {}}).encode()
+        poisoned = [
+            ("/api/v4/nope", {"Content-Length": str(len(body))},
+             (404, "not_found", "无此资源: /api/v4/nope")),
+            ("/api/v4/task/list", {"Content-Length": "1x2"},
+             (400, "invalid_argument", "坏 Content-Length")),
+            ("/api/v4/task/list",
+             {"Content-Length": str(_MAX_BODY_BYTES + 1)},
+             (400, "invalid_argument", "Content-Length 越界")),
+        ]
+        for path, extra, want in poisoned:
+            conn = http.client.HTTPConnection(
+                "127.0.0.1", self.server.server_address[1], timeout=10)
+            self.addCleanup(conn.close)
+            conn.request("POST", path, body=body, headers={
+                "Authorization": "Bearer " + self.root_token, **extra})
+            resp = conn.getresponse()
+            env = json.loads(resp.read().decode())
+            self.assertEqual((resp.status, env["error"]["code"],
+                              env["error"]["message"]), want, path)
+            with self.assertRaises((OSError, http.client.HTTPException),
+                                   msg=path):  # 复用已断连即失败
+                conn.request("POST", "/api/v4/task/list", body=body,
+                             headers={"Authorization":
+                                      "Bearer " + self.root_token,
+                                      "Content-Length": str(len(body))})
+                conn.getresponse()
+            conn.close()
+            conn = http.client.HTTPConnection(
+                "127.0.0.1", self.server.server_address[1], timeout=10)
+            self.addCleanup(conn.close)
+            conn.request("POST", "/api/v4/task/list", body=body,
+                         headers={"Authorization":
+                                  "Bearer " + self.root_token,
+                                  "Content-Length": str(len(body))})
+            resp = conn.getresponse()
+            env = json.loads(resp.read().decode())
+            self.assertEqual((resp.status, env.get("ok")), (200, True), path)
 
 
 if __name__ == "__main__":
