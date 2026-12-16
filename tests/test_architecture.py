@@ -158,8 +158,8 @@ class TestLayering(unittest.TestCase):
                                 "agorad.healthsvc", "agorad.gateverify",
                                 "agorad.gatedelivery"])
 
-    def test_entry_script_layer(self):  # Req: F140——无扩展名入口 ./agora 显式入册（勿按扩展名漏盘）：仅 stdlib＋agorad.cutover（延迟导入，HTTP 谓词零 agorad 依赖）
-        assert_only("agora", may_import=["agorad.cutover"])
+    def test_entry_script_layer(self):  # Req: F140/F400——无扩展名入口 ./agora 显式入册（勿按扩展名漏盘）：stdlib＋agorad.cutover（离线动词延迟导入）＋agorad.client_v4（在线动词 F400 起惰性导入）
+        assert_only("agora", may_import=["agorad.cutover", "agorad.client_v4"])
 
     def test_v3_gitstore_layer(self):  # Req: F147/F218——GitStore 仅 stdlib＋domain（存储错误基族随唯一后端落户本模块）
         assert_only("agorad/gitstore.py", may_import=["agorad.domain"])

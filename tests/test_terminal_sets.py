@@ -11,12 +11,11 @@ B. 六处模块常量与 domain.FROZEN_TASK_STATES 同一对象（引用而非�
    ——cancelled 死成员已删）。
 C. cancelled 结算零邮件零调用（F241 后 TERMINAL_MAIL 无 cancelled，
    F270 调用点收闸不再空转）；merged 与 blocked 仍恰一封（零行为变化锚）。
-D. ./agora 与 domain/tasksvc 对应集互锁；board_tui._bucket ↔
-   adapter.buckets 已有 tests/test_board_tui 守卫（不重复）。
+D. CLI 互锁已迁 tests/test_cli_v4.py（Req: F400——F270(d) 随 CLI 迁
+   v4 退役重钉）；board_tui._bucket ↔ adapter.buckets 已有
+   tests/test_board_tui 守卫（不重复）。
 """
 import ast
-import importlib.machinery
-import importlib.util
 import unittest
 from pathlib import Path
 
@@ -182,24 +181,8 @@ class TestCancelledNoIdleMail(_Base):
         self.assertEqual(len(self.mailed), 2)  # 仍各恰一封
 
 
-# ---- D. CLI 互锁（board_tui._bucket 已有 test_board_tui 守卫，不重复） ----
-
-_loader = importlib.machinery.SourceFileLoader("agora_cli_f270",
-                                               str(ROOT / "agora"))
-_spec = importlib.util.spec_from_loader("agora_cli_f270", _loader)
-agora = importlib.util.module_from_spec(_spec)
-_loader.exec_module(agora)
-
-
-class TestCliInterlock(unittest.TestCase):
-    """Req: F270 (d)——./agora 仅 stdlib 禁 import agorad：字面量保留，
-    测试互锁防漂移（F246 同款）。"""
-
-    def test_cli_after_ok_matches_domain_frozen(self):  # Req: F270 (d)
-        self.assertEqual(set(agora._AFTER_OK), set(domain.FROZEN_TASK_STATES))
-
-    def test_cli_live_matches_tasksvc_active(self):  # Req: F270 (d)
-        self.assertEqual(set(agora._LIVE), set(tasksvc._ACTIVE))
+# ---- D. CLI 互锁已迁 tests/test_cli_v4.py（Req: F400——F270(d) 的
+# agora 脚本加载与 _AFTER_OK/_LIVE 互锁随 CLI 迁 v4 退役重钉） ----
 
 
 if __name__ == "__main__":

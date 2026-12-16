@@ -1,14 +1,14 @@
-"""Req: F290 — 在飞/判僵/等待终态三组状态集＋20 分钟判僵阈 domain 单源。
+"""Req: F290 — 在飞/判僵/等待终态三组状态集＋20 分钟判僵阈 domain 单源；
+Req: F400——CLI 半边改钉 v4（TERMINAL＝v4 终态集＋blocked，stdlib 半边退役）。
 
 A. 对象同一性：在飞六态五副本、判僵五态两副本、等待终态三副本、
    可重建态同值异名（timersvc.WORKER_FIRE_STATES）——全部改引
    domain 单一对象（引用而非值副本）。
 B. 源级守卫（AST）：agorad/ 下不再出现元素恰为在飞六态的容器字面量
    （domain.py 定义处豁免）。
-C. 阈值互锁：毫秒副本同值；秒制副本（adapter、./agora）换算互锁。
-D. CLI 互锁：./agora TERMINAL＝domain.WAIT_DONE_STATES（仅 stdlib 禁
-   import agorad，字面量保留由测试锚定；_LIVE/_AFTER_OK 既有互锁见
-   test_terminal_sets，不重复）。
+C. 阈值互锁：毫秒副本同值；秒制副本（adapter）换算互锁。
+D. CLI 互锁：./agora TERMINAL＝v4 服务端终态集＋blocked（F400 取代
+   F290(d) 的 WAIT_DONE_STATES 互锁——v3 domain 半边随 CLI 迁 v4 退役）。
 """
 import ast
 import importlib.machinery
@@ -18,6 +18,7 @@ from pathlib import Path
 
 from agorad import adapter, authsvc, domain, healthsvc, serverv3, tasksvc
 from agorad import timersvc
+
 from tests.test_terminal_sets import _assign_value_lines
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -101,7 +102,8 @@ class TestStaleThreshold(unittest.TestCase):
         self.assertEqual(adapter._STALE_AFTER, domain.STALE_AFTER_MS // 1000)
 
 
-# ---- D. CLI 互锁（./agora 字面锚） ----
+# ---- D. CLI 互锁（./agora 字面锚；F400 起 agora 可 import agorad.client_v4，
+# 「仅 stdlib 禁 import agorad」半边由 F400 取代退役） ----
 
 _loader = importlib.machinery.SourceFileLoader("agora_cli_f290",
                                                str(ROOT / "agora"))
@@ -111,14 +113,16 @@ _loader.exec_module(agora)
 
 
 class TestCliInterlock(unittest.TestCase):
-    """Req: F290 (d)——./agora 仅 stdlib 禁 import agorad：TERMINAL 与
-    判僵秒阈字面量保留，测试互锁防漂移（F270/F246 同款）。"""
+    """Req: F400——./agora TERMINAL＝v4 服务端终态集＋blocked（出口集：
+    worker 提问唤醒派发方的方式，派发方契约与服务端终态集不同）；
+    _STALE_AFTER 随客户端判僵删除而退役（F400：classification 服务端
+    doctor() 单源）。"""
 
-    def test_cli_terminal_matches_wait_done(self):  # Req: F290 (d)
-        self.assertEqual(set(agora.TERMINAL), set(domain.WAIT_DONE_STATES))
-
-    def test_cli_stale_after_convert(self):  # Req: F290 (c)
-        self.assertEqual(agora._STALE_AFTER * 1000, domain.STALE_AFTER_MS)
+    def test_cli_terminal_matches_v4_terminal_plus_blocked(self):  # Req: F400
+        from agorad.model import TaskState
+        server_terminal = {s.value for s in TaskState
+                           if s.value in ("merged", "closed", "cancelled")}
+        self.assertEqual(set(agora.TERMINAL), server_terminal | {"blocked"})
 
 
 if __name__ == "__main__":

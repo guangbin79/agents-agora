@@ -38,6 +38,8 @@
 10. **回收与过期类裁定要核时间戳在所有写路径上的刷新（F298 的 must-fix 由独立终审兜住，F300 返修）**：会话牌回收按 created_ms 判龄，但 `_rebind_locked` 改绑沿用旧 created_ms——30 天前签发、最近换号的活牌被回收步误删，且被删行是换号血统链唯一载体（血统补拉与血统内回席永久失效、不可重建）。测试全绿、门也通过，must-fix 是独立终审抓到的；修复＝改绑时刷 created_ms（年龄＝距上次签发或改绑）＋sweep 审计写入加容错（6825ff3，Req: F300）。教训：回收／删除／过期类裁定逐条核对「年龄依据的时间戳」在签发、重签、改绑、轮换各写路径上是否刷新；goal 里的停止条件示例是兜底，不能替代派发方建单前自己核对；应用级单 diff 再小也做独立终审（Req: F310）。
 11. **在飞单需求号撞车的处置流程（F294 撞车改 F299）**：编排时未察觉 F294 已被同仓另一条线的在飞单占用——旧版 `agora apply` 不随建单下发 req_id，服务端查重被绕过。处置四步，全程不动对方在飞单：answer 通知 worker 改号；task_update 重登记验收命令；改编排单单行与 goal；经 staff_board 与对方互换号段（本线 F295–F299，对方 F305–F309）。（Req: F310；注：agora apply 现已随建单下发 req_id，撞号在 create 时即被服务端查重拦下）
 
+12. **轮换/删除凭据必须同步重写引用它的启动时 descriptor（F400 实证）**：v4 credential.rotate_root 换新牌落新 sha 目录并清旧目录，但 root.json（serve_forever_v4 启动时写一次）不随轮换重写——CLI discover 读 stale token_file 即全断（agora rotate-root 回读恒失败）。goal 原文「经 root.json 回读」被服务端行为证伪，CLI 改经响应 token_file＋_safe_rel 过闸回读新牌（F400）；root.json 轮换后重写归后续服务端单。教训：「启动时写一次的 descriptor」凡引用可轮换/可清理的下游文件，轮换链路必须同步重写 descriptor——否则凭据轮换＝发现面自杀；任务单里对既有行为的回读路径假设，实现前先对服务端源码核一遍写路径。
+
 ## 运维要点
 
 - **部署＝重跑 install.sh**：`agora` 与 skills 是快照拷贝（`cp -f` 到 `~/.local/bin/agora`），改后不重跑不生效（设计 §3；索引「enforce 部署缝隙」同源）。
