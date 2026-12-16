@@ -409,6 +409,7 @@ v2 全新开发，无数据迁移：任务状态从零开始。`~/plaza` wiki �
 - F400 P4A-4b CLI core verbs on client_v4（2026-12-16，ag-58e6c9） → entries/F400.md
 - F401 P4A-4c orch on plan resources and remaining verbs（2026-12-16，ag-153b45） → entries/F401.md
 - F402 P4A-5b TUI parity：board 翻页取全＋escalate 高亮取最新（2026-12-16，ag-7b557c） → entries/F402.md
+- F403 → entries/F403.md
 - F404 P4A-6c rotate_root 后原子刷新 root descriptor（2026-12-16，ag-d7fd36） → entries/F404.md
 - F405 P4A-6d keep-alive 早错误断连——读体前应答必置 close_connection（2026-12-16，ag-5eba73） → entries/F405.md
 - F406 P4B-9 dsh 适配器 v4 迁移收尾——附牌心跳＋容器 root 回退闸＋mock 夹具与泄漏守卫＋打包（2026-12-16，ag-4de3a7） → entries/F406.md
