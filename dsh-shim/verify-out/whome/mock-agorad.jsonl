@@ -1,0 +1,18 @@
+{"kind": "listening", "ts": 1797439096.5854638, "port": 41095, "env_dir": "/work/task-env", "enforce": "off", "not_worker": false, "home": "/tmp/opencode/ag-2e75a4-verify/whome/mock-home"}
+{"kind": "http", "ts": 1797439097.995497, "method": "GET", "path": "/api/v4/catalog"}
+{"kind": "http", "ts": 1797439099.1839745, "method": "POST", "path": "/mock/stage-credential"}
+{"kind": "stage", "ts": 1797439099.184562, "sid": "session-a604cd42-5c49-4f97-81e6-97cf2a5a1e69", "form": "pointer", "token_file": "/bootstrap/pr-worker-mock/session-a604cd42-5c49-4f97-81e6-97cf2a5a1e69/s2e092ace94499ee9/credential.token"}
+{"kind": "http", "ts": 1797439100.231429, "method": "GET", "path": "/api/v4/catalog"}
+{"kind": "http", "ts": 1797439105.1667058, "method": "GET", "path": "/"}
+{"kind": "http", "ts": 1797439105.1678143, "method": "GET", "path": "/"}
+{"kind": "http", "ts": 1797439105.1697946, "method": "POST", "path": "/api/v4/session/bind"}
+{"kind": "bind", "ts": 1797439105.169845, "principal_id": "pr-worker-mock", "session_id": "session-a604cd42-5c49-4f97-81e6-97cf2a5a1e69", "operation_id": "bind-pointer-s2e092ace94499ee9", "pointer_file": "bootstrap/pr-worker-mock/session-a604cd42-5c49-4f97-81e6-97cf2a5a1e69/s2e092ace94499ee9/credential.json"}
+{"kind": "http", "ts": 1797439105.2116096, "method": "POST", "path": "/api/v4/session/heartbeat"}
+{"kind": "http", "ts": 1797439105.215459, "method": "GET", "path": "/"}
+{"kind": "http", "ts": 1797439105.2168868, "method": "POST", "path": "/api/v4/session/heartbeat"}
+{"kind": "http", "ts": 1797439105.2172613, "method": "GET", "path": "/api/v4/catalog"}
+{"kind": "http", "ts": 1797439105.2181942, "method": "POST", "path": "/api/v4/message/pull"}
+{"kind": "tool", "ts": 1797439105.2182567, "tool": "message.pull", "token_role": "worker", "x_agora_sid": "session-a604cd42-5c49-4f97-81e6-97cf2a5a1e69", "token_ok": true}
+{"kind": "http", "ts": 1797439107.034028, "method": "GET", "path": "/"}
+{"kind": "http", "ts": 1797439107.0348756, "method": "POST", "path": "/api/v4/system/status"}
+{"kind": "status", "ts": 1797439107.0349042, "token_ok": true}

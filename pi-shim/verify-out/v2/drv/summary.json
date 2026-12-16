@@ -6,26 +6,38 @@
   "extensions": [
     "/work/repo/pi-shim/agora-pi-shim.ts"
   ],
-  "sessionId": "01a27e36-0ebf-75a3-9f49-9262df5f7823",
+  "sessionId": "01a27fb9-0975-77d7-87cf-6d27eb5106f6",
   "prompts": 1,
   "settledEvents": 1,
   "calls": [
     {
+      "tool": "mcp__agora__message_pull",
+      "toolCallId": "call_7c493ee363224047aafa83e2",
+      "parentToolCallId": null,
+      "argsHasToken": false
+    },
+    {
       "tool": "write",
-      "toolCallId": "call_94916ac72fbd474fa60389d1",
+      "toolCallId": "call_e27adbccd0694cfc9b038a56",
       "parentToolCallId": null,
       "argsHasToken": false
     }
   ],
   "results": [
     {
+      "tool": "mcp__agora__message_pull",
+      "toolCallId": "call_7c493ee363224047aafa83e2",
+      "isError": false,
+      "resultText": "{\"content\":[{\"type\":\"text\",\"text\":\"{\\\"ok\\\": true, \\\"result\\\": {\\\"tool\\\": \\\"message.pull\\\"}, \\\"meta\\\": {\\\"request_id\\\": \\\"mock\\\", \\\"replayed\\\": false}}\"}],\"details\":{\"server\":\"agora\",\"tool\":\"message_pull\"},\"structuredContent\":{\"content\":[{\"type\":\"text\",\"text\":\"{\\\"ok\\\": true, \\\"result\\\": {\\\"tool\\\": \\\"message.pull\\\"}, \\\"meta\\\": {\\\"request_id\\\": \\\"mock\\\", \\\"replayed\\\": false}}\"}],\"structuredContent\":{\"ok\":true,\"result\":{\"tool\":\"message.pull\"},\"meta\":{\"request_id\":\"mock\",\"replayed\":false}}}}"
+    },
+    {
       "tool": "write",
-      "toolCallId": "call_94916ac72fbd474fa60389d1",
+      "toolCallId": "call_e27adbccd0694cfc9b038a56",
       "isError": false,
       "resultText": "{\"content\":[{\"type\":\"text\",\"text\":\"Successfully wrote to /work/foreign-repo/allowed.txt\"}]}"
     }
   ],
   "uiRequests": [],
   "exitCode": null,
-  "stderrTail": "[agora-pi] tool=write sid=01a27e36-0ebf-75a3-9f49-9262df5f7823 cred=miss pull=- enforce=false\n"
+  "stderrTail": "[agora-pi] tool=mcp__agora__message_pull sid=01a27fb9-0975-77d7-87cf-6d27eb5106f6 cred=cache pull=worker enforce=false\n[agora-pi] tool=write sid=01a27fb9-0975-77d7-87cf-6d27eb5106f6 cred=cache pull=- enforce=false\n"
 }

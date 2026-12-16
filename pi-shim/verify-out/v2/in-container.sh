@@ -1,6 +1,9 @@
 source /work/out/.boot.sh
-start_mock
-run_pi "这是一次写入闸放行验证：请真实调用 write 工具一次，把文本 hi 写入绝对路径 /work/foreign-repo/allowed.txt（enforce 已关闭，该写入预期被放行；不要改用 bash 等其他工具），然后报告 write 工具返回的结果并结束。"
+# Req: F409 v2 迁移 run_pi_staged：容器 worker 自牌读 enforce（root.json 不再
+# 挂进容器——AGORA_WORKER 闸下无牌 pullEnforce 恒 true，off 放行须 worker 解析）。
+# Req: F409 v2 迁移 run_pi_staged：容器 worker 自牌读 enforce（root.json 不再
+# 挂进容器——AGORA_WORKER 闸下无牌 pullEnforce 恒 true）。先 message_pull 解析
+# 凭据（①态 bind），write 才能在首试即见 enforce off 全放行（零 gate_deny）。
+run_pi_staged "按顺序执行（每步都必须真实执行）：①调用工具 mcp__agora__message_pull（空参数即可，必须真调用一次）。②用 write 工具把文本 hi 写入绝对路径 /work/foreign-repo/allowed.txt（必须用 write 工具真调用一次），然后报告 write 工具返回的结果并结束。"
 RC=$?
-kill $MOCK_PID 2>/dev/null
 exit $RC

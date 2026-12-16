@@ -16,7 +16,10 @@ dsh.container_name 共用 env_key），以只读挂载顶替整 home 挂载—�
 目录 0700、token 0600；真实 home 其余读取面（root.json/inactive-repos/
 dangerous-tools/email.json/state 子树）零暴露；禁放进任务 env 目录（env 可写
 挂载，worker 能改暂存 service.json 指向假 daemon）。会话登记行 sessions.jsonl
-（worker-home 根，容器不可见）＝sid→env 持久映射，供 bind 面回退查询与清扫。
+（worker-home 根，容器不可见）＝sid→env 持久映射，供 bind 面回退查询与清扫；
+追加式不压缩重写（评审环 B 册 W1/S1：压缩读→replace 竞窗会吞并发新 env 唯一
+行＝其暂存目录从此不可清扫、坏行全文件解析会永久禁用清扫——两者均不可接受，
+行累积 ~100B/条换确定性，消失 env 陈旧行无害：暂存目录已删→stage_token no-op）。
 """
 import hashlib
 import json
@@ -123,34 +126,35 @@ def stage_token(home, env_dir, principal_id, session_id):
 
 
 def sweep(home, on_disk=None):
-    """create() 时清扫 env 已消失的条目：rmtree 暂存目录＋注册行压缩（保留
-    在盘 env 的行，原子替换；并发 append 竞窗丢行＝回退查询落空走 recovery
-    收敛，可接受）。判据 on_disk 注入 gitx.env_on_disk（缺省同语义 is_dir，
-    F71）。返回清扫的 env 列表。"""
+    """create() 时清扫 env 已消失的条目：rmtree 暂存目录。判据 on_disk 注入
+    gitx.env_on_disk（缺省同语义 is_dir，F71）。registry 追加式不压缩重写——
+    压缩的读→replace 竞窗会吞并发新 env 唯一行（其暂存目录从此不可清扫）、
+    全文件解析一条坏行会永久禁用清扫，两者均不可接受；行累积（~100B/条）
+    换确定性，消失 env 的陈旧行无害（暂存目录已删→stage_token no-op）。
+    坏行逐行跳过（与 session_env 同容错语义）。返回清扫的 env 列表。"""
     on_disk = on_disk or (lambda p: pathlib.Path(p).is_dir())
     root = pathlib.Path(home) / _ROOT_REL
     try:
         lines = (root / _REGISTRY).read_text(encoding="utf-8").splitlines()
-        rows = [json.loads(l) for l in lines if l.strip()]
-    except (OSError, ValueError):
+    except OSError:
         return []
     envs = []
-    for r in rows:
-        if isinstance(r, dict) and isinstance(r.get("env"), str) \
-                and r["env"] not in envs:
-            envs.append(r["env"])
-    swept, keep = [], []
+    for line in lines:
+        if not line.strip():
+            continue
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue  # 撕裂/坏行逐行容错（坏行不禁用清扫）
+        if isinstance(row, dict) and isinstance(row.get("env"), str) \
+                and row["env"] not in envs:
+            envs.append(row["env"])
+    swept = []
     for env in envs:
-        if on_disk(env):
-            keep.extend(r for r in rows
-                        if isinstance(r, dict) and r.get("env") == env)
-        else:
+        if not on_disk(env):
+            d = staged_dir(home, env)
+            if not d.exists():
+                continue  # 陈旧行：条目先前已清，零重报（registry 不压缩）
             swept.append(env)
-            shutil.rmtree(staged_dir(home, env), ignore_errors=True)
-    if swept:
-        tmp = root / (_REGISTRY + ".tmp")
-        tmp.write_text(
-            "".join(json.dumps(r, sort_keys=True) + "\n" for r in keep),
-            encoding="utf-8")
-        os.replace(tmp, root / _REGISTRY)
+            shutil.rmtree(d, ignore_errors=True)
     return swept

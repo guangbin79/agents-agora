@@ -13,4 +13,4 @@ WHOME: PASS — 暂存 home 隔离（root.json/pr-root-bootstrap 于 /work/agora
 ## F409 布局迁移注记（Req: F409）
 - 新布局（mock home 与暂存 home 分挂、宿主侧 mock）下实跑：WHOME（新相，先红后绿——base 布局整 home 挂载下同组断言 exit 8 ISOLATION-BROKEN 实证）、V2（迁移 run_dsh_staged 后复跑）。
 - 其余相的 PASS 行为 F409 布局迁移前的历史归档结论（沿用保留），不视为新布局下的绿；需要时按相复跑。
-- V1/V3/V4/P4R/P6B 于新布局未复跑：unverified（旧布局 PASS 行留档，不得计绿）。
+- V1/V3/V4/P4R/P6B/BIND/RACE/APPR 于新布局未复跑：unverified（旧布局 PASS 行留档，不得计绿）。

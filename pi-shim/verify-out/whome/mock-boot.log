@@ -1,0 +1,17 @@
+{"kind": "listening", "ts": 1797439116.2580318, "port": 32933, "env_dir": "/work/task-env", "enforce": "off", "not_worker": false, "home": "/tmp/opencode/ag-f09d58-verify/whome/mock-home"}
+mock-agorad on 127.0.0.1:32933 home=/tmp/opencode/ag-f09d58-verify/whome/mock-home
+{"kind": "http", "ts": 1797439117.016591, "method": "GET", "path": "/api/v4/catalog"}
+{"kind": "http", "ts": 1797439117.1318712, "method": "POST", "path": "/mock/stage-credential"}
+{"kind": "stage", "ts": 1797439117.1324759, "sid": "01a27fb8-55ee-74e3-8770-2064adaf457d", "form": "pointer", "token_file": "/bootstrap/pr-worker-mock/01a27fb8-55ee-74e3-8770-2064adaf457d/s1aeff886061a86c0/credential.token"}
+{"kind": "http", "ts": 1797439120.4059296, "method": "GET", "path": "/"}
+{"kind": "http", "ts": 1797439120.4069457, "method": "GET", "path": "/"}
+{"kind": "http", "ts": 1797439120.4081736, "method": "POST", "path": "/api/v4/session/bind"}
+{"kind": "bind", "ts": 1797439120.4082067, "principal_id": "pr-worker-mock", "session_id": "01a27fb8-55ee-74e3-8770-2064adaf457d", "operation_id": "bind-pointer-s1aeff886061a86c0", "pointer_file": "bootstrap/pr-worker-mock/01a27fb8-55ee-74e3-8770-2064adaf457d/s1aeff886061a86c0/credential.json"}
+{"kind": "http", "ts": 1797439120.450087, "method": "POST", "path": "/api/v4/session/heartbeat"}
+{"kind": "http", "ts": 1797439120.4514582, "method": "POST", "path": "/api/v4/session/heartbeat"}
+{"kind": "http", "ts": 1797439120.451933, "method": "GET", "path": "/api/v4/catalog"}
+{"kind": "http", "ts": 1797439120.4527764, "method": "POST", "path": "/api/v4/message/pull"}
+{"kind": "tool", "ts": 1797439120.4528356, "tool": "message.pull", "token_role": "worker", "x_agora_sid": "01a27fb8-55ee-74e3-8770-2064adaf457d", "token_ok": true}
+{"kind": "http", "ts": 1797439124.418691, "method": "GET", "path": "/"}
+{"kind": "http", "ts": 1797439124.4193177, "method": "POST", "path": "/api/v4/system/status"}
+{"kind": "status", "ts": 1797439124.419346, "token_ok": true}

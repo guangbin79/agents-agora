@@ -578,10 +578,26 @@ class TestWorkerHome(unittest.TestCase):
         self.assertEqual([os.path.basename(e) for e in swept], ["env2"])
         self.assertFalse(worker_home.staged_dir(self.home, env2).exists())
         self.assertTrue(worker_home.staged_dir(self.home, env1).exists())
-        self.assertIsNone(worker_home.session_env(str(self.home), "session-2"))
         self.assertEqual(worker_home.session_env(str(self.home), "session-1"),
                          os.path.realpath(env1))
         self.assertEqual(worker_home.sweep(str(self.home)), [])  # 在盘 env 零误删
+
+    def test_sweep_tolerates_bad_lines_without_compaction(self):
+        """坏行逐行容错（撕裂行不禁用清扫）；registry 追加式不压缩重写
+        （B 册 W1/S1 修复：压缩竞窗吞新 env 唯一行＝暂存目录永不可清扫）。"""
+        import shutil
+        env = self._env()
+        worker_home.prepare(str(self.home), str(env))
+        worker_home.record_session(str(self.home), str(env), "session-1")
+        reg = self.home / ".agora" / "worker-home" / "sessions.jsonl"
+        with open(reg, "a", encoding="utf-8") as f:
+            f.write('{"sid": "torn-1", "env": "/tm')  # 撕裂半行
+        shutil.rmtree(env)
+        self.assertEqual(worker_home.sweep(str(self.home)),
+                         [os.path.realpath(env)])
+        self.assertFalse(worker_home.staged_dir(self.home, env).exists())
+        self.assertEqual(worker_home.session_env(str(self.home), "session-1"),
+                         os.path.realpath(env))  # 在盘行保留（追加式无压缩）
 
 
 # ---- B 段：HarnessRouter ----
