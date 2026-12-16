@@ -343,6 +343,171 @@ def run_revoke(a):
     return 1
 
 
+# ---- F401 薄透传动词：client_v4.call 直通＋JSON 输出（0 成功、2 失败信封） ----
+
+# (name, resource, action, mutation, two_hop, positional keys, optional flags)
+# 键名与 agorad/transport/http_v4.py 的 wire schema 同名；:int/:bool/:json
+# 后缀声明旗标型（缺省 str）；two_hop＝expected_version 的取数源（经对应
+# get 两跳）——wiki.write 的 create 模式豁免（零版本语义）。
+_THIN_VERBS = (
+    ("task.start", "task", "start", True, "task", ("task_id",), ()),
+    ("task.complete", "task", "complete", True, "task",
+     ("task_id",), ("result:json",)),
+    ("task.deliver", "task", "deliver", True, "task",
+     ("task_id", "outcome", "commit"), ("base", "reason")),
+    ("task.nudge", "task", "nudge", True, None, ("task_id",), ()),
+    ("task.escalate", "task", "escalate", True, None, ("task_id",), ()),
+    ("timer.create", "timer", "create", True, None,
+     ("task_id", "target", "body"), ("after_ms:int", "due_at_ms:int")),
+    ("timer.get", "timer", "get", False, None, ("timer_id",), ()),
+    ("timer.list", "timer", "list", False, None, (),
+     ("task_id", "state", "page_token", "overdue:bool", "limit:int")),
+    ("timer.cancel", "timer", "cancel", True, "timer", ("timer_id",), ()),
+    ("approval.create", "approval", "create", True, None,
+     ("task_id", "question"), ("reason", "timeout_ms:int", "spec:json")),
+    ("approval.get", "approval", "get", False, None, ("approval_id",), ()),
+    ("approval.list", "approval", "list", False, None, (),
+     ("task_id", "state", "page_token", "limit:int")),
+    ("approval.reply", "approval", "reply", True, "approval",
+     ("approval_id", "decision"), ("reason",)),
+    ("approval.cancel", "approval", "cancel", True, "approval",
+     ("approval_id",), ()),
+    ("approval.check", "approval", "check", False, None,
+     ("approval_id", "task_id", "spec:json"), ()),
+    ("approval.execute", "approval", "execute", True, "approval",
+     ("approval_id", "task_id", "spec:json"), ()),
+    ("wiki.get", "wiki", "get", False, None, ("path",), ()),
+    ("wiki.write", "wiki", "write", True, "wiki",
+     ("path", "mode"), ("content",)),
+    ("wiki.delete", "wiki", "delete", True, "wiki", ("path",), ()),
+    ("repo.get", "repo", "get", False, None, ("path",), ()),
+    ("repo.list", "repo", "list", False, None, (),
+     ("page_token", "limit:int")),
+    ("repo.set_dormant", "repo", "set_dormant", True, "repo",
+     ("path", "dormant:bool"), ()),
+    ("artifact.get", "artifact", "get", False, None, ("artifact_id",),
+     ("tail_bytes:int",)),
+    ("artifact.list", "artifact", "list", False, None, (),
+     ("task_id", "phase", "result", "page_token", "limit:int")),
+    ("event.report", "event", "report", True, None, ("kind", "body"),
+     ("task_id", "metadata:json")),
+    ("event.list", "event", "list", False, None, (),
+     ("task_id", "actor", "kind", "cursor:int", "limit:int")),
+    ("system.status", "system", "status", False, None, (), ()),
+    ("system.set_enforce", "system", "set_enforce", True, "system",
+     ("on:bool",), ()),
+)
+_THIN_BY_NAME = {v[0]: v for v in _THIN_VERBS}
+
+
+def _bool_of(text, what):
+    if text in ("true", "false"):
+        return text == "true"
+    raise Fail(f"{what} 须 true|false: {text!r}")
+
+
+def _json_of(text, what):
+    try:
+        return json.loads(text)
+    except ValueError as e:
+        raise Fail(f"{what} 须 JSON: {e}") from None
+
+
+def _thin_ev(client, source, params):
+    """两跳 expected_version 缝（F401）：task/timer/approval/wiki/repo/
+    system 各经对应 get 取当前版本（repo 缺记录 null→0；wiki 缺页 404 终局
+    ——replace/append/delete 须既有页）。"""
+    if source == "task":
+        row = _call4(client, "task", "get", {"task_id": params["task_id"]})
+    elif source == "timer":
+        row = _call4(client, "timer", "get", {"timer_id": params["timer_id"]})
+    elif source == "approval":
+        row = _call4(client, "approval", "get",
+                     {"approval_id": params["approval_id"]})
+    elif source == "wiki":
+        row = _call4(client, "wiki", "get", {"path": params["path"]})
+    elif source == "repo":
+        row = _call4(client, "repo", "get", {"path": params["path"]})
+        return (row or {}).get("version", 0)
+    else:  # system
+        return _call4(client, "system", "status")["enforce"]["version"]
+    return (row or {}).get("version", 0)
+
+
+def run_thin(a):
+    """F401 薄透传动词总入口：client_v4.call 直通，stdout＝result JSON；
+    mutation 恒携 operation_id（thin-<hex>），两跳动词先经对应 get 取
+    expected_version。退出码 0＝成功；2＝失败信封（拒因 stderr 直达，
+    不硬编码——403/404/409 等由 _lift 投影）。"""
+    name, resource, action, mutation, hop, pos, flags = a.thin_spec
+    params = {}
+    for key in (*pos, *flags):
+        base, _, kind = key.partition(":")
+        v = getattr(a, base, None)
+        if v is None:
+            continue
+        if kind == "bool":
+            v = _bool_of(v, base)
+        elif kind == "json":
+            v = _json_of(v, base)
+        params[base] = v
+    if name == "wiki.write":  # content 旗标或 stdin；create 模式零版本豁免
+        if getattr(a, "from_", None) == "-":
+            params["content"] = sys.stdin.read()
+        if "content" not in params:
+            raise Fail("wiki.write 须 --content 或 --from -")
+        if params["mode"] == "create":
+            hop = None
+            params["expected_version"] = 0
+    client = _client()
+    if hop is not None:
+        params["expected_version"] = _thin_ev(client, hop, params)
+    result = _call4(client, resource, action, params,
+                    operation_id="thin-" + secrets.token_hex(8)
+                    if mutation else None)
+    print(json.dumps(result, ensure_ascii=False))
+    return 0
+
+
+def _thin_parsers(sub) -> None:
+    """F401 薄透传动词（28 个）：参数面＝agorad/transport/http_v4.py 的
+    handler wire schema（键名同名，下划线→连字符旗标）——请求/响应直通，
+    零客户端加工；退出码 0＝成功（stdout JSON）、2＝失败信封。"""
+    fmt = argparse.RawDescriptionHelpFormatter
+    for name, resource, action, mutation, hop, pos, flags in _THIN_VERBS:
+        p = sub.add_parser(
+            name,
+            help=f"{resource}.{action} 薄透传（JSON 输出"
+                 + ("；两跳取 expected_version" if hop else "") + "）",
+            description=f"client_v4.call（{resource}.{action}）直通＋JSON "
+                        "输出（F401）——参数与 v4 wire schema 同名，零客户端"
+                        "加工；mutation 恒携 operation_id。",
+            epilog="退出码：0＝成功（stdout＝result JSON）\n"
+                   "2＝失败信封（stderr＝HTTP status＋code＋message 拒因）",
+            formatter_class=fmt)
+        for key in (*pos, *flags):
+            base, _, kind = key.partition(":")
+            positional = key in pos
+            names = [base] if positional else ["--" + base.replace("_", "-")]
+            kw = {"help": f"{base}"
+                  + ("（JSON）" if kind == "json" else
+                     "（int）" if kind == "int" else
+                     "（bool true|false）" if kind == "bool" else "")}
+            if not positional:
+                kw["dest"] = base
+            if kind == "bool":
+                kw["choices"] = ("true", "false")
+            elif kind == "int":
+                kw["type"] = int
+            p.add_argument(*names, **kw)
+        if name == "wiki.write":
+            p.add_argument("--from", dest="from_", nargs="?", const="-",
+                           metavar="SRC", help="从 stdin 读 content（仅支持 -）")
+        p.set_defaults(fn=run_thin,
+                       thin_spec=(name, resource, action, mutation, hop,
+                                  pos, flags))
+
+
 def status_view(tid, state, cls):
     """F28 三态判读（F400 v4 面）：classification＝doctor() 服务端单源
     直取（客户端推导分支与旧 daemon 回落整段删除）。"""
@@ -2416,6 +2581,7 @@ def _parser():
     _cutover_parsers(sub)
     _ledger_parsers(sub)
     _orch_parsers(sub)
+    _thin_parsers(sub)
     return ap
 
 

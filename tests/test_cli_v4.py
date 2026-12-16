@@ -718,6 +718,274 @@ class TestOrchSurface(unittest.TestCase):
         self.assertEqual(p.returncode, 0, p.stderr)
 
 
+class TestThinVerbs(unittest.TestCase):
+    """Req: F401 — 28 个薄透传动词：client_v4.call 直通＋JSON 输出＋退出码
+    0/2。请求/响应/两跳映射进程内钉（零网络）；错误信封形状真栈钉。"""
+
+    def test_thin_requests_two_hop_and_output(self):  # Req: F401
+        sha = SHA
+        argvs = {
+            "task.start": ("ag-111111",),
+            "task.complete": ("ag-111111",
+                              "--result", '{"kind": "out_of_band"}'),
+            "task.deliver": ("ag-111111", "delivered", sha,
+                             "--base", "b" * 40, "--reason", "r"),
+            "task.nudge": ("ag-111111",),
+            "task.escalate": ("ag-111111",),
+            "timer.create": ("ag-111111", "worker", "b",
+                             "--after-ms", "100"),
+            "timer.get": ("tm-11111111",),
+            "timer.list": ("--task-id", "ag-111111", "--overdue", "false",
+                           "--limit", "5", "--page-token", "p1",
+                           "--state", "pending"),
+            "timer.cancel": ("tm-11111111",),
+            "approval.create": ("ag-111111", "q?", "--reason", "r",
+                                "--timeout-ms", "3000",
+                                "--spec", '{"tool": "git.push", "input": {"cmd": "v.sh"}}'),
+            "approval.get": ("ap-11111111",),
+            "approval.list": ("--task-id", "ag-111111", "--state", "pending",
+                              "--limit", "5"),
+            "approval.reply": ("ap-11111111", "approve", "--reason", "r"),
+            "approval.cancel": ("ap-11111111",),
+            "approval.check": ("ap-11111111", "ag-111111",
+                               '{"tool": "git.push", "input": {"cmd": "v.sh"}}'),
+            "approval.execute": ("ap-11111111", "ag-111111",
+                                 '{"tool": "git.push", "input": {"cmd": "v.sh"}}'),
+            "wiki.get": ("notes/x.md",),
+            "wiki.write": ("notes/x.md", "replace",
+                           "--content", "hello"),
+            "wiki.delete": ("notes/x.md",),
+            "repo.get": ("/repo/x",),
+            "repo.list": ("--limit", "5", "--page-token", "p1"),
+            "repo.set_dormant": ("/repo/x", "false"),
+            "artifact.get": ("ar-1111111111111111", "--tail-bytes", "10"),
+            "artifact.list": ("--task-id", "ag-111111", "--phase", "gate",
+                              "--result", "ok", "--limit", "5"),
+            "event.report": ("gate_deny", "b", "--task-id", "ag-111111",
+                             "--metadata", '{"k": 1}'),
+            "event.list": ("--task-id", "ag-111111", "--kind", "gate_deny",
+                           "--cursor", "0", "--limit", "5"),
+            "system.status": (),
+            "system.set_enforce": ("true",),
+        }
+        finals = {  # name → (action params, getter call or None)
+            "task.start": ({"task_id": "ag-111111", "expected_version": 7},
+                           ("task", "get", {"task_id": "ag-111111"})),
+            "task.complete": ({"task_id": "ag-111111", "expected_version": 7,
+                               "result": {"kind": "out_of_band"}},
+                              ("task", "get", {"task_id": "ag-111111"})),
+            "task.deliver": ({"task_id": "ag-111111", "expected_version": 7,
+                              "outcome": "delivered", "commit": sha,
+                              "base": "b" * 40, "reason": "r"},
+                             ("task", "get", {"task_id": "ag-111111"})),
+            "task.nudge": ({"task_id": "ag-111111"}, None),
+            "task.escalate": ({"task_id": "ag-111111"}, None),
+            "timer.create": ({"task_id": "ag-111111", "target": "worker",
+                              "body": "b", "after_ms": 100}, None),
+            "timer.get": ({"timer_id": "tm-11111111"}, None),
+            "timer.list": ({"task_id": "ag-111111", "overdue": False,
+                            "limit": 5, "page_token": "p1",
+                            "state": "pending"}, None),
+            "timer.cancel": ({"timer_id": "tm-11111111",
+                              "expected_version": 7},
+                             ("timer", "get", {"timer_id": "tm-11111111"})),
+            "approval.create": ({"task_id": "ag-111111", "question": "q?",
+                                 "reason": "r", "timeout_ms": 3000,
+                                 "spec": {"tool": "git.push",
+                                          "input": {"cmd": "v.sh"}}}, None),
+            "approval.get": ({"approval_id": "ap-11111111"}, None),
+            "approval.list": ({"task_id": "ag-111111", "state": "pending",
+                               "limit": 5}, None),
+            "approval.reply": ({"approval_id": "ap-11111111",
+                                "decision": "approve", "expected_version": 7,
+                                "reason": "r"},
+                               ("approval", "get",
+                                {"approval_id": "ap-11111111"})),
+            "approval.cancel": ({"approval_id": "ap-11111111",
+                                 "expected_version": 7},
+                                ("approval", "get",
+                                 {"approval_id": "ap-11111111"})),
+            "approval.check": ({"approval_id": "ap-11111111",
+                                "task_id": "ag-111111",
+                                "spec": {"tool": "git.push",
+                                         "input": {"cmd": "v.sh"}}}, None),
+            "approval.execute": ({"approval_id": "ap-11111111",
+                                  "task_id": "ag-111111",
+                                  "spec": {"tool": "git.push", "input": {"cmd": "v.sh"}},
+                                  "expected_version": 7},
+                                 ("approval", "get",
+                                  {"approval_id": "ap-11111111"})),
+            "wiki.get": ({"path": "notes/x.md"}, None),
+            "wiki.write": ({"path": "notes/x.md", "mode": "replace",
+                            "content": "hello", "expected_version": 7},
+                           ("wiki", "get", {"path": "notes/x.md"})),
+            "wiki.delete": ({"path": "notes/x.md", "expected_version": 7},
+                            ("wiki", "get", {"path": "notes/x.md"})),
+            "repo.get": ({"path": "/repo/x"}, None),
+            "repo.list": ({"limit": 5, "page_token": "p1"}, None),
+            "repo.set_dormant": ({"path": "/repo/x", "dormant": False,
+                                  "expected_version": 0},
+                                 ("repo", "get", {"path": "/repo/x"})),
+            "artifact.get": ({"artifact_id": "ar-1111111111111111",
+                              "tail_bytes": 10}, None),
+            "artifact.list": ({"task_id": "ag-111111", "phase": "gate",
+                               "result": "ok", "limit": 5}, None),
+            "event.report": ({"kind": "gate_deny", "body": "b",
+                              "task_id": "ag-111111", "metadata": {"k": 1}},
+                             None),
+            "event.list": ({"task_id": "ag-111111", "kind": "gate_deny",
+                            "cursor": 0, "limit": 5}, None),
+            "system.status": ({}, None),
+            "system.set_enforce": ({"on": True, "expected_version": 2},
+                                   ("system", "status", None)),
+        }
+        getrows = {"task": {"version": 7}, "timer": {"version": 7},
+                   "approval": {"version": 7}, "wiki": {"version": 7},
+                   "repo": None, "system": {"enforce": {"version": 2}}}
+        for name, resource, action, mutation, hop, pos, flags in agora._THIN_VERBS:
+            with self.subTest(verb=name):
+                client = _FakeClient([getrows[hop],
+                                      {"sentinel": name}] if hop
+                                     else [{"sentinel": name}])
+                import unittest.mock as mock
+                with mock.patch.object(agora, "_client",
+                                       lambda home=None: client):
+                    rc, out, err = _run_cli_inproc([name, *argvs[name]])
+                self.assertEqual((rc, err), (0, ""), out)
+                self.assertEqual(json.loads(out), {"sentinel": name})
+                final_call = client.calls[-1]
+                self.assertEqual(final_call[:3],
+                                 (resource, action, finals[name][0]), name)
+                if mutation:
+                    self.assertTrue(final_call[3].startswith("thin-"), name)
+                else:
+                    self.assertIsNone(final_call[3], name)
+                if hop:  # 两跳：getter 先行且恰一次
+                    self.assertEqual(client.calls[0][:3], finals[name][1])
+                    self.assertEqual(len(client.calls), 2, name)
+                    self.assertIsNone(client.calls[0][3], name)
+                else:
+                    self.assertEqual(len(client.calls), 1, name)
+
+    def test_thin_bad_payload_rejected_zero_http(self):  # Req: F401
+        boom = _FakeClient([])
+        import unittest.mock as mock
+        cases = (["task.complete", "ag-1", "--result", "not-json"],
+                 ["wiki.write", "notes/x.md", "replace"])
+        for argv in cases:
+            with self.subTest(argv=argv[0]):
+                with mock.patch.object(agora, "_client",
+                                       lambda home=None: boom):
+                    rc, out, err = _run_cli_inproc(argv)
+                self.assertEqual(rc, 2)
+                self.assertTrue(err.strip(), argv)
+                self.assertEqual(boom.calls, [])  # 客户端闸先行，零 HTTP
+
+    def test_task_start_root_forbidden_envelope(self):  # Req: F401
+        tid = _seed("todo")
+        p = run_cli(["task.start", tid])
+        self.assertEqual(p.returncode, 2)
+        self.assertIn("403", p.stderr)  # root 牌 403 信封，不伪造成功
+        self.assertEqual(_row(tid)["state"], "todo")  # 零副作用
+
+    def test_error_mapping_live(self):  # Req: F401
+        tid = _seed("todo")
+        p = run_cli(["task.complete", "ag-none00", "--result", "{}"])
+        self.assertEqual((p.returncode, "404" in p.stderr), (2, True))
+        p = run_cli(["task.deliver", tid, "delivered", SHA])
+        self.assertEqual((p.returncode, "409" in p.stderr), (2, True))
+        p = run_cli(["wiki.get", "no/such-page.md"])
+        self.assertEqual((p.returncode, "404" in p.stderr), (2, True))
+
+    def test_timer_and_approval_lifecycle(self):  # Req: F401
+        tid = _seed("todo")
+        p = run_cli(["timer.create", tid, "worker", "催一下",
+                     "--after-ms", "100"])
+        self.assertEqual(p.returncode, 0, p.stderr)
+        tmr = json.loads(p.stdout)
+        p = run_cli(["timer.get", tmr["id"]])
+        self.assertEqual(json.loads(p.stdout)["id"], tmr["id"])
+        self.assertIn("version", json.loads(p.stdout))
+        p = run_cli(["timer.list", "--task-id", tid])
+        self.assertIn(tmr["id"],
+                      [i["id"] for i in json.loads(p.stdout)["items"]])
+        self.assertEqual(run_cli(["timer.cancel", tmr["id"]]).returncode, 0)
+        p = run_cli(["timer.create", tid, "worker", "双窗",
+                     "--after-ms", "1", "--due-at-ms", "2"])
+        self.assertEqual((p.returncode, "400" in p.stderr), (2, True))
+        p = run_cli(["approval.create", tid, "需要裁决吗", "--reason", "r"])
+        self.assertEqual(p.returncode, 0, p.stderr)
+        app = json.loads(p.stdout)
+        p = run_cli(["approval.check", app["id"], tid,
+                     '{"tool": "git.push", "input": {"cmd": "v.sh"}}'])
+        self.assertEqual(p.returncode, 0, p.stderr)
+        p = run_cli(["approval.reply", app["id"], "approve",
+                     "--reason", "同意"])
+        self.assertEqual(p.returncode, 0, p.stderr)
+        p = run_cli(["approval.list", "--task-id", tid])
+        self.assertIn(app["id"],
+                      [i["id"] for i in json.loads(p.stdout)["items"]])
+        p = run_cli(["approval.execute", app["id"], tid,
+                     '{"tool": "git.push", "input": {"cmd": "v.sh"}}'])
+        # requester（root 自建自执）恒 403——execute 仅非 requester 可调
+        self.assertEqual((p.returncode, "403" in p.stderr), (2, True))
+        p = run_cli(["approval.create", tid, "第二条"])
+        app2 = json.loads(p.stdout)
+        self.assertEqual(run_cli(["approval.cancel", app2["id"]]).returncode,
+                         0)
+
+    def test_wiki_repo_lifecycle(self):  # Req: F401
+        p = run_cli(["wiki.write", "notes/f401.md", "create",
+                     "--content", "hello"])
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(json.loads(run_cli(["wiki.get",
+                                             "notes/f401.md"]).stdout)
+                         ["content"], "hello")
+        p = run_cli(["wiki.write", "notes/f401.md", "replace",
+                     "--content", "world"])  # 两跳 replace
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(json.loads(run_cli(["wiki.get",
+                                             "notes/f401.md"]).stdout)
+                         ["content"], "world")
+        p = run_cli(["wiki.write", "notes/f401.md", "create",
+                     "--content", "again"])
+        self.assertEqual((p.returncode, "409" in p.stderr), (2, True))
+        self.assertEqual(run_cli(["wiki.delete", "notes/f401.md"]).returncode,
+                         0)
+        p = run_cli(["wiki.get", "notes/f401.md"])
+        self.assertEqual((p.returncode, "404" in p.stderr), (2, True))
+        p = run_cli(["repo.get", "/no/such/repo"])
+        self.assertEqual((p.returncode, p.stdout.strip()), (0, "null"))
+        self.assertEqual(run_cli(["repo.list"]).returncode, 0)
+        home = str(_stack().home)
+        p = run_cli(["repo.set_dormant", home, "true"])
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertTrue(json.loads(run_cli(["repo.get", home]).stdout)
+                        ["dormant"])
+
+    def test_artifact_event_system_faces(self):  # Req: F401
+        p = run_cli(["artifact.get", "art-" + "0" * 16])
+        self.assertEqual((p.returncode, p.stdout.strip()), (0, "null"))
+        self.assertEqual(run_cli(["artifact.list"]).returncode, 0)
+        p = run_cli(["event.report", "gate_deny", "预检未过",
+                     "--metadata", '{"code": "x"}'])
+        self.assertEqual(p.returncode, 0, p.stderr)
+        p = run_cli(["event.list", "--kind", "gate_deny", "--limit", "5"])
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertGreaterEqual(len(json.loads(p.stdout)["items"]), 1)
+        p = run_cli(["system.status"])
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn("enforce", json.loads(p.stdout))
+        self.assertEqual(run_cli(["system.set_enforce", "true"]).returncode,
+                         0)
+        self.assertTrue(_stack().stack.store.get_system_config_v4()
+                        ["enforce"])
+        p = run_cli(["task.nudge", _seed("todo")])
+        self.assertEqual(p.returncode, 0, p.stderr)
+        p = run_cli(["task.escalate", _seed("todo")])
+        self.assertEqual(p.returncode, 0, p.stderr)
+
+
 class TestUnknownVerb(unittest.TestCase):
     def test_unknown_verb_and_flag_rejected_exit_two(self):  # Req: F400
         self.assertEqual(run_cli(["bogus"]).returncode, 2)
