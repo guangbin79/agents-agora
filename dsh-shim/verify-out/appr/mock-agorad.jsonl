@@ -1,32 +1,31 @@
-{"kind": "listening", "ts": 1797403083.5943058, "port": 44131, "env_dir": "/work/task-env", "enforce": "on", "not_worker": false, "home": "/work/agora-home"}
-{"kind": "http", "ts": 1797403085.5139906, "method": "GET", "path": "/api/v4/catalog"}
-{"kind": "http", "ts": 1797403088.5469933, "method": "GET", "path": "/"}
-{"kind": "http", "ts": 1797403088.5482082, "method": "GET", "path": "/"}
-{"kind": "http", "ts": 1797403088.5620537, "method": "GET", "path": "/api/v4/catalog"}
-{"kind": "http", "ts": 1797403088.5630295, "method": "POST", "path": "/api/v4/approval/check"}
-{"kind": "approval", "ts": 1797403088.563501, "op": "check", "approval_id": "ap-ok", "state": "approved", "allowed": true, "task": "t-mock", "token_ok": false}
-{"kind": "http", "ts": 1797403088.8928242, "method": "POST", "path": "/mock/stage-credential"}
-{"kind": "stage", "ts": 1797403088.8933382, "sid": "session-76c2e34c-1a82-42ec-aade-bd43d20777ec", "form": "pointer", "token_file": "/bootstrap/pr-worker-mock/session-76c2e34c-1a82-42ec-aade-bd43d20777ec/sfe71fd128dec2e97/credential.token"}
-{"kind": "http", "ts": 1797403092.8862116, "method": "GET", "path": "/"}
-{"kind": "http", "ts": 1797403092.9021783, "method": "POST", "path": "/api/v4/system/status"}
-{"kind": "http", "ts": 1797403092.904057, "method": "GET", "path": "/"}
-{"kind": "http", "ts": 1797403135.9907525, "method": "GET", "path": "/"}
-{"kind": "http", "ts": 1797403136.007107, "method": "POST", "path": "/api/v4/session/bind"}
-{"kind": "bind", "ts": 1797403136.0071816, "principal_id": "pr-worker-mock", "session_id": "session-76c2e34c-1a82-42ec-aade-bd43d20777ec", "operation_id": "bind-pointer-sfe71fd128dec2e97", "pointer_file": "bootstrap/pr-worker-mock/session-76c2e34c-1a82-42ec-aade-bd43d20777ec/sfe71fd128dec2e97/credential.json"}
-{"kind": "http", "ts": 1797403136.008656, "method": "POST", "path": "/api/v4/session/heartbeat"}
-{"kind": "http", "ts": 1797403136.0539737, "method": "GET", "path": "/"}
-{"kind": "http", "ts": 1797403136.055294, "method": "POST", "path": "/api/v4/session/heartbeat"}
-{"kind": "http", "ts": 1797403136.0557756, "method": "GET", "path": "/api/v4/catalog"}
-{"kind": "http", "ts": 1797403136.0566711, "method": "POST", "path": "/api/v4/approval/check"}
-{"kind": "approval", "ts": 1797403136.0568702, "op": "check", "approval_id": "ap-bad", "state": "approved", "allowed": false, "task": "t-mock", "token_ok": true}
-{"kind": "http", "ts": 1797403138.726325, "method": "GET", "path": "/"}
-{"kind": "http", "ts": 1797403138.728669, "method": "GET", "path": "/"}
-{"kind": "http", "ts": 1797403138.729559, "method": "GET", "path": "/api/v4/catalog"}
-{"kind": "http", "ts": 1797403138.7303548, "method": "POST", "path": "/api/v4/approval/get"}
-{"kind": "approval", "ts": 1797403138.7307434, "op": "get", "approval_id": "ap-ok", "state": "approved", "allowed": true, "task": null, "token_ok": true}
-{"kind": "http", "ts": 1797403141.1715481, "method": "GET", "path": "/"}
-{"kind": "http", "ts": 1797403141.17422, "method": "GET", "path": "/"}
-{"kind": "http", "ts": 1797403141.1753917, "method": "GET", "path": "/api/v4/catalog"}
-{"kind": "http", "ts": 1797403141.1751058, "method": "POST", "path": "/api/v4/session/heartbeat"}
-{"kind": "http", "ts": 1797403141.1761808, "method": "POST", "path": "/api/v4/approval/execute"}
-{"kind": "approval", "ts": 1797403141.1762447, "op": "execute", "approval_id": "ap-ok", "state": "approved", "allowed": true, "task": "t-mock", "token_ok": true}
+{"kind": "listening", "ts": 1797403486.0483146, "port": 46833, "env_dir": "/work/task-env", "enforce": "on", "not_worker": false, "home": "/work/agora-home"}
+{"kind": "http", "ts": 1797403487.9095268, "method": "GET", "path": "/api/v4/catalog"}
+{"kind": "http", "ts": 1797403491.2445188, "method": "GET", "path": "/"}
+{"kind": "http", "ts": 1797403491.2455566, "method": "GET", "path": "/"}
+{"kind": "http", "ts": 1797403491.2492163, "method": "GET", "path": "/api/v4/catalog"}
+{"kind": "http", "ts": 1797403491.2500095, "method": "POST", "path": "/api/v4/approval/check"}
+{"kind": "approval", "ts": 1797403491.2502944, "op": "check", "approval_id": "ap-ok", "state": "approved", "allowed": true, "task": "t-mock", "token_ok": false}
+{"kind": "http", "ts": 1797403491.32595, "method": "POST", "path": "/mock/stage-credential"}
+{"kind": "stage", "ts": 1797403491.3263695, "sid": "session-0f56f430-c309-4e76-9853-406fcec6406b", "form": "pointer", "token_file": "/bootstrap/pr-worker-mock/session-0f56f430-c309-4e76-9853-406fcec6406b/s0723181d0ef7d80e/credential.token"}
+{"kind": "http", "ts": 1797403493.3176033, "method": "GET", "path": "/"}
+{"kind": "http", "ts": 1797403493.3191185, "method": "POST", "path": "/api/v4/system/status"}
+{"kind": "http", "ts": 1797403493.320019, "method": "GET", "path": "/"}
+{"kind": "http", "ts": 1797403541.0400736, "method": "GET", "path": "/"}
+{"kind": "http", "ts": 1797403541.0412667, "method": "POST", "path": "/api/v4/session/bind"}
+{"kind": "bind", "ts": 1797403541.0413115, "principal_id": "pr-worker-mock", "session_id": "session-0f56f430-c309-4e76-9853-406fcec6406b", "operation_id": "bind-pointer-s0723181d0ef7d80e", "pointer_file": "bootstrap/pr-worker-mock/session-0f56f430-c309-4e76-9853-406fcec6406b/s0723181d0ef7d80e/credential.json"}
+{"kind": "http", "ts": 1797403541.0420947, "method": "POST", "path": "/api/v4/session/heartbeat"}
+{"kind": "http", "ts": 1797403541.0858603, "method": "GET", "path": "/"}
+{"kind": "http", "ts": 1797403541.0867527, "method": "POST", "path": "/api/v4/session/heartbeat"}
+{"kind": "http", "ts": 1797403541.08717, "method": "GET", "path": "/api/v4/catalog"}
+{"kind": "http", "ts": 1797403541.087976, "method": "POST", "path": "/api/v4/approval/check"}
+{"kind": "approval", "ts": 1797403541.0882409, "op": "check", "approval_id": "ap-bad", "state": "approved", "allowed": false, "task": "t-mock", "token_ok": true}
+{"kind": "http", "ts": 1797403543.248416, "method": "GET", "path": "/"}
+{"kind": "http", "ts": 1797403543.2510254, "method": "GET", "path": "/"}
+{"kind": "http", "ts": 1797403543.251946, "method": "GET", "path": "/api/v4/catalog"}
+{"kind": "http", "ts": 1797403543.252771, "method": "POST", "path": "/api/v4/approval/get"}
+{"kind": "approval", "ts": 1797403543.2528691, "op": "get", "approval_id": "ap-ok", "state": "approved", "allowed": true, "task": null, "token_ok": true}
+{"kind": "http", "ts": 1797403545.407728, "method": "GET", "path": "/"}
+{"kind": "http", "ts": 1797403545.4098618, "method": "GET", "path": "/"}
+{"kind": "http", "ts": 1797403545.4107172, "method": "GET", "path": "/api/v4/catalog"}
+{"kind": "http", "ts": 1797403545.4114974, "method": "POST", "path": "/api/v4/approval/execute"}
+{"kind": "approval", "ts": 1797403545.4115858, "op": "execute", "approval_id": "ap-ok", "state": "approved", "allowed": true, "task": "t-mock", "token_ok": true}

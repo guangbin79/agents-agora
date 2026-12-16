@@ -183,8 +183,10 @@ class Handler(BaseHTTPRequestHandler):
         log("http", method="POST", path=self.path)  # Req: F406 每请求一行账
         if self.path == "/mock/stage-credential":  # 测试控制面：按 sid 投递 v4 凭据
             sid = body.get("sid")
-            # sid 白名单（评审 C 册：请求可控段拼路径＝定点落盘穿越面）
-            if not isinstance(sid, str) or not re.fullmatch(r"[A-Za-z0-9._-]{1,128}", sid):
+            # sid 白名单（评审 C 册：请求可控段拼路径＝定点落盘穿越面；纯点段
+            # 会作独立组件上溯——ocr 回验补刀，一并拒）
+            if (not isinstance(sid, str) or sid in (".", "..")
+                    or not re.fullmatch(r"[A-Za-z0-9._-]{1,128}", sid)):
                 self._send(400, {"error": "sid required"})
                 return
             form = body.get("form") or "pointer"
