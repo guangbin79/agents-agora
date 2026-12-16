@@ -606,8 +606,7 @@ for pf in "$RUN_ROOT"/*/mock-home/mockctl/root.token \
   fi
 done
 
-# Req: F412 前缀形守卫（脱敏遗漏兜底）：归档面命中前缀形（含截断）即拦。
-grep -rqE 'mock-(root|worker)-[0-9a-f]{1,16}' "$OUT" && { echo "[verify] FAIL mock 牌前缀形（含截断）泄入归档产物——清除后重跑" >&2; exit 3; }
+grep -rqE 'mock-(root|worker)-[0-9a-f]{1,16}' "$OUT" && { echo "[verify] FAIL mock 牌前缀形（含截断）泄入归档产物——清除后重跑" >&2; exit 3; }  # Req: F412 前缀形守卫（脱敏遗漏兜底）
 
 # Req: F406 零 v3 请求守卫：归档账本的 http 行不得出现 v3 存量端点
 #（/cred_for_sid、/gate_deny、/v3/tools）——只打账本行，禁源文本 grep
