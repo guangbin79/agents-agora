@@ -31,17 +31,19 @@ export function resetAudit(): void {
   seen.clear();
 }
 
-/** F49 同款控制符压平（含 DEL/C1/Unicode 行界——Python splitlines 行界），恰一行不可伪造。
- * 含孤立代理段 \ud800-\udfff：JS/Python JSON 往返均物化该类，不压平则服务端
- * utf-8 落账编码失败丢行＝选择性湮灭审计（C 册 round1 实锤）。 */
+/** F49 同款控制符压平（恰一行不可伪造）。覆盖面与服务端 _check_text 的
+ * isprintable() 闸对齐（B 册 R2）：C0/C1/DEL/U+2028/2029/孤代理（既有）＋
+ * Cf 格式字符族（U+00AD 软连字符、U+200B-200F、U+202A-202E、U+2060-2064、
+ * U+2066-206F、U+FEFF、U+FFF9-FFFB——Python isprintable()==False，漏压即
+ * 整条上报被服务端拒＝选择性湮灭审计）。 */
 function flatten(s: string): string {
   return s.replace(
-    /[\x00-\x1f\x7f-\x9f\u2028\u2029\ud800-\udfff]/g,
+    /[\x00-\x1f\x7f-\x9f\u00ad\u200b-\u200f\u2028\u2029\u202a-\u202e\u2060-\u2064\u2066-\u206f\ufeff\ufff9-\ufffb\ud800-\udfff]/g,
     (c) => "\\u" + c.charCodeAt(0).toString(16).padStart(4, "0"),
   );
 }
 
-/** 压平后按字段上限截断。 */
+/** 压平后按字段上限截断（按码元切——压平已消除孤代理，UTF-16 slice 安全）。 */
 function cap(s: string, n: number): string {
   return flatten(s).slice(0, n);
 }
@@ -64,7 +66,9 @@ export function reportDeny(port: number | null, cred: Cred | null | undefined, e
     if (now - ts >= WINDOW_MS) seen.delete(k);
   }
   seen.set(key, now);
-  // target 折叠口径与 index 拒绝日志一致：fold()（空目标不折叠——resolve("")＝cwd 假路径）
+  // target 折叠口径与 index 拒绝日志一致：fold()（空目标不折叠——resolve("")＝cwd 假路径）。
+  // 空 target（bash 类 deny 无 filePath/path，B 册 R2-a）整体缺键——服务端
+  // _check_text 拒空串 metadata 值，缺键＝合法缺席，禁占位伪造。
   const target = ev.target ? fold(ev.target) : "";
   // operation_id 由节流键＋窗派生（同键同窗稳定＝服务端幂等键；hex 无冒号）。
   const win = Math.floor(now / WINDOW_MS);
@@ -72,11 +76,17 @@ export function reportDeny(port: number | null, cred: Cred | null | undefined, e
   void v4Call(port, "event", "report", {
     kind: "gate_deny",
     body: reason,
-    metadata: { sid, tool, target: cap(target, CAPS.target), reason },
+    metadata: {
+      sid, tool, reason,
+      ...(target ? { target: cap(target, CAPS.target) } : {}),
+    },
     // 零 actor 字段：actor 恒服务端认证主体（MACHINE_KINDS 防伪闸，客户端传入即拒）
   }, {
     token: cred.token,
     sid: cred.sid,
     operationId: `gate-deny-${digest}`,
-  }); // v4Call 永不 reject（尽力而为：审计绝不负影响判定链）
+  }).then((r) => {
+    // 首次必发（B 册 R2）：发送败态撤窗——同键窗内可重试，事件不永久丢失。
+    if (r === null || r.ok === false) seen.delete(key);
+  }).catch(() => {}); // v4Call 永不 reject；兜底守恒
 }

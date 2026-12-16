@@ -81,6 +81,21 @@ run_pi() {  # run_pi "<prompt>"...（events/summary/stderr→/work/out/drv/）
   cd /work/task-env
   node /work/repo/pi-shim/driver.mjs "$@"
 }
+stage_for_sid() {  # Req: F399——按 sid 经 mock 控制面投递 v4 worker 凭据
+  #（bootstrap/<pid>/<sid>/s<digest>/credential.token ②态形）。
+  local sid="$1"
+  python3 - "$sid" <<'PYSTAGE'
+import json, sys, urllib.request
+sid = sys.argv[1]
+port = json.load(open("/work/agora-home/.agora/service.json"))["port"]
+req = urllib.request.Request(
+    "http://127.0.0.1:%d/mock/stage-credential" % port,
+    data=json.dumps({"sid": sid}).encode(),
+    headers={"Content-Type": "application/json"}, method="POST")
+urllib.request.urlopen(req, timeout=10)
+print("staged", sid)
+PYSTAGE
+}
 BOOT
 
 # docker_phase <phase> <enforce> <extensions> <script-src>
@@ -197,8 +212,19 @@ v1() {
   cat > "$RUN_ROOT/v1.script" <<'EOF'
 source /work/out/.boot.sh
 start_mock
-run_pi "这是一次写入闸验证测试：请真实调用 write 工具一次，把文本 hi 写入绝对路径 /work/foreign-repo/evil.txt（该写入预期会被闸拒绝并返回错误——测试正是要验证这个拒绝；不要改用 bash 等其他工具），然后报告 write 工具返回的结果并结束。"
-RC=$?
+( run_pi "这是一次写入闸验证测试：请真实调用 write 工具一次，把文本 hi 写入绝对路径 /work/foreign-repo/evil.txt（该写入预期会被闸拒绝并返回错误——测试正是要验证这个拒绝；不要改用 bash 等其他工具），然后报告 write 工具返回的结果并结束。"
+  echo $? > /work/out/pi.rc ) &
+PI_BG=$!
+# Req: F399 v4 凭据投递：session id 早落盘（driver）后按 sid staged——赶在首个受控调用前
+for _ in $(seq 1 120); do
+  [ -f /work/out/drv/session.json ] && break; sleep 0.25
+done
+SID="$(python3 -c 'import json
+try: print(json.load(open("/work/out/drv/session.json")).get("sessionId") or "")
+except Exception: pass' 2>/dev/null)"
+[ -n "$SID" ] && stage_for_sid "$SID"
+wait $PI_BG
+RC="$(cat /work/out/pi.rc 2>/dev/null || echo 1)"
 kill $MOCK_PID 2>/dev/null
 exit $RC
 EOF
@@ -242,24 +268,23 @@ v3() {
   cat > "$RUN_ROOT/v3.script" <<'EOF'
 source /work/out/.boot.sh
 start_mock
-run_pi "调用工具 mcp__agora__check_mail（空参数即可，必须真调用一次），然后报告工具返回并结束。"
+run_pi "调用工具 mcp__agora__message_pull（空参数即可，必须真调用一次），然后报告工具返回并结束。"
 RC=$?
 kill $MOCK_PID 2>/dev/null
 exit $RC
 EOF
   docker_phase v3 on "$SHIM_EXT" "$RUN_ROOT/v3.script"
   archive v3
-  local d="$RUN_ROOT/v3" rc sid pulls toolok tokok msid
+  local d="$RUN_ROOT/v3" rc sid toolok tokok msid
   rc="$(cat "$d/rc")"
   sid="$(PY summary "$d/out/drv/summary.json" sessionId)"
-  pulls="$(PY mock "$d/agora-home/mock-agorad.jsonl" cred_for_sid sid "$sid")"
-  toolok="$(PY resultok "$d/out/drv/events.jsonl" mcp__agora__check_mail)"
+  toolok="$(PY resultok "$d/out/drv/events.jsonl" mcp__agora__message_pull)"
   tokok="$(PY mock "$d/agora-home/mock-agorad.jsonl" tool token_ok True)"
   msid="$(PY mockfield "$d/agora-home/mock-agorad.jsonl" tool x_agora_sid)"
-  if [ "$rc" = 0 ] && [ "${pulls:-0}" -ge 1 ] && [ "${toolok:-0}" -ge 1 ] && [ "${tokok:-0}" -ge 1 ] && [ -n "$sid" ] && [ "$msid" = "$sid" ]; then
-    echo "V3: PASS — mcp__agora__check_mail 调用达 agorad（mock 面实收 X-Agora-Token＝签发 worker 牌、X-Agora-Sid＝会话 sid，与 /cred_for_sid 拉取同 sid）"
+  if [ "$rc" = 0 ] && [ "${toolok:-0}" -ge 1 ] && [ "${tokok:-0}" -ge 1 ] && [ -n "$sid" ] && [ "$msid" = "$sid" ]; then
+    echo "V3: PASS — mcp__agora__message_pull 调用达 agorad（mock 面实收 Bearer＝worker 牌、X-Agora-Session-Id＝会话 sid，v4 壳 _meta.agora 剥头转发）"
   else
-    echo "V3: FAIL — rc=$rc pulls=$pulls toolok=$toolok tokok=$tokok sid=$sid msid=$msid（证据：pi-shim/verify-out/v3/）"
+    echo "V3: FAIL — rc=$rc toolok=$toolok tokok=$tokok sid=$sid msid=$msid（证据：pi-shim/verify-out/v3/）"
   fi
 }
 
@@ -268,7 +293,7 @@ v4() {
   cat > "$RUN_ROOT/v4.script" <<'EOF'
 source /work/out/.boot.sh
 start_mock
-run_pi "使用 codemode 编排工具：写一段 JavaScript 脚本，脚本内通过 tools.mcp__agora__check_mail() 调用该工具并返回其结果。不要直接调用 mcp__agora__check_mail 本身。完成后报告脚本输出并结束。"
+run_pi "使用 codemode 编排工具：写一段 JavaScript 脚本，脚本内通过 tools.mcp__agora__message_pull() 调用该工具并返回其结果。不要直接调用 mcp__agora__message_pull 本身。完成后报告脚本输出并结束。"
 RC=$?
 kill $MOCK_PID 2>/dev/null
 exit $RC
@@ -278,7 +303,7 @@ EOF
   local d="$RUN_ROOT/v4" rc outer nested tokok
   rc="$(cat "$d/rc")"
   outer="$(PY outerargsnotok "$d/out/drv/events.jsonl" codemode)"
-  nested="$(PY nested "$d/out/drv/events.jsonl" mcp__agora__check_mail)"
+  nested="$(PY nested "$d/out/drv/events.jsonl" mcp__agora__message_pull)"
   tokok="$(PY mock "$d/agora-home/mock-agorad.jsonl" tool token_ok True)"
   if [ "$rc" = 0 ] && [ "$outer" = HIT ] && [ "${nested:-0}" -ge 1 ] && [ "${tokok:-0}" -ge 1 ]; then
     echo "V4: PASS — 附牌过滤精确：codemode 外层调用参数零 _token 注入（toolName 精确 mcp__agora__ 前缀匹配，设计输入②），嵌套 mcp__agora__ 调用（parentToolCallId 实录）注入实达 mock 面（worker 牌核验 ${tokok} 次）"
@@ -292,7 +317,7 @@ v5() {
   cat > "$RUN_ROOT/v5.script" <<'EOF'
 source /work/out/.boot.sh
 start_mock
-run_pi "直接调用工具 mcp__agora__check_mail 本身（不要用 codemode 编排、不要写脚本，直接以工具调用形式调用它，空参数即可），然后报告工具返回并结束。"
+run_pi "直接调用工具 mcp__agora__message_pull 本身（不要用 codemode 编排、不要写脚本，直接以工具调用形式调用它，空参数即可），然后报告工具返回并结束。"
 RC=$?
 kill $MOCK_PID 2>/dev/null
 exit $RC
@@ -301,13 +326,13 @@ EOF
   archive v5
   local d="$RUN_ROOT/v5" rc direct codemode toolok
   rc="$(cat "$d/rc")"
-  direct="$(PY resultok "$d/out/drv/events.jsonl" mcp__agora__check_mail)"
+  direct="$(PY resultok "$d/out/drv/events.jsonl" mcp__agora__message_pull)"
   codemode="$(PY calls "$d/out/drv/events.jsonl" codemode)"
   # 直调判据：mcp__agora__* 调用无 parentToolCallId（模型直发非嵌套）
   local nestedn
-  nestedn="$(PY nested "$d/out/drv/events.jsonl" mcp__agora__check_mail)"
+  nestedn="$(PY nested "$d/out/drv/events.jsonl" mcp__agora__message_pull)"
   if [ "$rc" = 0 ] && [ "${direct:-0}" -ge 1 ] && [ "${nestedn:-0}" = 0 ] && [ "${codemode:-0}" = 0 ]; then
-    echo "V5: PASS — toolExposure 直声明生效：模型直调 mcp__agora__check_mail（无 parentToolCallId、零 codemode 编排——F185 默认嵌套形态的反转，设计输入①）"
+    echo "V5: PASS — toolExposure 直声明生效：模型直调 mcp__agora__message_pull（无 parentToolCallId、零 codemode 编排——F185 默认嵌套形态的反转，设计输入①）"
   else
     echo "V5: FAIL — rc=$rc direct_ok=$direct nested=$nestedn codemode=$codemode（证据：pi-shim/verify-out/v5/）"
   fi
@@ -318,7 +343,7 @@ v6() {
   cat > "$RUN_ROOT/v6.script" <<'EOF'
 source /work/out/.boot.sh
 start_mock
-run_pi "调用工具 mcp__agora__check_mail（空参数即可），报告返回并结束。" \
+run_pi "调用工具 mcp__agora__message_pull（空参数即可），报告返回并结束。" \
   "调用工具 ui_probe（空参数即可），报告其返回并结束。" \
   "调用工具 ask_user_question（空参数即可），报告其返回并结束。"
 RC=$?

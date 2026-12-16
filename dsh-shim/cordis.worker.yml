@@ -23,7 +23,8 @@
     model: glm-5.3
 
 - insert:
-    # 真 MCP 壳：容器内经 stdio 挂本仓 agora_mcp.py，工具名 mcp__agora__*。
+    # 真 MCP 壳：容器内经 stdio 挂本仓 agora_mcp_v4.py（Req: F399 与附牌
+    # _meta.agora 同批对齐），工具名 mcp__agora__<resource_action>。
     # command/args 按容器内挂载路径（run-worker.sh 固定 /work/repo）。
     - id: agora-mcp
       name: '@deepseek-ai/dsh-mcp-client'
@@ -32,7 +33,7 @@
         transport: stdio
         command: python3
         args:
-          - /work/repo/agora_mcp.py
+          - /work/repo/agora_mcp_v4.py
         env: {}
         cwd: /work
         toolCallTimeoutMs: 60000

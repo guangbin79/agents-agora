@@ -3,7 +3,7 @@
 # 形态（任务契约）：--network=host（GLM 代理与 agorad 均 127.0.0.1）＋-u 对齐
 # 宿主 UID（写产物归宿主用户，容器内 root 仅用于免 sudo 装 bwrap）＋dsh-home
 # 独立目录＋AGORA_HOME 隔离目录。挂载位：本仓 /work/repo（shim 源/共享核心/
-# agora_mcp.py，只读）；任务 worktree 与隔离 AGORA_HOME 由调用方注入（F183 e2e
+# agora_mcp_v4.py，只读）；任务 worktree 与隔离 AGORA_HOME 由调用方注入（F183 e2e
 # 预留位：<task-env>/<agora-home>，见 verify.sh 的实参用法）。
 # 凭据纪律：GLM_API_KEY 只从调用方环境透传（docker -e），本脚本零落盘零回显。
 set -euo pipefail

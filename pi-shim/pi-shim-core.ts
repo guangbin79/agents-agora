@@ -7,31 +7,31 @@
  *     （pi 语义 fail-closed），故无需 enforceMemo/guard 兜底副本。
  *   - 判定核心源级复用（F176 资产，禁拷贝）：shouldBlock/豁免面/拒因文案全部
  *     import ../agora-plugin/core/*——越界写拒因与 opencode/dsh 版同源。
- *   - 附牌：mcp__agora__* 的 tool_call input 原位改写注入 _token/_sid（F185 P4
+ *   - 附牌：mcp__agora__* 的 tool_call input 原位改写注入 _meta.agora（F185 P4
  *     实证，嵌套 codemode 调用同触发）；过滤＝前缀快筛＋归属精确回查（namespace
  *     恰为 mcp__agora——W-1 修复：前缀可被抢注服务器 agora__x 命中，C 册实证）；
  *     codemode 编排壳外层调用 toolName＝"codemode" 不误注入（设计输入②）。
  *   - 身份：sid＝ctx.sessionManager.getSessionId()（pi 会话稳定标识，与将来
  *     服务侧 access/pi.py 记账的 worker_sid 对齐单值来源）。
- *   - 审计：core/audit.ts reportDeny fire-and-forget POST /gate_deny。
+ *   - 审计：core/audit.ts reportDeny fire-and-forget POST /api/v4/event/report。
  *   - question 闸（F185 P6 选型）：pi 无内建 question 工具；本闸只守扩展自注册
  *     的 question 面（question/ask_user_question 名，dsh/opencode 同名对齐）——
  *     worker 凭据→拒并引导 post(kind=question)；ctx.ui 对话面本身不杀（P6 实证
  *     RPC 模式经 extension_ui_request 转发不僵死，V6 容器级复证）。
- *   - MCP 挂接：pi.registerMcpServer("agora", python3 <repo>/agora_mcp.py)——
+ *   - MCP 挂接：pi.registerMcpServer("agora", python3 <repo>/agora_mcp_v4.py)——
  *     server 名 agora → 工具名 mcp__agora__<tool> 与附牌前缀天然对齐；本仓
- *     agora_mcp.py 路径相对本文件解析（容器内＝/work/repo/agora_mcp.py）。
+ *     agora_mcp_v4.py 路径相对本文件解析（容器内＝/work/repo/agora_mcp_v4.py）。
  *   - 工具面直声明（设计输入①）：toolExposure {"*":"direct"}——F185 默认
  *     （MCP 工具走 codemode 嵌套不直声明）的反转，mcp__agora__* 直声明给模型。
  * 本文件只做接线（与 index.ts 同层）；一切判定语义在 core，禁在此复制。
  */
 import { fileURLToPath } from "node:url"
 import {
-  ensureOnce, resetLift, LIFT_RECOVER, AGORAD_TIMEOUT_MS, agoradUrl,
+  ensureOnce, resetLift, LIFT_RECOVER, v4Call,
   type LiftResult,
 } from "../agora-plugin/core/lift.ts"
 import {
-  getCredential, pullCredential, readRootToken, type PullResult,
+  getCredential, resolveCredential, readRootCredential, type PullResult,
 } from "../agora-plugin/core/cred.ts"
 import { reportDeny } from "../agora-plugin/core/audit.ts"
 import {
@@ -48,7 +48,7 @@ import { isDormant } from "../agora-plugin/scope.ts"
 
 /** pi 工具面与共享核心判定类同名直通（read/bash/edit/write——pi 与 opencode
  * 同名，零映射；无 dsh 的 apply_patch/str_replace_editor 变体）。 */
-const AGORA_MCP_SCRIPT = fileURLToPath(new URL("../agora_mcp.py", import.meta.url))
+const AGORA_MCP_SCRIPT = fileURLToPath(new URL("../agora_mcp_v4.py", import.meta.url))  // Req: F399 与 _meta.agora 附牌同批对齐
 
 /** 写目标提取（与 opencode 版 input.filePath||input.path 同旨；pi 内建
  * read/edit/write 参数名＝path——write.d.ts/edit.d.ts 实证）。 */
@@ -62,23 +62,18 @@ function targetsOf(args: unknown): string[] {
   return direct ? [direct] : []
 }
 
-/** enforce 旗拉取（§5.1 核验面，与 index.ts/pullEnforce 同式）：lift 定端口→
- * root 牌头读 /health.enforce_on；不可达/异常一律 true＝默认拒（安全向）。 */
+/** enforce 旗拉取（§5.1 核验面，Req: F399 与 index.ts pullEnforce 逐字同源）：
+ * lift 定端口→POST /api/v4/system.status 持 root bearer（root.json 恰五键
+ * descriptor）读 enforce.value；不可达/坏信封一律 true＝默认拒（安全向）。 */
 async function pullEnforce(): Promise<boolean> {
   const lift = await ensureOnce()
   if (!lift.ok) return true
-  try {
-    const tok = readRootToken()
-    if (tok === null) return true
-    const r = await fetch(agoradUrl(lift.port, "/health"), {
-      headers: { "X-Agora-Token": tok },
-      signal: AbortSignal.timeout(AGORAD_TIMEOUT_MS),
-    })
-    if (!r.ok) return true
-    return ((await r.json()) as { enforce_on?: boolean }).enforce_on !== false
-  } catch {
-    return true
-  }
+  const root = readRootCredential()
+  if (root === null) return true
+  const r = await v4Call(lift.port, "system", "status", {}, { token: root.token })
+  if (r === null || r.ok === false) return true
+  const v = (r.result as { enforce?: { value?: unknown } }).enforce?.value
+  return v !== false
 }
 
 function debug(line: string): void {
@@ -127,8 +122,8 @@ export default function (pi: PiApi): void {
   pi.on("project_trust", async () => ({ trusted: "no", remember: false }))
 
   // MCP 挂接（设计输入①）：registerMcpServer 而非 mcp.json——扩展内自足，零
-  // pi-home 配置依赖；env 继承 pi 进程（AGORA_HOME 由容器注入）。agora_mcp.py
-  // 的 AGORAD_URL/service.json 寻址与 _token/_sid 剥头逻辑见其文件头。
+  // pi-home 配置依赖；env 继承 pi 进程（AGORA_HOME 由容器注入）。agora_mcp_v4.py
+  // 的 AGORAD_URL/service.json 寻址与 _meta.agora 剥头逻辑见其文件头（v4 壳）。
   pi.registerMcpServer("agora", {
     command: "python3",
     args: [AGORA_MCP_SCRIPT],
@@ -172,7 +167,7 @@ export default function (pi: PiApi): void {
 
       const targets = targetsOf(input)
       // Req: F263 危险类目一次判定两用（index.ts 同款）：拉旗预过滤＋门判定
-      //（纯函数零 HTTP——命中才付 pullEnforce/pullCredential 开销）。
+      //（纯函数零 HTTP——命中才付 pullEnforce/解析开销）。
       const dangerous = dangerCategory(tool, input)
       const relevant = enforceRelevant(tool)
       const on = (relevant || dangerous !== null) ? await pullEnforce() : false
@@ -181,26 +176,31 @@ export default function (pi: PiApi): void {
       if (ownAgora && lift && !lift.ok) resetLift() // 冷启动自愈：败态即复位 memo（LIFT_RECOVER 承诺）
       let cred = getCredential(sid)
       let pull: PullResult | null = null
-      // 拉取闭合三面（与 index.ts 同口径）：write/readish 判定面（enforce on 才
-      // 消费）＋agora_* 附牌面（不论旗）；半条缓存（缺 token 或缺 envDir）＝未命中。
+      // 解析闭合（Req: F399，与 index.ts 同口径）：agora 附牌面只看 token（MCP
+      // 调用不消费 envDir——半条缓存 worker 牌照常附，解析不得把它降级成 root）；
+      // write/readish/danger 判定面看 token＋envDir（root 牌无 envDir 属设计形
+      // 不重解析）。双态 boot 解析自愈（①bind／②直读／root.json 回退）；节流每
+      // sid 30s。
+      const credMissing = !cred?.token
+        || (!ownAgora && !cred?.envDir && cred?.role !== "root")
       if (
-        (!cred?.token || !cred.envDir) && lift?.ok &&
+        credMissing && lift?.ok &&
         (ownAgora || dangerous !== null ||
           (on && (isWriteTool(tool) || targets.some((t) => readishGated(tool, t)))))
       ) {
-        pull = await pullCredential(sid, lift.port)
+        pull = await resolveCredential(sid, cwd, lift.port)
         if (pull.cred) cred = pull.cred
       }
       debug(
         `tool=${tool} sid=${sid} cred=${!cred?.token || !cred.envDir ? (pull ? pull.reason : "miss") : "cache"} pull=${pull?.reason ?? "-"} enforce=${on}`,
       )
 
-      // 附牌（F185 P4 实证机制）：前缀＋归属双命中才注入（设计输入②：codemode
-      // 外层编排壳 toolName＝"codemode" 不命中；W-1：抢注工具不获牌）；换牌落空
-      // 即不附（MCP 壳 -32001 安全向，与 opencode 版同口径）。
+      // 附牌（F185 P4 实证机制；Req: F399 v4 形 _meta.agora 与 index.ts 同源）：
+      // 前缀＋归属双命中才注入（设计输入②：codemode 外层编排壳 toolName＝
+      // "codemode" 不命中；W-1：抢注工具不获牌）；换牌落空即不附（MCP 壳
+      // -32001 安全向，与 opencode 版同口径）。
       if (ownAgora && cred?.token) {
-        input._token = cred.token
-        input._sid = sid
+        input._meta = { agora: { token: cred.token, session_id: sid } }
       }
 
       // 判定链：逐目标判（pi edit 单 path 单目标；read/bash 同名直通核心语义）。
@@ -227,20 +227,21 @@ export default function (pi: PiApi): void {
             "agora_approval_request", "mcp__agora__approval_request")
         } else if (dv.kind === "verify") {
           const r = lift?.ok
-            ? await verifyApproval(lift.port, dv.approval, cred?.tid, specOf(tool, input))
+            ? await verifyApproval(lift.port, cred, dv.approval, cred?.tid, specOf(tool, input))
             : null
           if (!r || r.status !== "approved" || !r.match) {
             hint = approvalDenyHint(r, dv.approval)
           }
         } else if (dv.kind === "pass" && approvalRef && dangerous !== null) {
-          notifyApprovalExecuted(lift?.ok ? lift.port : null, approvalRef,
-            cred?.tid, specOf(tool, input), sid)
+          notifyApprovalExecuted(lift?.ok ? lift.port : null, cred, approvalRef,
+            cred?.role === "worker" ? cred.tid : undefined, specOf(tool, input))
         }
       }
       if (hint) {
         debug(`deny tool=${tool} sid=${sid} target=${flattenCtrl(fold(hitTarget))} hint=${hint}`)
-        // 拒绝审计（Req: F176）：fire-and-forget，节流/失败静默——绝不负影响判定。
-        reportDeny(lift?.ok ? lift.port : null, {
+        // 拒绝审计（Req: F176→F399 v4 event.report）：fire-and-forget，节流/失败
+        // 静默——绝不负影响判定。
+        reportDeny(lift?.ok ? lift.port : null, cred, {
           sid, tool, target: hitTarget, reason: hint,
         })
         const reason = lift && !lift.ok ? `${hint}（${LIFT_RECOVER}；拒因：${lift.reason}）` : hint

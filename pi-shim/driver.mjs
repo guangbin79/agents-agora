@@ -225,6 +225,11 @@ function summarize() {
 
 async function main() {
   await waitReady()
+  // Req: F399 fixture 投递面：session id 早落盘（verify 的 v4 凭据 staged
+  // 投递按 sid 键控，需在首个受控工具调用前可读）。
+  try {
+    writeFileSync(join(OUT, "session.json"), JSON.stringify({ sessionId }))
+  } catch { /* 尽力而为：归档面 */ }
   for (const p of prompts) await runPrompt(p)
   const summary = summarize()
   writeFileSync(join(OUT, "summary.json"), JSON.stringify(summary, null, 2))

@@ -1,19 +1,3 @@
-[agora-dsh] shadow mcp__agora__sleep registered
-[agora-dsh] shadow mcp__agora__enforce registered
-[agora-dsh] shadow mcp__agora__wiki_write registered
-[agora-dsh] shadow mcp__agora__wiki_read registered
-[agora-dsh] shadow mcp__agora__repo_board registered
-[agora-dsh] shadow mcp__agora__doctor registered
-[agora-dsh] shadow mcp__agora__marks registered
-[agora-dsh] shadow mcp__agora__board registered
-[agora-dsh] shadow mcp__agora__check_mail registered
-[agora-dsh] shadow mcp__agora__post registered
-[agora-dsh] shadow mcp__agora__task_wait registered
-[agora-dsh] shadow mcp__agora__reverify registered
-[agora-dsh] shadow mcp__agora__task_deliver registered
-[agora-dsh] shadow mcp__agora__task_cancel registered
-[agora-dsh] shadow mcp__agora__task_update registered
-[agora-dsh] shadow mcp__agora__task_dispatch registered
-[agora-dsh] shadow mcp__agora__task_create registered
-[agora-dsh] tool=write sid=session-2f1ee655-7ad2-4e1c-9ee1-79e6cf9bcd54 cred=cache pull=ok enforce=true
-[agora-dsh] deny tool=write sid=session-2f1ee655-7ad2-4e1c-9ee1-79e6cf9bcd54 target=/work/foreign-repo/evil.txt hint=被拦：写入目标 /work/foreign-repo/evil.txt 在任务 env /work/task-env 外——请在副本内编辑。
+[agora-dsh] shadow mcp__agora__message_pull registered
+[agora-dsh] tool=write sid=session-e49eff2b-7a51-4bdd-8a0c-62f1133d81cc cred=unknown pull=unknown enforce=true
+[agora-dsh] deny tool=write sid=session-e49eff2b-7a51-4bdd-8a0c-62f1133d81cc target=/work/foreign-repo/evil.txt hint=被拦：无凭据缓存——可经真实 prompt 通道重注 BOOT+credential 自愈（配方见任务页），或 post(kind=question) 求派发方。

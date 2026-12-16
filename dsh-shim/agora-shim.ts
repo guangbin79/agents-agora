@@ -6,22 +6,22 @@
  *   - 判定核心源级复用（F176 资产，禁拷贝）：shouldBlock/fold/豁免面/拒因文案全部
  *     import ../agora-plugin/core/*——越界写拒因与 opencode 版同源。
  *   - 附牌：tools/change 发现 mcp__agora__* 全局注册后，在 worker agent 的
- *     agent.ctx 作用域重注册同名 shadow，包装 execute 注入 _token/_sid 再委托
+ *     agent.ctx 作用域重注册同名 shadow，包装 execute 注入 _meta.agora 再委托
  *     ctx.tools.get() 逐调用动态取的全局定义（F181 P4 实证机制；换代即重同步）。
  *   - 身份：sid＝dsh Session id（exec.agent.id / agent.session.id 同一标识；
  *     headless --json 的 session 事件同源）——与 agorad 将来记录的 worker_sid
  *     对齐的单值来源。
- *   - 审计：core/audit.ts reportDeny fire-and-forget POST /gate_deny。
+ *   - 审计：core/audit.ts reportDeny fire-and-forget POST /api/v4/event/report。
  *   - question 闸（F181 P6 选型）：headless 无弹框通道——对 worker 在
  *     pre-execute 直接 deny（结构化错误回流模型，不弹框不僵死）。
  * 本文件只做接线（与 index.ts 同层）；一切判定语义在 core，禁在此复制。
  */
 import {
-  ensureOnce, resetLift, LIFT_RECOVER, AGORAD_TIMEOUT_MS, agoradUrl,
+  ensureOnce, resetLift, LIFT_RECOVER, v4Call,
   type LiftResult,
 } from "../agora-plugin/core/lift.ts"
 import {
-  getCredential, pullCredential, readRootToken, type PullResult,
+  getCredential, resolveCredential, readRootCredential, type PullResult,
 } from "../agora-plugin/core/cred.ts"
 import { reportDeny } from "../agora-plugin/core/audit.ts"
 import {
@@ -88,9 +88,10 @@ function cwdOf(exec: { agent?: { session?: { header?: { cwd?: unknown } } } }): 
   return typeof cwd === "string" && cwd ? cwd : process.cwd()
 }
 
-/** enforce 旗拉取（§5.1 核验面，与 index.ts pullEnforce 同式）：lift 定端口→
- * root 牌头读 /health.enforce_on；不可达/异常一律 true＝默认拒（安全向）。
- * 结果按 sid 记忆（off 记忆带 30s 窗——与 cred 拉取节流同界）：供同步 guard
+/** enforce 旗拉取（§5.1 核验面，Req: F399 与 index.ts pullEnforce 逐字同源）：
+ * lift 定端口→POST /api/v4/system.status 持 root bearer（root.json 恰五键
+ * descriptor）读 enforce.value；不可达/坏信封一律 true＝默认拒（安全向）。
+ * 结果按 sid 记忆（off 记忆带 30s 窗——与 cred 解析节流同界）：供同步 guard
  * 兜底判 enforce off 放行面（V2）；窗外的陈旧 off 不作为放行依据（B 册 R1：
  * 旗翻回 on 且瀑布被旁路时，兜底面不得 fail-open），过期回落凭据核验。 */
 const ENFORCE_MEMO_TTL_MS = 30_000
@@ -99,18 +100,12 @@ const enforceMemo = new Map<string, { on: boolean; at: number }>()
 async function pullEnforce(): Promise<boolean> {
   const lift = await ensureOnce()
   if (!lift.ok) return true
-  try {
-    const tok = readRootToken()
-    if (tok === null) return true
-    const r = await fetch(agoradUrl(lift.port, "/health"), {
-      headers: { "X-Agora-Token": tok },
-      signal: AbortSignal.timeout(AGORAD_TIMEOUT_MS),
-    })
-    if (!r.ok) return true
-    return ((await r.json()) as { enforce_on?: boolean }).enforce_on !== false
-  } catch {
-    return true
-  }
+  const root = readRootCredential()
+  if (root === null) return true
+  const r = await v4Call(lift.port, "system", "status", {}, { token: root.token })
+  if (r === null || r.ok === false) return true
+  const v = (r.result as { enforce?: { value?: unknown } }).enforce?.value
+  return v !== false
 }
 
 function debug(line: string): void {
@@ -169,7 +164,7 @@ export function apply(ctx: unknown): void {
     const mapped = coreToolName(tool)
     const targets = targetsOf(exec.arguments)
     // Req: F263 危险类目一次判定两用（index.ts 同款）：拉旗预过滤＋门判定
-    //（纯函数零 HTTP——命中才付 pullEnforce/pullCredential 开销）。
+    //（纯函数零 HTTP——命中才付 pullEnforce/解析开销）。
     const dInput = (exec.arguments && typeof exec.arguments === "object"
       && !Array.isArray(exec.arguments)
       ? (exec.arguments as Record<string, unknown>) : {})
@@ -184,14 +179,18 @@ export function apply(ctx: unknown): void {
     if (isAgora && lift && !lift.ok) resetLift() // 冷启动自愈：败态即复位 memo（LIFT_RECOVER 承诺）
     let cred = getCredential(sid)
     let pull: PullResult | null = null
-    // 拉取闭合三面（与 index.ts 同口径）：write/readish 判定面（enforce on 才消费）
-    // ＋agora_* 附牌面（不论旗）；半条缓存（缺 token 或缺 envDir）＝未命中。
+    // 解析闭合（Req: F399，与 index.ts 同口径）：agora 附牌面只看 token（MCP 调用
+    // 不消费 envDir——半条缓存 worker 牌照常附，解析不得把它降级成 root）；
+    // write/readish/danger 判定面看 token＋envDir（root 牌无 envDir 属设计形不重
+    // 解析）。双态 boot 解析自愈（①bind／②直读／root.json 回退）；节流每 sid 30s。
+    const credMissing = !cred?.token
+      || (!isAgora && !cred?.envDir && cred?.role !== "root")
     if (
-      (!cred?.token || !cred.envDir) && lift?.ok &&
+      credMissing && lift?.ok &&
       (isAgora || dangerous !== null ||
         (on && (isWriteTool(mapped) || targets.some((t) => readishGated(mapped, t)))))
     ) {
-      pull = await pullCredential(sid, lift.port)
+      pull = await resolveCredential(sid, cwd, lift.port)
       if (pull.cred) cred = pull.cred
     }
     debug(
@@ -221,20 +220,21 @@ export function apply(ctx: unknown): void {
           "agora_approval_request", "mcp__agora__approval_request")
       } else if (dv.kind === "verify") {
         const r = lift?.ok
-          ? await verifyApproval(lift.port, dv.approval, cred?.tid, specOf(tool, dInput))
+          ? await verifyApproval(lift.port, cred, dv.approval, cred?.tid, specOf(tool, dInput))
           : null
         if (!r || r.status !== "approved" || !r.match) {
           hint = approvalDenyHint(r, dv.approval)
         }
       } else if (dv.kind === "pass" && approvalRef && dangerous !== null) {
-        notifyApprovalExecuted(lift?.ok ? lift.port : null, approvalRef,
-          cred?.tid, specOf(tool, dInput), sid)
+        notifyApprovalExecuted(lift?.ok ? lift.port : null, cred, approvalRef,
+          cred?.role === "worker" ? cred.tid : undefined, specOf(tool, dInput))
       }
     }
     if (hint) {
       debug(`deny tool=${tool} sid=${sid} target=${flattenCtrl(fold(hitTarget))} hint=${hint}`)
-      // 拒绝审计（Req: F176）：fire-and-forget，节流/失败静默——绝不负影响判定。
-      reportDeny(lift?.ok ? lift.port : null, {
+      // 拒绝审计（Req: F176→F399 v4 event.report）：fire-and-forget，节流/失败
+      // 静默——绝不负影响判定。
+      reportDeny(lift?.ok ? lift.port : null, cred, {
         sid, tool, target: hitTarget, reason: hint,
       })
       const reason = lift && !lift.ok ? `${hint}（${LIFT_RECOVER}；拒因：${lift.reason}）` : hint
@@ -283,7 +283,8 @@ export function apply(ctx: unknown): void {
   type ShadowRec = { dispose: () => void; def: unknown }
   const shadowLayers = new Map<object, Map<string, ShadowRec>>()
 
-  /** shadow execute：注入 _token/_sid 后委托「逐调用动态取」的全局定义
+  /** shadow execute：注入 _meta.agora={token, session_id}（Req: F399 v4 附牌形，
+   * 与 index.ts 逐字同源）后委托「逐调用动态取」的全局定义
    * （P4R：全局定义换代后 shadow 仍取到新定义执行）。换牌落空即不附
    * （MCP 壳 -32001 安全向，与 opencode 版同口径）。 */
   function shadowExecute(name: string) {
@@ -298,7 +299,7 @@ export function apply(ctx: unknown): void {
         cred?.token && args && typeof args === "object" && !Array.isArray(args)
       ) {
         return def.execute(
-          { ...(args as Record<string, unknown>), _token: cred.token, _sid: sid },
+          { ...(args as Record<string, unknown>), _meta: { agora: { token: cred.token, session_id: sid } } },
           exec,
         )
       }

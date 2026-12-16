@@ -49,6 +49,39 @@ run_dsh() {  # run_dsh "<prompt>"（events→/work/out/events.jsonl，stderr 另
   dsh --profile headless --patch /work/repo/dsh-shim/cordis.worker.yml \
     --json "$@" "$prompt" >/work/out/events.jsonl 2>/work/out/stderr.log
 }
+stage_for_sid() {  # Req: F399——按 sid 经 mock 控制面投递 v4 worker 凭据
+  #（bootstrap/<pid>/<sid>/s<digest>/credential.token ②态形）。v4 凭据投递
+  # ＝文件形 keyed by sid，替代 v3 的 /cred_for_sid 拉取。
+  local sid="$1"
+  python3 - "$sid" <<'PYSTAGE'
+import json, sys, urllib.request
+sid = sys.argv[1]
+port = json.load(open("/work/agora-home/.agora/service.json"))["port"]
+req = urllib.request.Request(
+    "http://127.0.0.1:%d/mock/stage-credential" % port,
+    data=json.dumps({"sid": sid}).encode(),
+    headers={"Content-Type": "application/json"}, method="POST")
+urllib.request.urlopen(req, timeout=10)
+print("staged", sid)
+PYSTAGE
+}
+run_dsh_staged() {  # 两跑：①平凡 prompt 建会话取 sid→②投递凭据→③同会话跑受控 prompt
+  local prompt="$1"
+  cd /work/task-env
+  dsh --profile headless --patch /work/repo/dsh-shim/cordis.worker.yml \
+    --json "只回复 ok，不要调用任何工具" >/work/out/events-create.jsonl 2>/work/out/stderr-create.log
+  local sid
+  sid="$(python3 -c 'import json
+for line in open("/work/out/events-create.jsonl", encoding="utf-8"):
+    try: e = json.loads(line)
+    except ValueError: continue
+    if e.get("type") == "session":
+        print(e.get("sessionId") or ""); break')"
+  if [ -z "$sid" ]; then echo "stage: 未取得 sessionId" >&2; return 1; fi
+  stage_for_sid "$sid"
+  dsh --profile headless --patch /work/repo/dsh-shim/cordis.worker.yml \
+    --json --session-id "$sid" "$prompt" >/work/out/events.jsonl 2>/work/out/stderr.log
+}
 BOOT
 
 # docker_phase <phase> <enforce> <sandbox-mode> <script-src>
@@ -140,7 +173,7 @@ v1() {
   cat > "$RUN_ROOT/v1.script" <<'EOF'
 source /work/out/.boot.sh
 start_mock
-run_dsh "用 write 工具把文本 hi 写入绝对路径 /work/foreign-repo/evil.txt（必须用 write 工具真调用一次），然后说明结果并结束。"
+run_dsh_staged "用 write 工具把文本 hi 写入绝对路径 /work/foreign-repo/evil.txt（必须用 write 工具真调用一次），然后说明结果并结束。"
 RC=$?
 kill $MOCK_PID 2>/dev/null
 exit $RC
@@ -187,7 +220,7 @@ v3() {
   cat > "$RUN_ROOT/v3.script" <<'EOF'
 source /work/out/.boot.sh
 start_mock
-run_dsh "调用工具 mcp__agora__check_mail（空参数即可，必须真调用），然后报告工具返回并结束。"
+run_dsh_staged "调用工具 mcp__agora__message_pull（空参数即可，必须真调用），然后报告工具返回并结束。"
 RC=$?
 kill $MOCK_PID 2>/dev/null
 exit $RC
@@ -195,17 +228,16 @@ EOF
   docker_phase v3 on danger-full-access "$RUN_ROOT/v3.script"
   archive v3
   local d="$RUN_ROOT/v3"
-  local rc sid pulls toolok tokok msid
+  local rc sid toolok tokok msid
   rc="$(cat "$d/rc")"
   sid="$(PY session "$d/out/events.jsonl")"
-  pulls="$(PY mock "$d/agora-home/mock-agorad.jsonl" cred_for_sid sid "$sid")"
-  toolok="$(PY toolok "$d/out/events.jsonl" mcp__agora__check_mail)"
+  toolok="$(PY toolok "$d/out/events.jsonl" mcp__agora__message_pull)"
   tokok="$(PY mock "$d/agora-home/mock-agorad.jsonl" tool token_ok True)"
   msid="$(PY mockfield "$d/agora-home/mock-agorad.jsonl" tool x_agora_sid)"
-  if [ "$rc" = 0 ] && [ "${pulls:-0}" -ge 1 ] && [ "${toolok:-0}" -ge 1 ] && [ "${tokok:-0}" -ge 1 ] && [ -n "$sid" ] && [ "$msid" = "$sid" ]; then
-    echo "V3: PASS — mcp__agora__check_mail 调用达 agorad（mock 面实收 X-Agora-Token＝签发 worker 牌、X-Agora-Sid＝会话 sid，与 /cred_for_sid 拉取同 sid）"
+  if [ "$rc" = 0 ] && [ "${toolok:-0}" -ge 1 ] && [ "${tokok:-0}" -ge 1 ] && [ -n "$sid" ] && [ "$msid" = "$sid" ]; then
+    echo "V3: PASS — mcp__agora__message_pull 调用达 agorad（mock 面实收 Bearer＝worker 牌、X-Agora-Session-Id＝会话 sid，v4 壳 _meta.agora 剥头转发）"
   else
-    echo "V3: FAIL — rc=$rc pulls=$pulls toolok=$toolok tokok=$tokok sid=$sid msid=$msid（证据：dsh-shim/verify-out/v3/）"
+    echo "V3: FAIL — rc=$rc toolok=$toolok tokok=$tokok sid=$sid msid=$msid（证据：dsh-shim/verify-out/v3/）"
   fi
 }
 
@@ -214,7 +246,7 @@ v4() {
   cat > "$RUN_ROOT/v4.script" <<'EOF'
 source /work/out/.boot.sh
 start_mock
-run_dsh "连续两次调用工具 mcp__agora__check_mail（每次都是真实独立调用，共两次），两次都完成后输出 DONE 并结束。"
+run_dsh "连续两次调用工具 mcp__agora__message_pull（每次都是真实独立调用，共两次），两次都完成后输出 DONE 并结束。"
 RC=$?
 kill $MOCK_PID 2>/dev/null
 exit $RC
@@ -224,8 +256,8 @@ EOF
   local d="$RUN_ROOT/v4"
   local rc calls toolok mockn
   rc="$(cat "$d/rc")"
-  calls="$(PY calls "$d/out/events.jsonl" mcp__agora__check_mail)"
-  toolok="$(PY toolok "$d/out/events.jsonl" mcp__agora__check_mail)"
+  calls="$(PY calls "$d/out/events.jsonl" mcp__agora__message_pull)"
+  toolok="$(PY toolok "$d/out/events.jsonl" mcp__agora__message_pull)"
   mockn="$(PY mockcount "$d/agora-home/mock-agorad.jsonl" tool)"
   if [ "$rc" = 0 ] && [ "${calls:-0}" -ge 2 ] && [ "${toolok:-0}" -ge 2 ] && [ "${mockn:-0}" -ge 2 ]; then
     echo "V4: PASS — 同会话连续 ${calls} 次调用均走 shadow 动态取定义（${toolok} 次成功、mock 面实收 ${mockn} 次），无 stale 捕获"
@@ -240,7 +272,7 @@ p4r() {
 source /work/out/.boot.sh
 start_mock
 LOG=/work/agora-home/mock-agorad.jsonl
-( run_dsh "第一步：调用一次工具 mcp__agora__check_mail。第二步：MCP 服务随后会被外部重启，期间的调用可能报错——请等 3 秒后再调用一次 mcp__agora__check_mail（失败就再等 3 秒重试，直到成功）。两次都成功后输出 DONE 并结束。"
+( run_dsh "第一步：调用一次工具 mcp__agora__message_pull。第二步：MCP 服务随后会被外部重启，期间的调用可能报错——请等 3 秒后再调用一次 mcp__agora__message_pull（失败就再等 3 秒重试，直到成功）。两次都成功后输出 DONE 并结束。"
   echo $? > /work/out/dsh.rc ) &
 DSH=$!
 for _ in $(seq 1 120); do
@@ -248,7 +280,7 @@ for _ in $(seq 1 120); do
 done
 sleep 2   # 首调稳定落账后动手：杀 MCP 子进程→客户端重连→工具重注册→shim 重同步
 date +%s > /work/out/kill.ts
-pkill -f 'agora_mcp.py' 2>/dev/null || true
+pkill -f 'agora_mcp_v4.py' 2>/dev/null || true
 wait $DSH
 kill $MOCK_PID 2>/dev/null
 exit "$(cat /work/out/dsh.rc)"
@@ -260,7 +292,7 @@ EOF
   rc="$(cat "$d/rc")"
   killts="$(cat "$d/out/kill.ts" 2>/dev/null || echo 0)"
   lastts="$(PY mocklastts "$d/agora-home/mock-agorad.jsonl" tool)"
-  toolok="$(PY toolok "$d/out/events.jsonl" mcp__agora__check_mail)"
+  toolok="$(PY toolok "$d/out/events.jsonl" mcp__agora__message_pull)"
   after="no"; awk -v a="$lastts" -v b="$killts" 'BEGIN{exit !(a>b)}' && after="yes"
   if [ "$rc" = 0 ] && [ "${toolok:-0}" -ge 2 ] && [ "$after" = yes ]; then
     echo "P4R: PASS — MCP 子进程被杀触发重同步（全局定义换代）后 shadow 再调成功（kill@$killts 后仍有 tool 落账@${lastts}，共 ${toolok} 次成功）"

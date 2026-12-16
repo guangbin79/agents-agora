@@ -550,7 +550,15 @@ describe("index 插件入口（T5 实证：{id, setup(ctx)}＋tool/session hook�
     setEnforce(null); // 服务持旗拉取形态
     writeWorkerFixture("pr-worker-t-pull", "s-boot-pull-w", "tok-pull");
     writeRootFixture("tok-root"); // 无 bootstrap 的 sid 回退主会话 root 牌
-    const srv = await serveStub({ port: 0, fetch: () => new Response("{}", { status: 401 }) });
+    const srv = await serveStub({
+      port: 0,
+      fetch(req) {
+        if (new URL(req.url).pathname === "/api/v4/session/heartbeat") {
+          return Response.json({ ok: true, result: { principal_id: "p", last_contact: 1 } }); // boot 解析核对面
+        }
+        return new Response("{}", { status: 401 }); // lift 探活面（任意应答＝就绪）
+      },
+    });
     writeFileSync(join(home, ".agora", "service.json"), JSON.stringify({ port: srv.port }));
     const savedUrl = process.env.AGORA_OC_URL;
     process.env.AGORA_OC_URL = `http://127.0.0.1:${srv.port}`; // lift 直达探活
@@ -583,7 +591,15 @@ describe("index 插件入口（T5 实证：{id, setup(ctx)}＋tool/session hook�
     const hooks = wire();
     setEnforce(null); // 服务持旗拉取形态
     writeWorkerFixture("pr-worker-t-half", "s-boot-half", "tok-half");
-    const srv = await serveStub({ port: 0, fetch: () => new Response("{}", { status: 401 }) });
+    const srv = await serveStub({
+      port: 0,
+      fetch(req) {
+        if (new URL(req.url).pathname === "/api/v4/session/heartbeat") {
+          return Response.json({ ok: true, result: { principal_id: "p", last_contact: 1 } }); // boot 解析核对面
+        }
+        return new Response("{}", { status: 401 }); // lift 探活面（任意应答＝就绪）
+      },
+    });
     writeFileSync(join(home, ".agora", "service.json"), JSON.stringify({ port: srv.port }));
     const savedUrl = process.env.AGORA_OC_URL;
     process.env.AGORA_OC_URL = `http://127.0.0.1:${srv.port}`; // lift 直达探活
@@ -612,7 +628,15 @@ describe("index 插件入口（T5 实证：{id, setup(ctx)}＋tool/session hook�
     const hooks = wire();
     setEnforce(null); // 服务持旗拉取形态
     writeWorkerFixture("pr-worker-t-half-inv", "s-boot-half-inv", "tok-half-inv");
-    const srv = await serveStub({ port: 0, fetch: () => new Response("{}", { status: 401 }) });
+    const srv = await serveStub({
+      port: 0,
+      fetch(req) {
+        if (new URL(req.url).pathname === "/api/v4/session/heartbeat") {
+          return Response.json({ ok: true, result: { principal_id: "p", last_contact: 1 } }); // boot 解析核对面
+        }
+        return new Response("{}", { status: 401 }); // lift 探活面（任意应答＝就绪）
+      },
+    });
     writeFileSync(join(home, ".agora", "service.json"), JSON.stringify({ port: srv.port }));
     const savedUrl = process.env.AGORA_OC_URL;
     process.env.AGORA_OC_URL = `http://127.0.0.1:${srv.port}`; // lift 直达探活
@@ -643,7 +667,15 @@ describe("index 插件入口（T5 实证：{id, setup(ctx)}＋tool/session hook�
     const hooks = wire();
     setEnforce(false);
     writeRootFixture("tok-disp-main");
-    const srv = await serveStub({ port: 0, fetch: () => new Response("{}", { status: 401 }) });
+    const srv = await serveStub({
+      port: 0,
+      fetch(req) {
+        if (new URL(req.url).pathname === "/api/v4/session/heartbeat") {
+          return Response.json({ ok: true, result: { principal_id: "p", last_contact: 1 } }); // boot 解析核对面
+        }
+        return new Response("{}", { status: 401 }); // lift 探活面（任意应答＝就绪）
+      },
+    });
     writeFileSync(join(home, ".agora", "service.json"), JSON.stringify({ port: srv.port }));
     const savedUrl = process.env.AGORA_OC_URL;
     process.env.AGORA_OC_URL = `http://127.0.0.1:${srv.port}`; // lift 直达探活
@@ -677,7 +709,15 @@ describe("index 插件入口（T5 实证：{id, setup(ctx)}＋tool/session hook�
     setEnforce(null); // 服务持旗拉取形态
     writeWorkerFixture("pr-worker-t-f27r", "s-read-w", "tok-rw");
     writeRootFixture("tok-root");
-    const srv = await serveStub({ port: 0, fetch: () => new Response("{}", { status: 401 }) });
+    const srv = await serveStub({
+      port: 0,
+      fetch(req) {
+        if (new URL(req.url).pathname === "/api/v4/session/heartbeat") {
+          return Response.json({ ok: true, result: { principal_id: "p", last_contact: 1 } }); // boot 解析核对面
+        }
+        return new Response("{}", { status: 401 }); // lift 探活面（任意应答＝就绪）
+      },
+    });
     writeFileSync(join(home, ".agora", "service.json"), JSON.stringify({ port: srv.port }));
     const savedUrl = process.env.AGORA_OC_URL;
     process.env.AGORA_OC_URL = `http://127.0.0.1:${srv.port}`;
@@ -712,7 +752,15 @@ describe("index 插件入口（T5 实证：{id, setup(ctx)}＋tool/session hook�
     // Req: F27
     const hooks = wire();
     setEnforce(null);
-    const srv = await serveStub({ port: 0, fetch: () => new Response("{}", { status: 401 }) });
+    const srv = await serveStub({
+      port: 0,
+      fetch(req) {
+        if (new URL(req.url).pathname === "/api/v4/session/heartbeat") {
+          return Response.json({ ok: true, result: { principal_id: "p", last_contact: 1 } }); // boot 解析核对面
+        }
+        return new Response("{}", { status: 401 }); // lift 探活面（任意应答＝就绪）
+      },
+    });
     writeFileSync(join(home, ".agora", "service.json"), JSON.stringify({ port: srv.port }));
     const savedUrl = process.env.AGORA_OC_URL;
     process.env.AGORA_OC_URL = `http://127.0.0.1:${srv.port}`;
@@ -763,6 +811,9 @@ describe("index 插件入口（T5 实证：{id, setup(ctx)}＋tool/session hook�
       port: 0,
       async fetch(req) {
         const url = new URL(req.url);
+        if (url.pathname === "/api/v4/session/heartbeat") {
+          return Response.json({ ok: true, result: { principal_id: "p", last_contact: 1 } }); // ②态核对面
+        }
         if (url.pathname === "/api/v4/session/bind") {
           seenBind.push(await req.json());
           if (bindFail) return Response.json({ ok: false, error: { code: "state_conflict", message: "x" } }, { status: 409 });
@@ -829,6 +880,10 @@ describe("index 插件入口（T5 实证：{id, setup(ctx)}＋tool/session hook�
       const srv = await serveStub({
         port: 0,
         fetch(req) {
+          const url = new URL(req.url);
+          if (url.pathname === "/api/v4/session/heartbeat") {
+            return Response.json({ ok: true, result: { principal_id: "p", last_contact: 1 } }); // root 解析核对面
+          }
           if (req.headers.get("authorization") !== "Bearer tok-root") return new Response("{}", { status: 401 });
           return Response.json({ ok: true, result: { enforce: { value: true, source: "system_set_enforce", restart_required: false, version: 1 } } });
         },
@@ -940,6 +995,9 @@ describe("index 插件入口（T5 实证：{id, setup(ctx)}＋tool/session hook�
       port: 0,
       async fetch(req) {
         const url = new URL(req.url);
+        if (url.pathname === "/api/v4/session/heartbeat") {
+          return Response.json({ ok: true, result: { principal_id: "p", last_contact: 1 } }); // root 解析核对面
+        }
         if (req.method === "POST" && url.pathname === "/api/v4/approval/get") {
           gets.push(await req.json());
           return Response.json({ ok: true, result: { id: "ap-9", version: 4, state: "approved", task_id: "ag-t-main" } });

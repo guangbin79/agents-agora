@@ -129,8 +129,14 @@ function locateBootstrap(sid: string): {
       continue; // 他 principal 段无此 session：继续扫
     }
     if (dirs.length === 0) continue;
-    // readdir 顺序不保证：mtime 新者优先（重派残留旧目录不反复选中）
-    dirs.sort((a, b) => statSync(join(sessDir, b)).mtimeMs - statSync(join(sessDir, a)).mtimeMs);
+    try {
+      // readdir 顺序不保证：mtime 新者优先（重派残留旧目录不反复选中）。
+      // B 册 R1：filter 与 sort 之间目录可被服务端 _cleanup_dir 并发删除——
+      // stat 逃逸即裸 ENOENT 拒工具调用，整段入闸收窄。
+      dirs.sort((a, b) => statSync(join(sessDir, b)).mtimeMs - statSync(join(sessDir, a)).mtimeMs);
+    } catch {
+      return null; // 扫描窗内被删＝解析败，节流窗后重扫
+    }
     const sDir = dirs[0];
     return {
       pidSeg: pid, sDir,
@@ -204,6 +210,13 @@ async function resolveInner(sid: string, cwd: string, port: number | null): Prom
       token = "";
     }
     if (!token) return { reason: "unknown", cred: null };
+    // ②态服务端核对（评审环 C 册 critical 收口——goal 的「直接读 token」被证伪：
+    // bootstrap 目录布局是被辖方可写面，指针缺席不能自证）。持读得 token 调
+    // heartbeat 验 (principal, session) 活绑定——伪牌 401→unknown fail-closed；
+    // lift 败态（port null）同 unknown，禁静默铸牌。
+    if (port === null) return { reason: "unknown", cred: null };
+    const hb = await v4Call(port, "session", "heartbeat", {}, { token, sid });
+    if (hb === null || hb.ok === false) return { reason: "unknown", cred: null };
     const cred: Cred = { token, sid, role: "worker", tid: tidOf(pid), envDir: cwd };
     cacheCredential(cred);
     return { reason: "worker", cred };
@@ -214,6 +227,11 @@ async function resolveInner(sid: string, cwd: string, port: number | null): Prom
   if (peekCredentialRole(sid) === "worker") return { reason: "unknown", cred: null };
   const rc = readRootCredential();
   if (rc !== null) {
+    // root.json 同为被辖方可写面（评审环 C 册 warning 收口）：持读得 token 服务端
+    // 核对（root heartbeat 免 sid 头）后才铸 role=root 入缓存；败态 unknown。
+    if (port === null) return { reason: "unknown", cred: null };
+    const hb = await v4Call(port, "session", "heartbeat", {}, { token: rc.token });
+    if (hb === null || hb.ok === false) return { reason: "unknown", cred: null };
     const cred: Cred = { token: rc.token, sid, role: "root", tid: rc.principal_id };
     cacheCredential(cred);
     return { reason: "root", cred };
@@ -237,7 +255,11 @@ export async function resolveCredential(sid: string, cwd: string, port: number |
     }
   }
   pullSeen.set(sid, now);
-  const p = resolveInner(sid, cwd, port);
+  const p = resolveInner(sid, cwd, port).catch((): PullResult => {
+    // 盘扫/解析链任何未预期异常＝unknown 安全向（B 册 R1：禁裸 ENOENT 逃逸
+    // 成 tool.execute.before 拒绝——fail-closed 不泄漏本机路径）。
+    return { reason: "unknown", cred: null };
+  });
   inFlight.set(sid, p);
   try {
     return await p;

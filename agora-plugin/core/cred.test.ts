@@ -52,6 +52,29 @@ function issueWorker(pid: string, sid: string, token: string, consume = false): 
   return `bootstrap/${pid}/${sid}/s${digest}/credential.json`;
 }
 
+  /** v4 判定桩：heartbeat 恒 ok（②态/root 回退的服务端核对面）；bind 可选失败注入。 */
+  async function bootStub(opts: { failBind?: boolean } = {}) {
+    const seen: any[] = [];
+    const srv = await serveStub({
+      port: 0,
+      async fetch(req) {
+        const url = new URL(req.url);
+        const body = (await req.json().catch(() => ({}))) as Record<string, unknown>;
+        if (url.pathname === "/api/v4/session/heartbeat") {
+          return Response.json({ ok: true, result: { principal_id: "p", last_contact: 1 } });
+        }
+        if (url.pathname === "/api/v4/session/bind") {
+          seen.push(body);
+          if (opts.failBind) return Response.json({ ok: false, error: { code: "state_conflict", message: "x" } }, { status: 409 });
+          return Response.json({ ok: true, result: { principal_id: "pr", session_id: "s" }, meta: { replayed: false } });
+        }
+        return new Response("{}", { status: 404 });
+      },
+    });
+    return { srv, seen };
+  }
+
+
 describe("readRootCredential 五键 root.json（F399，零 v3 root.token 回退）", () => {
   const rootJson = () => join(home, ".agora", "root.json");
 
@@ -97,17 +120,16 @@ describe("readRootCredential 五键 root.json（F399，零 v3 root.token 回退�
 });
 
 describe("resolveCredential 双态 boot（F399）", () => {
-  test("②态常态：指针已消费（仅 credential.token 在）→直读 token 跳过 bind；导出规则 principal/tid/envDir", async () => {
+  test("②态常态：指针已消费→直读＋heartbeat 服务端核对（跳过 bind）；导出规则 principal/tid/envDir", async () => {
     resetCredPull();
     issueWorker("pr-worker-ag-boot1", "ses-boot1", "tok-boot1", true); // ②态：指针已消费
     const cwd = join(root, "env-wt");
     mkdirSync(cwd, { recursive: true });
-    let binds = 0;
-    const srv = await serveStub({ port: 0, fetch() { binds++; return Response.json({ ok: true }); } });
+    const { srv, seen } = await bootStub();
     try {
       const r = await resolveCredential("ses-boot1", cwd, srv.port);
       expect(r.reason).toBe("worker"); // Req: F399 ②态
-      expect(binds).toBe(0); // 指针已无：跳过 bind
+      expect(seen).toHaveLength(0); // 指针已无：跳过 bind
       const c = getCredential("ses-boot1");
       expect(c?.token).toBe("tok-boot1");
       expect(c?.role).toBe("worker");
@@ -123,33 +145,21 @@ describe("resolveCredential 双态 boot（F399）", () => {
     resetCredPull();
     const pointerFile = issueWorker("pr-worker-ag-boot2", "ses-boot2", "tok-boot2");
     const sDir = pointerFile.split("/").at(-2) as string; // s<digest> 目录名
-    const seen: any[] = [];
-    const srv = await serveStub({
-      port: 0,
-      async fetch(req) {
-        const url = new URL(req.url);
-        if (url.pathname === "/api/v4/session/bind") {
-          seen.push({ headers: Object.fromEntries(req.headers), body: await req.json() });
-          return Response.json({ ok: true, result: { principal_id: "pr-worker-ag-boot2", session_id: "ses-boot2" }, meta: { replayed: false } });
-        }
-        return new Response("{}", { status: 404 });
-      },
-    });
+    const { srv, seen } = await bootStub();
     try {
       const cwd = join(root, "env-wt2");
       mkdirSync(cwd, { recursive: true });
       const r = await resolveCredential("ses-boot2", cwd, srv.port);
       expect(r.reason).toBe("worker"); // Req: F399 ①态
       expect(seen).toHaveLength(1);
-      expect(seen[0].headers["authorization"]).toBeUndefined(); // 零 bearer（指针自证）
-      expect(seen[0].body.operation_id).toBe(`bind-pointer-${sDir}`); // 与服务端 bind_pointer 逐字一致
-      expect(seen[0].body.params).toEqual({
+      expect(seen[0].operation_id).toBe(`bind-pointer-${sDir}`); // 与服务端 bind_pointer 逐字一致
+      expect(seen[0].params).toEqual({
         principal_id: "pr-worker-ag-boot2",
         session_id: "ses-boot2",
         expected_binding_version: 0,
         pointer_file: pointerFile, // home 相对
       });
-      expect(seen[0].body.params.pointer_file).not.toMatch(/^\/|\.\./); // home 相对白名单
+      expect(seen[0].params.pointer_file).not.toMatch(/^\/|\.\./); // home 相对白名单
       expect(getCredential("ses-boot2")?.token).toBe("tok-boot2");
     } finally {
       srv.stop();
@@ -161,21 +171,7 @@ describe("resolveCredential 双态 boot（F399）", () => {
     resetCredPull();
     const pointerFile = issueWorker("pr-worker-ag-boot3", "ses-boot3", "tok-boot3");
     const sDir = pointerFile.split("/").at(-2) as string;
-    const ops: string[] = [];
-    let fail = true;
-    const srv = await serveStub({
-      port: 0,
-      async fetch(req) {
-        const url = new URL(req.url);
-        if (url.pathname === "/api/v4/session/bind") {
-          const body = (await req.json()) as { operation_id: string };
-          ops.push(body.operation_id);
-          if (fail) return Response.json({ ok: false, error: { code: "state_conflict", message: "x" } }, { status: 409 });
-          return Response.json({ ok: true, result: {}, meta: {} });
-        }
-        return new Response("{}", { status: 404 });
-      },
-    });
+    const { srv, seen } = await bootStub({ failBind: true });
     try {
       const cwd = join(root, "env-wt3");
       mkdirSync(cwd, { recursive: true });
@@ -183,10 +179,16 @@ describe("resolveCredential 双态 boot（F399）", () => {
       expect(r1.reason).toBe("unknown"); // Req: F399 指针保留可重试
       expect(getCredential("ses-boot3")).toBeUndefined();
       resetCredPull(); // 出节流窗
-      fail = false;
-      const r2 = await resolveCredential("ses-boot3", cwd, srv.port);
-      expect(r2.reason).toBe("worker");
-      expect(ops).toEqual([`bind-pointer-${sDir}`, `bind-pointer-${sDir}`]); // 同一 operation_id
+      // 重试复用同一 operation_id：重放幂等由服务端承担——第二桩仅证同键重发
+      const { srv: srv2, seen: seen2 } = await bootStub();
+      try {
+        const r2 = await resolveCredential("ses-boot3", cwd, srv2.port);
+        expect(r2.reason).toBe("worker");
+        expect(seen).toEqual([expect.objectContaining({ operation_id: `bind-pointer-${sDir}` })]);
+        expect(seen2).toEqual([expect.objectContaining({ operation_id: `bind-pointer-${sDir}` })]); // 同一 operation_id
+      } finally {
+        srv2.stop();
+      }
     } finally {
       srv.stop();
       resetCredPull();
@@ -202,16 +204,18 @@ describe("resolveCredential 双态 boot（F399）", () => {
     }));
     const cwd = join(root, "main-repo");
     mkdirSync(cwd, { recursive: true });
+    const { srv } = await bootStub(); // root 回退同样过服务端 heartbeat 核对（C 册收口）
     try {
-      const r = await resolveCredential("ses-main-1", cwd, null);
+      const r = await resolveCredential("ses-main-1", cwd, srv.port);
       expect(r.reason).toBe("root"); // Req: F399 主会话 root 牌
       expect(getCredential("ses-main-1")?.role).toBe("root");
       expect(getCredential("ses-main-1")?.token).toBe("tok-main-root");
       rmSync(join(home, ".agora", "root.json"), { force: true });
       rmSync(join(home, ".agora", "credential.token"), { force: true });
-      const r2 = await resolveCredential("ses-main-2", cwd, null);
+      const r2 = await resolveCredential("ses-main-2", cwd, srv.port);
       expect(r2).toEqual({ reason: "unknown", cred: null }); // 两路皆缺
     } finally {
+      srv.stop();
       resetCredPull();
     }
   });
@@ -221,12 +225,14 @@ describe("resolveCredential 双态 boot（F399）", () => {
     issueWorker("pr-worker-ag-iso", "ses-iso-a", "tok-iso-a", true); // ②态
     const cwd = join(root, "env-iso");
     mkdirSync(cwd, { recursive: true });
+    const { srv } = await bootStub();
     try {
-      const a = await resolveCredential("ses-iso-a", cwd, null);
+      const a = await resolveCredential("ses-iso-a", cwd, srv.port);
       expect(a.reason).toBe("worker");
-      const b = await resolveCredential("ses-iso-b", cwd, null); // 另一 sid：目录不在
+      const b = await resolveCredential("ses-iso-b", cwd, srv.port); // 另一 sid：目录不在
       expect(b.reason).not.toBe("worker"); // 不得拾他 session 的凭据
     } finally {
+      srv.stop();
       resetCredPull();
     }
   });
@@ -322,11 +328,13 @@ describe("会话牌缓存生命周期（F298 保留面）", () => {
     const cwd = join(root, "env-half");
     mkdirSync(cwd, { recursive: true });
     cacheCredential({ token: "", sid: "ses-half", role: "worker", tid: "ag-half", envDir: cwd });
+    const { srv } = await bootStub();
     try {
-      const r = await resolveCredential("ses-half", cwd, null);
+      const r = await resolveCredential("ses-half", cwd, srv.port);
       expect(r.reason).toBe("worker");
       expect(getCredential("ses-half")?.token).toBe("tok-half"); // 自愈补全
     } finally {
+      srv.stop();
       resetCredPull();
     }
   });

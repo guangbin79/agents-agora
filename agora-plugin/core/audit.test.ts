@@ -65,6 +65,58 @@ describe("audit v4 event.report（Req: F399）", () => {
     }
   });
 
+  test("B 册 R2 面空 target 缺键（bash 类 deny 无路径——服务端 _check_text 拒空串）＋Cf 格式字符压平", async () => {
+    // Req: F399
+    const seen: Array<Record<string, any>> = [];
+    const srv = await serveStub({
+      port: 0,
+      fetch(req) {
+        return req.json().then((body) => {
+          seen.push(body);
+          return Response.json({ ok: true, result: {} });
+        });
+      },
+    });
+    try {
+      reportDeny(srv.port, worker, { sid: "s-bash", tool: "bash", target: "", reason: "零宽\u200b面" });
+      await flush();
+      expect(seen).toHaveLength(1);
+      const meta = seen[0].params.metadata;
+      expect("target" in meta).toBe(false); // 空 target 整体缺键（禁占位伪造）
+      expect(meta.reason).toBe("零宽\\u200b面"); // Cf 压平（服务端 isprintable 闸对齐）
+    } finally {
+      srv.stop();
+    }
+  });
+
+  test("B 册 R2 发送败态撤窗：同键窗内可重试（首次必发契约不因败态永久丢事件）", async () => {
+    // Req: F399
+    const n: string[] = [];
+    let mode = 500;
+    const srv = await serveStub({
+      port: 0,
+      fetch() {
+        n.push(mode === 500 ? "fail" : "ok");
+        return mode === 500 ? new Response("{}", { status: 500 }) : Response.json({ ok: true, result: {} });
+      },
+    });
+    try {
+      const ev = { sid: "s-retry", tool: "edit", target: "/x.md", reason: "r" };
+      reportDeny(srv.port, worker, ev); // 500：撤窗
+      await flush();
+      expect(n).toEqual(["fail"]);
+      mode = 200;
+      reportDeny(srv.port, worker, ev); // 撤窗后重发（成功入窗）
+      await flush();
+      expect(n).toEqual(["fail", "ok"]);
+      reportDeny(srv.port, worker, ev); // 成功后窗内节流
+      await flush();
+      expect(n).toEqual(["fail", "ok"]);
+    } finally {
+      srv.stop();
+    }
+  });
+
   test("operation_id 同键同窗稳定（服务端幂等键）；跨窗换窗号", async () => {
     // Req: F399
     const ops: string[] = [];
