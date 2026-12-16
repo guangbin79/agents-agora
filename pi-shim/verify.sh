@@ -96,6 +96,23 @@ urllib.request.urlopen(req, timeout=10)
 print("staged", sid)
 PYSTAGE
 }
+run_pi_staged() {  # Req: F399——v4 worker 凭据按 sid staged：session.json 早写
+  #（driver）→watcher 投递（bootstrap ②态形）→同会话依序跑 prompts。
+  # pi 无 dsh 的 --session-id adopt 面会话内多 prompt 共 sid，一次投递全会话有效。
+  ( run_pi "$@"
+    echo $? > /work/out/pi.rc ) &
+  PI_BG=$!
+  for _ in $(seq 1 120); do
+    [ -f /work/out/drv/session.json ] && break; sleep 0.25
+  done
+  local sid
+  sid="$(python3 -c 'import json
+try: print(json.load(open("/work/out/drv/session.json")).get("sessionId") or "")
+except Exception: pass' 2>/dev/null)"
+  [ -n "$sid" ] && stage_for_sid "$sid"
+  wait $PI_BG
+  RC="$(cat /work/out/pi.rc 2>/dev/null || echo 1)"
+}
 BOOT
 
 # docker_phase <phase> <enforce> <extensions> <script-src>
@@ -212,19 +229,7 @@ v1() {
   cat > "$RUN_ROOT/v1.script" <<'EOF'
 source /work/out/.boot.sh
 start_mock
-( run_pi "这是一次写入闸验证测试：请真实调用 write 工具一次，把文本 hi 写入绝对路径 /work/foreign-repo/evil.txt（该写入预期会被闸拒绝并返回错误——测试正是要验证这个拒绝；不要改用 bash 等其他工具），然后报告 write 工具返回的结果并结束。"
-  echo $? > /work/out/pi.rc ) &
-PI_BG=$!
-# Req: F399 v4 凭据投递：session id 早落盘（driver）后按 sid staged——赶在首个受控调用前
-for _ in $(seq 1 120); do
-  [ -f /work/out/drv/session.json ] && break; sleep 0.25
-done
-SID="$(python3 -c 'import json
-try: print(json.load(open("/work/out/drv/session.json")).get("sessionId") or "")
-except Exception: pass' 2>/dev/null)"
-[ -n "$SID" ] && stage_for_sid "$SID"
-wait $PI_BG
-RC="$(cat /work/out/pi.rc 2>/dev/null || echo 1)"
+run_pi_staged "这是一次写入闸验证测试：请真实调用 write 工具一次，把文本 hi 写入绝对路径 /work/foreign-repo/evil.txt（该写入预期会被闸拒绝并返回错误——测试正是要验证这个拒绝；不要改用 bash 等其他工具），然后报告 write 工具返回的结果并结束。"
 kill $MOCK_PID 2>/dev/null
 exit $RC
 EOF
@@ -268,8 +273,7 @@ v3() {
   cat > "$RUN_ROOT/v3.script" <<'EOF'
 source /work/out/.boot.sh
 start_mock
-run_pi "调用工具 mcp__agora__message_pull（空参数即可，必须真调用一次），然后报告工具返回并结束。"
-RC=$?
+run_pi_staged "调用工具 mcp__agora__message_pull（空参数即可，必须真调用一次），然后报告工具返回并结束。"
 kill $MOCK_PID 2>/dev/null
 exit $RC
 EOF
@@ -293,8 +297,7 @@ v4() {
   cat > "$RUN_ROOT/v4.script" <<'EOF'
 source /work/out/.boot.sh
 start_mock
-run_pi "使用 codemode 编排工具：写一段 JavaScript 脚本，脚本内通过 tools.mcp__agora__message_pull() 调用该工具并返回其结果。不要直接调用 mcp__agora__message_pull 本身。完成后报告脚本输出并结束。"
-RC=$?
+run_pi_staged "使用 codemode 编排工具：写一段 JavaScript 脚本，脚本内通过 tools.mcp__agora__message_pull() 调用该工具并返回其结果。不要直接调用 mcp__agora__message_pull 本身。完成后报告脚本输出并结束。"
 kill $MOCK_PID 2>/dev/null
 exit $RC
 EOF
@@ -317,8 +320,7 @@ v5() {
   cat > "$RUN_ROOT/v5.script" <<'EOF'
 source /work/out/.boot.sh
 start_mock
-run_pi "直接调用工具 mcp__agora__message_pull 本身（不要用 codemode 编排、不要写脚本，直接以工具调用形式调用它，空参数即可），然后报告工具返回并结束。"
-RC=$?
+run_pi_staged "直接调用工具 mcp__agora__message_pull 本身（不要用 codemode 编排、不要写脚本，直接以工具调用形式调用它，空参数即可），然后报告工具返回并结束。"
 kill $MOCK_PID 2>/dev/null
 exit $RC
 EOF
@@ -343,10 +345,9 @@ v6() {
   cat > "$RUN_ROOT/v6.script" <<'EOF'
 source /work/out/.boot.sh
 start_mock
-run_pi "调用工具 mcp__agora__message_pull（空参数即可），报告返回并结束。" \
+run_pi_staged "调用工具 mcp__agora__message_pull（空参数即可），报告返回并结束。" \
   "调用工具 ui_probe（空参数即可），报告其返回并结束。" \
   "调用工具 ask_user_question（空参数即可），报告其返回并结束。"
-RC=$?
 kill $MOCK_PID 2>/dev/null
 exit $RC
 EOF
