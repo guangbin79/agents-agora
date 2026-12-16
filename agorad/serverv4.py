@@ -23,10 +23,11 @@ import threading
 import time
 from pathlib import Path
 
+from agorad.access.credential_files_v4 import write_root_descriptor
 from agorad.transport.http_v4 import _V4Handler  # 生产 Handler 复用缝
 
 __all__ = ["lifecycle_log", "make_server_v4", "serve_forever_v4",
-           "write_root_json", "write_service_json"]
+           "write_service_json"]
 
 _VERSION = "1.0.0"  # 对齐 pyproject/main（import 会环——本地定格）
 
@@ -48,16 +49,6 @@ def write_service_json(home, port):
         "started_at_ms": int(time.time() * 1000)},  # 恰七键
         ensure_ascii=False)
     _atomic_0600(Path(home) / ".agora" / "service.json", data + "\n")
-
-
-def write_root_json(home, view):
-    """root descriptor 恰五键（零 token 明文——token 只在既有 0600
-    credential.token）。"""
-    data = json.dumps({
-        "version": 1, "principal_id": view.principal_id,
-        "session_id": None, "role": "root",
-        "token_file": view.token_file}, ensure_ascii=False)
-    _atomic_0600(Path(home) / ".agora" / "root.json", data + "\n")
 
 
 def make_server_v4(app, port=0):
@@ -92,10 +83,10 @@ def lifecycle_log(home, event):
 
 
 def serve_forever_v4(stack, port=0, health_interval=300, timer_interval=30):
-    """进程主循环：root bootstrap→root.json→service.json→两 tick 线程→
-    ready 行→serve；finally 收净（测试直用 make_server_v4 自驱）。"""
+    """进程主循环：root bootstrap→root.json（write_root_descriptor 单源
+    平移，Req: F404）→service.json→ready 行→serve；finally 收净。"""
     view = stack.start()  # 幂等 root bootstrap——先于 ready 行
-    write_root_json(stack.home, view)
+    write_root_descriptor(stack.home, view)
     server = make_server_v4(stack.http_app, port)
     stop = threading.Event()
 

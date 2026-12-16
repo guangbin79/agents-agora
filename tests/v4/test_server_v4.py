@@ -24,11 +24,11 @@ from pathlib import Path
 from unittest import mock
 
 from agorad.access.completion_host import ProductionCompletionHost
+from agorad.access.credential_files_v4 import write_root_descriptor
 from agorad.compose_v4 import V4Stack
 from agorad.serverv4 import (
     make_server_v4,
     serve_forever_v4,
-    write_root_json,
     write_service_json,
 )
 
@@ -118,7 +118,7 @@ class TestRootJson(unittest.TestCase):
         token_file = "bootstrap/pr-root-bootstrap/root/sabcd/credential.token"
 
     def test_exactly_five_keys_0600_zero_token(self):  # Req: F380
-        write_root_json(self.home, self._View())
+        write_root_descriptor(self.home, self._View())
         path = self.home / ".agora" / "root.json"
         raw = json.loads(path.read_text(encoding="utf-8"))
         self.assertEqual(set(raw), {"version", "principal_id", "session_id",
@@ -127,6 +127,16 @@ class TestRootJson(unittest.TestCase):
                           raw["session_id"], raw["role"], raw["token_file"]),
                          (1, "pr-root-bootstrap", None, "root",
                           self._View.token_file))
+        self.assertEqual(stat.S_IMODE(os.stat(path).st_mode), 0o600)
+
+    def test_startup_bytes_unchanged_via_descriptor(self):  # Req: F404
+        write_root_descriptor(self.home, self._View())
+        path = self.home / ".agora" / "root.json"
+        self.assertEqual(  # 启动路径逐字节不变（单源平移 access）
+            path.read_bytes(),
+            b'{"version": 1, "principal_id": "pr-root-bootstrap", '
+            b'"session_id": null, "role": "root", "token_file": '
+            b'"bootstrap/pr-root-bootstrap/root/sabcd/credential.token"}\n')
         self.assertEqual(stat.S_IMODE(os.stat(path).st_mode), 0o600)
 
     def test_service_json_writer_tmp_replace(self):  # Req: F380

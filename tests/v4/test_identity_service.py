@@ -1,8 +1,10 @@
 """Req: F318 — IdentityService 签发/委派/轮换/撤销/worker 身份测试。"""
 
 import ast
+import contextlib
 import dataclasses
 import hashlib
+import io
 import json
 import os
 import stat
@@ -13,8 +15,10 @@ from agorad.api import ApiError
 from agorad.application.identity import (CredentialView, IdentityService,
                                           IdentityStore)
 from agorad.application.operation import OperationService
+from agorad.client_v4 import discover
 from agorad.gitstore import CredentialV4, GitStore
 from agorad.model import worker_principal_for_task
+from agorad.serverv4 import write_service_json
 from tests import v3_harness as harness
 
 ROOT = Path(__file__).resolve().parent.parent.parent
@@ -210,6 +214,58 @@ class TestRotate(_Base):
                      "version_conflict")
         self.assertEqual(self._read(a.token_file), old)  # 旧 live 原样
         self.assertEqual(self._leaf_dirs(), [str(Path(a.token_file).parent)])
+
+    def test_rotate_refreshes_root_descriptor(self):  # Req: F404
+        self.svc.bootstrap_root()
+        write_service_json(self.home.path, 0)
+        v = self.svc.rotate_root(BOOT, "root", "op-desc")
+        raw = json.loads((self.home.path / ".agora" / "root.json")
+                         .read_text(encoding="utf-8"))
+        self.assertEqual(set(raw), {"version", "principal_id", "session_id",
+                                    "role", "token_file"})  # 恰五键零 token
+        self.assertEqual((raw["version"], raw["principal_id"],
+                          raw["session_id"], raw["role"], raw["token_file"]),
+                         (1, BOOT, None, "root", v.token_file))
+        tf = self.home.path / v.token_file
+        self.assertTrue(tf.exists())  # token_file 指向存在文件
+        self.assertEqual(stat.S_IMODE(os.stat(tf).st_mode), 0o600)
+        token = tf.read_text(encoding="utf-8")
+        rec = self.store.credential_v4_for_token(
+            hashlib.sha256(token.encode("utf-8")).hexdigest())
+        self.assertIsNotNone(rec)  # 新牌以 root 过认证
+        self.assertEqual((rec.principal_id, rec.session_id, rec.role),
+                         (BOOT, None, "root"))
+        disc = discover(home=self.home.path)  # discover 轮换后即取新牌
+        self.assertEqual((disc["token"], disc["session_id"]), (token, None))
+
+    def test_rotate_replay_descriptor_byte_identical(self):  # Req: F404
+        self.svc.bootstrap_root()
+        orig = self._live(BOOT)
+        v = self.svc.rotate_root(BOOT, "root", "op-rj")
+        path = self.home.path / ".agora" / "root.json"
+        raw = path.read_bytes()
+        with self.assertRaises(ApiError) as ctx:  # 提交后重放：预读见新版
+            self.svc.rotate_root(BOOT, "root", "op-rj")  # 本≠幂等冲突
+        self.assertEqual(ctx.exception.code, "idempotency_conflict")
+        self.assertEqual(path.read_bytes(), raw)  # 冲突重放零重写
+        self._wrap(0, lambda pid, sid: orig)  # 重放窗：预读恒见旧版本
+        v2 = self.svc.rotate_root(BOOT, "root", "op-rj")  # 同 canonical
+        self.assertEqual((v2.token_file, v2.pointer_file),
+                         (v.token_file, v.pointer_file))  # 重放回首 view
+        self.assertEqual(path.read_bytes(), raw)  # 重放（effect_count=0）零重写
+        self.assertEqual(len(self._leaf_dirs()), 1)
+
+    def test_rotate_descriptor_write_failure_keeps_credential(self):  # Req: F404
+        self.svc.bootstrap_root()
+        (self.home.path / ".agora" / "root.json").mkdir(parents=True)
+        buf = io.StringIO()
+        with contextlib.redirect_stderr(buf):
+            v = self.svc.rotate_root(BOOT, "root", "op-fail")  # 不炸不回滚
+        self.assertEqual(  # 已提交凭据原样 live
+            self._live(BOOT).token_sha256,
+            hashlib.sha256(self._read(v.token_file)).hexdigest())
+        self.assertIn("root.json", buf.getvalue())  # stderr 可观测错误
+
 
 
 class TestRevokeWorker(_Base):

@@ -22,12 +22,14 @@ import time
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 from agorad.access.completion_host import ProductionCompletionHost
+from agorad.access.credential_files_v4 import write_root_descriptor
 from agorad.client_v4 import ClientV4, ClientV4Error, discover
 from agorad.compose_v4 import V4Stack
-from agorad.serverv4 import serve_forever_v4, write_root_json, write_service_json
+from agorad.serverv4 import serve_forever_v4, write_service_json
 
 READY = "agorad-v4 ready port="
 
@@ -35,7 +37,7 @@ _TOKEN = "tk-fixture-secret"
 
 
 class _View:
-    """write_root_json 的 descriptor 替身（session_id 恒 None＝生产形）。"""
+    """write_root_descriptor 的替身（session_id 恒 None＝生产形）。"""
 
     principal_id = "pr-root-bootstrap"
     session_id = None
@@ -44,9 +46,9 @@ class _View:
 
 def _fabricate(home, port=4711):
     """真 serverv4 写入器摆 F380 工件（discover-only 用例，零进程零账本）。
-    write_root_json 恒 session_id=None（root descriptor 生产形）。"""
+    write_root_descriptor 恒 session_id=None（root descriptor 生产形）。"""
     write_service_json(home, port)
-    write_root_json(home, _View)
+    write_root_descriptor(home, _View)
     path = home / _View.token_file
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(_TOKEN, encoding="utf-8")
@@ -101,6 +103,18 @@ class TestDiscoverPointerChain(unittest.TestCase):
         os.environ["AGORA_HOME"] = str(h_env)
         self.assertEqual(discover(home=h_exp)["base_url"],
                          "http://127.0.0.1:4400")
+
+    def test_discover_picks_refreshed_descriptor(self):  # Req: F404
+        home = self._home("h-rot", 4900)
+        new_rel = "bootstrap/pr-root-bootstrap/root/srot/credential.token"
+        (home / new_rel).parent.mkdir(parents=True, exist_ok=True)
+        (home / new_rel).write_text("tk-new-after-rotate", encoding="utf-8")
+        os.chmod(home / new_rel, 0o600)
+        write_root_descriptor(home, SimpleNamespace(  # 轮换同款原子重写
+            principal_id="pr-root-bootstrap", token_file=new_rel))
+        disc = discover(home=home)  # 轮换后即取新牌（_fabricate 是旧牌）
+        self.assertEqual(disc["token"], "tk-new-after-rotate")
+        self.assertIsNone(disc["session_id"])
 
     def test_service_json_gate_names_file(self):  # Req: F381
         home = self.sandbox / "h-gate"

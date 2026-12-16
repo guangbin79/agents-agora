@@ -12,12 +12,14 @@ import json
 import os
 import re
 import secrets
+import sys
 import time
 from typing import Optional, Protocol, runtime_checkable
 
 from agorad.api import ApiError
 from agorad.access.credential_files_v4 import (SecretFileError,
-                                               consume_pointer, read_pointer)
+                                               consume_pointer, read_pointer,
+                                               write_root_descriptor)
 from agorad.access.effect_runner import (RecoverableEffectError,
                                          UnrecoverableEffectError)
 from agorad.application.operation import OperationService
@@ -577,9 +579,18 @@ class IdentityService:
             operation_id=operation_id, payload={"principal_id": pid},
             expected_version=old.version,
             current_version=lambda: self._cur_ver(pid), mutate=mutate))
+        view = CredentialView(**out.result)
         if out.effect_count == 1:
             _cleanup_dir(self._home, old_dir)  # replayed 不重删
-        return CredentialView(**out.result)
+            try:  # Req: F404——重写在凭据提交之后：失败不回滚已提交凭据，
+                # stderr 可观测，重启经 write_root_descriptor 自愈
+                # （崩溃窗与自愈路径录 F404.md）
+                write_root_descriptor(self._home, view)
+            except (SecretFileError, OSError) as exc:
+                print(f"agorad-v4 rotate_root: root.json 刷新失败"
+                      f"（新凭据已生效，重启自愈）: {exc}",
+                      file=sys.stderr, flush=True)
+        return view
 
     def revoke_session(self, principal_id, session_id, actor_principal_id,
                        actor_role, operation_id) -> dict:

@@ -13,6 +13,8 @@ chmod 窗；消费指针/token 一律 O_NOFOLLOW＋常规文件校验；路径�
 合法，绝对路径/../他名/跨目录拒）；成功读才删指针（单次消费），校验
 拒路径不消费不删除；错误一律 SecretFileError(code)：pointer_missing/
 pointer_forbidden/pointer_invalid/pointer_expired/identity_mismatch。
+Req: F404——write_root_descriptor 写 .agora/root.json 恰五键 root 描述
+符（0600、tmp+replace、零 token 明文），启动与 rotate_root 首效单源。
 issue_secret 只限 UoW 外调用（先落盘后记账——签发铁则）。
 """
 import contextlib
@@ -98,6 +100,28 @@ def _atomic_write_0600(full, data: bytes):
         with contextlib.suppress(OSError):
             os.unlink(tmp)
         raise
+
+
+def write_root_descriptor(home, view) -> None:
+    """Req: F404——root descriptor 恰五键 {version:1, principal_id,
+    session_id:null, role:"root", token_file}（token_file 须 home 相对，
+    零 token 明文）tmp+replace 原子落盘 0600；启动与 rotate_root 单源。"""
+    home = os.fspath(home)
+    token_file = _safe_rel(view.token_file)
+    if not isinstance(view.principal_id, str) or not view.principal_id:
+        raise SecretFileError("pointer_invalid", "principal_id 须非空 str")
+    agora = os.path.join(home, ".agora")
+    try:
+        os.makedirs(agora, exist_ok=True)
+    except OSError as exc:  # .agora 被普通文件占位等——契约错误面
+        raise SecretFileError("pointer_forbidden",
+                              f".agora 目录不可建: {exc}") from None
+    data = json.dumps({"version": POINTER_VERSION,
+                       "principal_id": view.principal_id,
+                       "session_id": None, "role": "root",
+                       "token_file": token_file},
+                      ensure_ascii=False).encode("utf-8")
+    _atomic_write_0600(os.path.join(agora, "root.json"), data + b"\n")
 
 
 def issue_secret(home, principal_id, session_id, role: str,
