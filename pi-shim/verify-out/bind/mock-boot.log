@@ -1,19 +1,18 @@
-{"kind": "listening", "ts": 1797409296.3914618, "port": 38067, "env_dir": "/work/task-env", "enforce": "on", "not_worker": false, "home": "/work/agora-home"}
-mock-agorad on 127.0.0.1:38067 home=/work/agora-home
-{"kind": "http", "ts": 1797409297.0598035, "method": "GET", "path": "/api/v4/catalog"}
-{"kind": "http", "ts": 1797409297.1557307, "method": "POST", "path": "/mock/stage-credential"}
-{"kind": "stage", "ts": 1797409297.1561506, "sid": "01a27df1-51a8-7586-a39a-4db338ab1b0f", "form": "pointer", "token_file": "/bootstrap/pr-worker-mock/01a27df1-51a8-7586-a39a-4db338ab1b0f/s775062fd4a54ae1a/credential.token"}
-{"kind": "http", "ts": 1797409302.285266, "method": "GET", "path": "/"}
-{"kind": "http", "ts": 1797409302.286331, "method": "GET", "path": "/"}
-{"kind": "http", "ts": 1797409302.287459, "method": "POST", "path": "/api/v4/session/bind"}
-{"kind": "bind", "ts": 1797409302.2874796, "principal_id": "pr-worker-mock", "session_id": "01a27df1-51a8-7586-a39a-4db338ab1b0f", "operation_id": "bind-pointer-s775062fd4a54ae1a", "pointer_file": "bootstrap/pr-worker-mock/01a27df1-51a8-7586-a39a-4db338ab1b0f/s775062fd4a54ae1a/credential.json"}
-{"kind": "http", "ts": 1797409302.329038, "method": "POST", "path": "/api/v4/session/heartbeat"}
-{"kind": "http", "ts": 1797409302.3305867, "method": "POST", "path": "/api/v4/session/heartbeat"}
-{"kind": "http", "ts": 1797409302.3310447, "method": "GET", "path": "/api/v4/catalog"}
-{"kind": "http", "ts": 1797409302.3317935, "method": "POST", "path": "/api/v4/message/pull"}
-{"kind": "tool", "ts": 1797409302.331849, "tool": "message.pull", "token_role": "worker", "x_agora_sid": "01a27df1-51a8-7586-a39a-4db338ab1b0f", "token_ok": true}
-{"kind": "http", "ts": 1797409307.6587377, "method": "GET", "path": "/"}
-{"kind": "http", "ts": 1797409307.6604202, "method": "GET", "path": "/api/v4/catalog"}
-{"kind": "http", "ts": 1797409307.6606572, "method": "POST", "path": "/api/v4/session/heartbeat"}
-{"kind": "http", "ts": 1797409307.6612475, "method": "POST", "path": "/api/v4/task/complete"}
-{"kind": "tool", "ts": 1797409307.6613085, "tool": "task.complete", "token_role": "worker", "x_agora_sid": "01a27df1-51a8-7586-a39a-4db338ab1b0f", "token_ok": true}
+{"kind": "listening", "ts": 1797410519.1113644, "port": 43451, "env_dir": "/work/task-env", "enforce": "on", "not_worker": false, "home": "/work/agora-home"}
+mock-agorad on 127.0.0.1:43451 home=/work/agora-home
+{"kind": "http", "ts": 1797410519.808672, "method": "GET", "path": "/api/v4/catalog"}
+{"kind": "http", "ts": 1797410519.8735595, "method": "POST", "path": "/mock/stage-credential"}
+{"kind": "stage", "ts": 1797410519.8739927, "sid": "01a27e03-f9f7-716c-b646-0d2fb164e7ca", "form": "pointer", "token_file": "/bootstrap/pr-worker-mock/01a27e03-f9f7-716c-b646-0d2fb164e7ca/s73dba3e1929f98ca/credential.token"}
+{"kind": "http", "ts": 1797410525.7244682, "method": "GET", "path": "/"}
+{"kind": "http", "ts": 1797410525.726298, "method": "GET", "path": "/"}
+{"kind": "http", "ts": 1797410525.7284338, "method": "POST", "path": "/api/v4/session/bind"}
+{"kind": "bind", "ts": 1797410525.7284894, "principal_id": "pr-worker-mock", "session_id": "01a27e03-f9f7-716c-b646-0d2fb164e7ca", "operation_id": "bind-pointer-s73dba3e1929f98ca", "pointer_file": "bootstrap/pr-worker-mock/01a27e03-f9f7-716c-b646-0d2fb164e7ca/s73dba3e1929f98ca/credential.json"}
+{"kind": "http", "ts": 1797410525.7712438, "method": "POST", "path": "/api/v4/session/heartbeat"}
+{"kind": "http", "ts": 1797410525.773812, "method": "POST", "path": "/api/v4/session/heartbeat"}
+{"kind": "http", "ts": 1797410525.774186, "method": "GET", "path": "/api/v4/catalog"}
+{"kind": "http", "ts": 1797410525.7751129, "method": "POST", "path": "/api/v4/message/pull"}
+{"kind": "tool", "ts": 1797410525.7751791, "tool": "message.pull", "token_role": "worker", "x_agora_sid": "01a27e03-f9f7-716c-b646-0d2fb164e7ca", "token_ok": true}
+{"kind": "http", "ts": 1797410527.02047, "method": "GET", "path": "/"}
+{"kind": "http", "ts": 1797410527.021579, "method": "GET", "path": "/api/v4/catalog"}
+{"kind": "http", "ts": 1797410527.022691, "method": "POST", "path": "/api/v4/task/complete"}
+{"kind": "tool", "ts": 1797410527.0227745, "tool": "task.complete", "token_role": "worker", "x_agora_sid": "01a27e03-f9f7-716c-b646-0d2fb164e7ca", "token_ok": true}

@@ -1,4 +1,1 @@
-[agora-pi] tool=bash sid=01a27df1-9544-7283-9a85-f43841cdf84b cred=miss pull=- enforce=true
-[agora-pi] tool=read sid=01a27df1-9544-7283-9a85-f43841cdf84b cred=miss pull=- enforce=true
-[agora-pi] tool=codemode sid=01a27df1-9544-7283-9a85-f43841cdf84b cred=miss pull=- enforce=false
-[agora-pi] tool=bash sid=01a27df1-9544-7283-9a85-f43841cdf84b cred=miss pull=- enforce=true
+[agora-pi] tool=codemode sid=01a27e19-f7dc-71ff-b5f6-42a28d61bd7a cred=miss pull=- enforce=false
