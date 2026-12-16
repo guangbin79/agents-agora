@@ -1,0 +1,7 @@
+server listening on http://127.0.0.1:40619
+received SIGTERM again during shutdown; exiting. Still pending:
+  24.2s  child 4102180 running: python3 /home/guangbin/agents-agora__wt-ag-18200e-guangbin-Feng7000-833330af__121613431ocj/agora_mcp_v4.py
+  0.1s  layer @opencode/Worktree releasing
+  0.1s  layer @opencode/example/LocationServiceMap releasing
+  0.0s  layer @opencode/Plugin releasing
+  0.0s  layer @opencode/MCP releasing

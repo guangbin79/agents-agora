@@ -1,0 +1,23 @@
+server listening on http://127.0.0.1:33859
+[agora-plugin] tool=skill sid=ses_d81685847ffeKUSyp8b79bfL2n cred=miss pull=- enforce=false
+[agora-plugin] tool=execute sid=ses_d81685847ffeKUSyp8b79bfL2n cred=miss pull=- enforce=false
+[agora-plugin] tool=execute sid=ses_d81685847ffeKUSyp8b79bfL2n cred=miss pull=- enforce=false
+[agora-plugin] tool=agora_task_get sid=ses_d81685847ffeKUSyp8b79bfL2n cred=resolved pull=worker enforce=false
+[agora-plugin] tool=execute sid=ses_d81685847ffeKUSyp8b79bfL2n cred=cache pull=- enforce=false
+[agora-plugin] tool=agora_task_start sid=ses_d81685847ffeKUSyp8b79bfL2n cred=cache pull=- enforce=false
+[agora-plugin] tool=write sid=ses_d81685847ffeKUSyp8b79bfL2n cred=cache pull=- enforce=true
+[agora-plugin] tool=execute sid=ses_d81685847ffeKUSyp8b79bfL2n cred=cache pull=- enforce=false
+[agora-plugin] tool=agora_message_create sid=ses_d81685847ffeKUSyp8b79bfL2n cred=cache pull=- enforce=false
+[agora-plugin] tool=execute sid=ses_d81685847ffeKUSyp8b79bfL2n cred=cache pull=- enforce=false
+[agora-plugin] tool=agora_message_create sid=ses_d81685847ffeKUSyp8b79bfL2n cred=cache pull=- enforce=false
+[agora-plugin] tool=execute sid=ses_d81685847ffeKUSyp8b79bfL2n cred=cache pull=- enforce=false
+[agora-plugin] tool=agora_message_create sid=ses_d81685847ffeKUSyp8b79bfL2n cred=cache pull=- enforce=false
+received SIGTERM again during shutdown; exiting. Still pending:
+  21.9s  child 3123977 running: python3 /home/guangbin/agents-agora__wt-ag-18200e-guangbin-Feng7000-833330af__121613431ocj/agora_mcp_v4.py
+  21.9s  child 3123989 running: python3 /home/guangbin/agents-agora__wt-ag-18200e-guangbin-Feng7000-833330af__121613431ocj/agora_mcp_v4.py
+  0.7s  child 3131181 running: python3 /home/guangbin/agents-agora__wt-ag-18200e-guangbin-Feng7000-833330af__121613431ocj/agora_mcp_v4.py
+  0.0s  layer @opencode/Worktree releasing
+  0.0s  layer @opencode/example/LocationServiceMap releasing
+  0.0s  layer plugin-supervisor releasing
+  0.0s  layer plugin-supervisor releasing
+  0.0s  layer plugin-supervisor releasing

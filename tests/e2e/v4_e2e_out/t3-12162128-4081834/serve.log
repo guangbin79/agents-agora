@@ -1,0 +1,18 @@
+server listening on http://127.0.0.1:38417
+received SIGTERM again during shutdown; exiting. Still pending:
+  74.0s  child 4086285 running: python3 /home/guangbin/agents-agora__wt-ag-18200e-guangbin-Feng7000-833330af__121613431ocj/agora_mcp_v4.py
+  67.1s  child 4086931 running: python3 /home/guangbin/agents-agora__wt-ag-18200e-guangbin-Feng7000-833330af__121613431ocj/agora_mcp_v4.py
+  66.9s  child 4086947 running: python3 /home/guangbin/agents-agora__wt-ag-18200e-guangbin-Feng7000-833330af__121613431ocj/agora_mcp_v4.py
+  65.1s  child 4087451 running: python3 /home/guangbin/agents-agora__wt-ag-18200e-guangbin-Feng7000-833330af__121613431ocj/agora_mcp_v4.py
+  40.4s  child 4089965 running: python3 /home/guangbin/agents-agora__wt-ag-18200e-guangbin-Feng7000-833330af__121613431ocj/agora_mcp_v4.py
+  33.9s  child 4090604 running: python3 /home/guangbin/agents-agora__wt-ag-18200e-guangbin-Feng7000-833330af__121613431ocj/agora_mcp_v4.py
+  14.4s  child 4092379 running: python3 /home/guangbin/agents-agora__wt-ag-18200e-guangbin-Feng7000-833330af__121613431ocj/agora_mcp_v4.py
+  0.0s  layer @opencode/Worktree releasing
+  0.0s  layer @opencode/example/LocationServiceMap releasing
+  0.0s  layer plugin-supervisor releasing
+  0.0s  layer plugin-supervisor releasing
+  0.0s  layer plugin-supervisor releasing
+  0.0s  layer plugin-supervisor releasing
+  0.0s  layer plugin-supervisor releasing
+  0.0s  layer plugin-supervisor releasing
+  0.0s  layer plugin-supervisor releasing

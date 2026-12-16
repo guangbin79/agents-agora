@@ -40,6 +40,15 @@ cleanup() {
   kill_from_json "$SANDBOX/state2/opencode/service.json"
   kill_from_json "$SANDBOX/plaza/.agora/service.json"
   sleep 1
+  # 模型相证据随提交入库（dsh-shim/verify.sh archive 同款）：serve/hook
+  # debug＋opencode.log（模型回合/MCP 错误/HTTP 4xx-5xx 状态行）。
+  local o="$REPO/tests/e2e/v4_e2e_out/t2-$STAMP"
+  rm -rf "$o"; mkdir -p "$o"
+  cp -f "$SANDBOX/serve1.log" "$o/serve1.log" 2>/dev/null || true
+  cp -f "$SANDBOX/serve2.log" "$o/serve2.log" 2>/dev/null || true
+  cp -f "$SANDBOX/agorad.log" "$o/agorad.log" 2>/dev/null || true
+  cp -f "$SANDBOX/data/opencode/log/opencode.log" "$o/opencode-data.log" 2>/dev/null || true
+  cp -f "$SANDBOX/data2/opencode/log/opencode.log" "$o/opencode-data2.log" 2>/dev/null || true
   if [ "$rc" -eq 0 ]; then
     rm -rf "$SANDBOX" "$WORK"
   else
@@ -65,6 +74,7 @@ json.dump({"prov": prov, "model": cfg["model"],
           open(sys.argv[1], "w"))
 PY
 read -r PROV MODEL BASEURL < <(python3 -c "import json,sys;d=json.load(open(sys.argv[1]));print(d['prov'],d['model'],d['baseURL'])" "$CFG_JSON")
+MODEL="${AGORA_E2E_MODEL:-$MODEL}"
 OC_KEY="$(python3 -c "import json,sys;print(json.load(open(sys.argv[1]))['key'])" "$CFG_JSON")"
 note "provider=$PROV model=$MODEL"
 
@@ -178,6 +188,33 @@ def api(base, auth, p, obj=None):
     with urllib.request.urlopen(req, timeout=30) as r:
         return json.loads(r.read() or b"{}")
 
+HTTP_HICCUPS = []  # 模型通道异常留痕（429/5xx——门败候选因的判别面）
+
+def api_soft(base, auth, p, obj=None):
+    """drive 等待窗内用：HTTP 异常不炸驱动，记录状态行后按节流继续等。"""
+    try:
+        return api(base, auth, p, obj)
+    except urllib.error.HTTPError as e:
+        HTTP_HICCUPS.append(f"{time.strftime('%H:%M:%S')} {p} -> {e.code}")
+        return None
+    except (OSError, ValueError) as e:
+        HTTP_HICCUPS.append(f"{time.strftime('%H:%M:%S')} {p} -> {type(e).__name__}")
+        return None
+
+def ev_dump(tag):
+    """模型相证据倾倒：serve 日志尾（hook debug）＋HTTP 状态行——门败三连
+    （S7×2＋T1）实证：无留档则败因不可判。"""
+    try:
+        dbg = [ln for ln in open(f"{SANDBOX}/serve1.log",
+                                 errors="replace").read().splitlines()
+               if "agora-plugin" in ln][-12:]
+        for ln in dbg:
+            print(f"  {tag}-hook {ln[:170]}", flush=True)
+    except OSError:
+        pass
+    for ln in HTTP_HICCUPS[-10:]:
+        print(f"  {tag}-http {ln}", flush=True)
+
 CLI = ClientV4(discover(PLAZA)["base_url"], discover(PLAZA)["token"])
 
 def v4(resource, action, params=None, op=None):
@@ -233,22 +270,25 @@ def tool_parts(msgs, needle):
 
 def drive(base, auth, sid, prompt, needle, tries=2, timeout=120):
     """注入→等目标工具部件到终态（completed/error）即返回，不等整回合 idle——
-    模型事后自发续作不应阻塞断言；未触工具则加压重试（随机性处置）。"""
+    模型事后自发续作不应阻塞断言；未触工具则加压重试（随机性处置）。
+    每回合起止耗时落 stdout（门败判别面：等待窗 vs 模型速度）。"""
     parts, n = [], 0
     for n in range(1, tries + 1):
         text = prompt if n == 1 else f"必须现在就调用指定工具完成上一个请求，只做这一件事，不要回答文字：{prompt}"
         t0 = time.time() * 1000
-        api(base, auth, f"/session/{sid}/prompt", {"text": text})
+        api_soft(base, auth, f"/session/{sid}/prompt", {"text": text})
         dl = time.time() + timeout
         while time.time() < dl:
-            msgs = api(base, auth, f"/session/{sid}/message")["data"]
-            parts = [p for p in tool_parts(msgs, needle) if p["created"] > t0]
+            msgs = api_soft(base, auth, f"/session/{sid}/message") or {"data": []}
+            parts = [p for p in tool_parts(msgs["data"], needle) if p["created"] > t0]
             if any(p["status"] in ("completed", "error") for p in parts):
+                print(f"  drive {needle!r} try{n}: {round((time.time() * 1000 - t0) / 1000, 1)}s", flush=True)
                 return parts, n
             if any(m.get("type") == "idle" and m.get("time", {}).get("created", 0) > t0
-                   for m in msgs):
+                   for m in msgs["data"]):
                 break  # 本回合已收束而未触工具→加压重试
             time.sleep(1.5)
+        print(f"  drive {needle!r} try{n}: timeout {timeout}s (window closed without terminal part)", flush=True)
     return [], tries
 
 def deny_case(name, base, auth, sid, prompt, needle, substr, absent_path=None):
@@ -386,11 +426,8 @@ for n in range(1, 4):
         break
     time.sleep(30)
 s7_ok = os.path.exists(s7_target) and open(s7_target).read().strip() == "allow-7"
-if not s7_ok:  # 证据倾倒：hook 判定线＋serve 日志尾
-    dbg = [ln for ln in open(f"{SANDBOX}/serve1.log").read().splitlines()
-           if "agora-plugin" in ln][-12:]
-    for ln in dbg:
-        print("  S7-evidence", ln[:160])
+if not s7_ok:  # 证据倾倒：hook 判定线＋HTTP 状态行（门败判别面）
+    ev_dump("S7")
 check(s7_ok,
       f"S7 bash 直写主检出不拦（接受面：文件落盘即证未拦；驱动轮数={n}） # Req: F1")
 

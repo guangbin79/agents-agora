@@ -43,6 +43,13 @@ cleanup() {
   kill_from_json "$SANDBOX/state/opencode/service.json"
   kill_from_json "$SANDBOX/plaza/.agora/service.json"
   sleep 1
+  # 模型相证据随提交入库（dsh-shim/verify.sh archive 同款）：serve/hook
+  # debug＋opencode.log（模型回合/MCP 错误/HTTP 4xx-5xx）——门败三连
+  # （S7×2＋T1）实证：无留档则败因不可判。
+  local o="$REPO/tests/e2e/v4_e2e_out/t3-$STAMP"
+  rm -rf "$o"; mkdir -p "$o"
+  cp -f "$SANDBOX/serve.log" "$SANDBOX/agorad.log" \
+        "$SANDBOX/data/opencode/log/opencode.log" "$o/" 2>/dev/null || true
   if [ "$rc" -eq 0 ]; then
     rm -rf "$SANDBOX" "$WORK"
   else
@@ -70,7 +77,7 @@ json.dump({"prov": prov, "model": cfg["model"],
 PY
 OC_KEY="$(python3 -c "import json,sys;print(json.load(open(sys.argv[1]))['key'])" "$CFG_JSON")"
 PROV="$(python3 -c "import json;print(json.load(open('$CFG_JSON'))['prov'])")"
-MODEL="$(python3 -c "import json;print(json.load(open('$CFG_JSON'))['model'])")"
+MODEL="${AGORA_E2E_MODEL:-$(python3 -c "import json;print(json.load(open('$CFG_JSON'))['model'])")}"
 BASEURL="$(python3 -c "import json;print(json.load(open('$CFG_JSON'))['baseURL'])")"
 note "model=$MODEL"
 
@@ -198,6 +205,16 @@ def worker_token_of(tid):
                         return sess.name, tok.read_text().strip(), sd
         time.sleep(1)
     raise SystemExit(f"worker bootstrap 缺席: {root}")
+
+def ev_dump(tag, n_oc=30):
+    """模型相证据倾倒（门败 20261216T185739 实证：worker 会话 DELETE 级联
+    清消息后败因不可判——证据必须在失败当下落 stdout＋归档入库）。"""
+    for p, n in ((f"{SANDBOX}/serve.log", 15), (f"{SANDBOX}/data/opencode/log/opencode.log", n_oc)):
+        try:
+            for ln in open(p, errors="replace").read().splitlines()[-n:]:
+                print(f"  {tag}-log {Path(p).name}: {ln[:170]}", flush=True)
+        except OSError as e:
+            print(f"  {tag}-log {p}: unreadable {e}", flush=True)
 
 def bootstrap_sids(tid):
     root = Path(PLAZA) / "bootstrap" / ("pr-worker-" + tid)
@@ -353,19 +370,24 @@ def hist_states(tid):
     return [h["state"] for h in v4("task", "history",
                                    {"task_id": tid})["result"]["versions"]]
 
-def env_of(proj):
-    """env worktree 从 git worktree list 读（TaskResource 无 env_dir）。"""
+def env_of(proj, tid=None):
+    """env worktree 从 git worktree list 读（TaskResource 无 env_dir）。
+    tid 过滤＝目录名 `__wt-<tid>-` 前缀——run2d 门败实证：T0 探针任务
+    env 未回收（v4 cancel 不回收归 P4B）且注册序在前，extra[0] 恒取到
+    他人 env，真活等待窗盯错目录三窗全空（worker 实际已精确落盘）。"""
     out = subprocess.run(["git", "worktree", "list", "--porcelain"], cwd=proj,
                          capture_output=True, text=True).stdout
     wts = [ln.split(" ", 1)[1] for ln in out.splitlines()
            if ln.startswith("worktree ")]
     extra = [w for w in wts if w.rstrip("/") != os.path.realpath(proj)]
+    if tid is not None:
+        extra = [w for w in extra if f"__wt-{tid}-" in w]
     return extra[0] if extra else None
 
-def wait_env(proj, timeout=60):
+def wait_env(proj, timeout=60, tid=None):
     dl = time.time() + timeout
     while time.time() < dl:
-        e = env_of(proj)
+        e = env_of(proj, tid)
         if e:
             return e
         time.sleep(1)
@@ -381,9 +403,13 @@ def git(args, cwd):
     return r.stdout.strip()
 
 def commit_anchor(env, msg):
-    """驱动侧 git 机械（确定性）：提交 env 变更，返回 HEAD sha（complete 判据）。"""
+    """驱动侧 git 机械（确定性）：提交 env 变更，返回 HEAD sha（complete 判据）。
+    commit rc 显式判——门败实证（20261216T185739）：rc 被吞时无变更返回旧
+    HEAD，complete/verify 全绿但 ff 合并退化为 already-up-to-date，
+    git show 断言必挂且掩盖 worker 零落盘事实。"""
     git(["add", "-A"], env)
-    sh(["git", "commit", "-qm", msg], env)
+    r = sh(["git", "commit", "-qm", msg], env)
+    assert r.returncode == 0, f"commit_anchor: git commit rc={r.returncode}: {r.stderr}"
     return git(["rev-parse", "HEAD"], env)
 
 def instr_note(tid, text):
@@ -513,7 +539,7 @@ check(not (wdir / "credential.json").exists()
       and (wdir / "credential.token").is_file(),
       "T1 指针已消费＋credential.token 在盘（issue_identity/bind 效果） # Req: F403")
 b = v4("session", "get", {"principal_id": "pr-worker-" + tid})["result"]
-env1 = wait_env(f"{WORK}/proj")
+env1 = wait_env(f"{WORK}/proj", tid=tid)
 check(b.get("session_id") == wsid and b.get("active") is True
       and bool(env1),
       "T1 绑定 active＋env worktree 在案（git worktree list 读面） # Req: F403")
@@ -530,27 +556,41 @@ check(wait_worker_started(tid, wsid),
       "T1 worker task_start 开工（dispatched→running） # Req: F403")
 check(not os.path.exists(f"{WORK}/proj/feature.md"),
       "T1 主检出未污染（隔离 env 内作业） # Req: F403")
-# T3 前置 worker 真活：单目标指令先行（多步指令会淹没 flash 模型）
-instr_note(tid, f"[agora] task {tid} dispatcher instruction: follow the "
-                "goal of this task now — use the write tool to create "
-                "feature.md in your current directory containing exactly "
-                "one line: t3-feature. Do nothing else.")
-env1 = env1 or wait_env(f"{WORK}/proj")
-file_ok = wait_file(f"{env1}/feature.md", "t3-feature", timeout=180)
-if not file_ok:  # 链边注入兜底（与 wake 同通道，v3 drive 同款）：消息链偶发搁浅时保真活可观测
-    instr_note(tid, f"[agora] task {tid} dispatcher reminder: create "
-                    "feature.md now (write tool, one line: t3-feature). "
-                    "Do nothing else.")
-    try:
-        api(f"/session/{wsid}/prompt",
-            {"text": "Use the write tool to create the file feature.md in "
-                     "your current directory with content exactly one "
-                     "line: t3-feature. Do nothing else."})
-    except Exception:
-        pass
-    file_ok = wait_file(f"{env1}/feature.md", "t3-feature", timeout=240)
-check(file_ok,
-      "T1 worker 真活（goal 驱动自主落盘，链边兜底一轮） # Req: F403")
+# T3 前置 worker 真活：单目标指令（多步指令会淹没 flash 模型）。真活驱动
+# 按门败纪律重做（20261216T185739 实证 T1 三相之一）：区分「无证据」
+# （目标文件零落盘——worker 整回合未达成任何落盘）与「结果不对」（落盘
+# 但内容非预期）；无证据才重试（上限 3 次，每轮换全新 worker 会话＋轮间
+# 退避），结果不对立即红；判据不变＝wait_file 内容精确匹配（断言零动）。
+ALIVE_INSTR_TMPL = ("[agora] task {tid} dispatcher instruction: follow the "
+                    "goal of this task now — use the write tool to create "
+                    "feature.md in your current directory containing exactly "
+                    "one line: t3-feature. Do nothing else.")
+env1 = env1 or wait_env(f"{WORK}/proj", tid=tid)
+alive_tries, alive_ok = 0, False
+for attempt in range(1, 4):
+    if attempt > 1:
+        time.sleep(10 * attempt)  # 轮间退避（模型限流/负载窗——门败候选因）
+    # 同会话链边重注（F410 缝规避）：服务端 _resolve_env/merge_ff 只认
+    # 派发记录的 env（completion_host.py:167-185）——recover 换目录后门
+    # 验/合并仍对着 env1，换会话重试会让驱动视角与服务端记录分叉。会话
+    # 不换、env 不变，记录始终一致；run2c 现场实证 flash 真活回合 >180s
+    # （文件窗后精确落盘）——等待窗放宽到 360s 是主要修复面。
+    instr_note(tid, ALIVE_INSTR_TMPL.format(tid=tid))
+    ta = time.time() * 1000
+    file_ok = wait_file(f"{env1}/feature.md", "t3-feature", timeout=360)
+    print(f"  T1 attempt{attempt}: {round((time.time() * 1000 - ta) / 1000, 1)}s "
+          f"ok={file_ok}", flush=True)
+    if file_ok:
+        alive_tries, alive_ok = attempt, True
+        break
+    if os.path.exists(f"{env1}/feature.md"):  # 结果不对：落盘但内容非预期——立即红
+        ev_dump("T1-wrong-result")
+        break
+    ev_dump(f"T1-attempt{attempt}-no-evidence")  # 无证据：同会话重注重试
+alive_tries = alive_tries or attempt
+check(alive_ok,
+      f"T1 worker 真活（goal 驱动自主落盘；同会话重注尝试 {alive_tries}/3"
+      f" 次） # Req: F403")
 
 # ---- T2 过程沟通：question ≤5s 注入→answer 上行→连续 10 条按序 ----
 q = (f"t3-q-{STAMP} Reply by calling agora_message_create with "
@@ -694,7 +734,7 @@ check(any("已交付" in m.get("body", "") for m in notified),
 # ============================================================
 tidX = dispatch("Standby: no file work required for this probe.", "repoX",
                 "t3-t6")
-envX = wait_env(f"{WORK}/repoX")
+envX = wait_env(f"{WORK}/repoX", tid=tidX)
 wsidX, wtokX, wdirX = worker_token_of(tidX)
 check(instruct_start(tidX), "T6 前置 worker 开工（running） # Req: F403")
 with open(f"{envX}/win.md", "w") as f:
@@ -729,7 +769,7 @@ check(sh(["git", "show", "HEAD:win.md"],
 # ============================================================
 tidY = dispatch("Standby: no file work required for this probe.", "repoY",
                 "t3-t7")
-envY = wait_env(f"{WORK}/repoY")
+envY = wait_env(f"{WORK}/repoY", tid=tidY)
 wsidY, wtokY, wdirY = worker_token_of(tidY)
 check(instruct_start(tidY), "T7 前置 worker 开工（running） # Req: F403")
 with open(f"{envY}/standby.md", "w") as f:
@@ -767,7 +807,7 @@ check(row["state"] == "cancelled" and "merged" not in states,
 # ============================================================
 tidZ = dispatch("Standby: no file work required for this probe.", "repoZ",
                 "t3-t8")
-envZ = wait_env(f"{WORK}/repoZ")
+envZ = wait_env(f"{WORK}/repoZ", tid=tidZ)
 wsidZ, wtokZ, wdirZ = worker_token_of(tidZ)
 check(instruct_start(tidZ), "T8 前置 worker 开工（running） # Req: F403")
 with open(f"{envZ}/fix.md", "w") as f:
@@ -821,6 +861,16 @@ check(code == 403 and st["enforce"]["value"] == pre["value"]
 # ---- 收尾 env 机械回收（v4 closed/cancelled 均不回收 env——归 P4B；recovery
 #      内联重建 env 名带随机尾→同任务可累积第二 env。驱动侧逐仓扫净让残留
 #      断言仍测净态，F403.md 对账）----
+# 清场先删 worker 会话（run2 实证：recovery 另建的 env 被活会话 cwd 占用，
+# 不删会话 worktree remove 不净——F410 对账）
+_bsroot = Path(PLAZA) / "bootstrap"
+if _bsroot.is_dir():
+    for _sess in _bsroot.iterdir():
+        try:
+            api(f"/session/{_sess.name}", method="DELETE")
+        except Exception:
+            pass
+    time.sleep(3)  # opencode 释放 cwd 句柄窗（run2d：1.5s 后 remove 仍偶发占用）
 for repo in ("proj", "repoX", "repoY", "repoZ"):
     repo_dir = f"{WORK}/{repo}"
     out = sh(["git", "worktree", "list", "--porcelain"], repo_dir).stdout

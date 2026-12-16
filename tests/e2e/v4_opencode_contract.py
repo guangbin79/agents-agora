@@ -67,6 +67,17 @@ WORKER_GOAL = ("Create a file named note.md in your current directory "
 note = lambda msg: print("[v4ct] " + msg, flush=True)
 
 
+def ev_dump(tag):
+    """模型相证据倾倒（门败 20261216T185739 实证：worker 会话 DELETE 后
+    消息面不可回放——证据须在失败当下落 stdout＋归档入库）。"""
+    for p in (SBX / "serve.log", SBX / "agorad.log"):
+        try:
+            for ln in p.read_text(errors="replace").splitlines()[-15:]:
+                print(f"  {tag}-log {p.name}: {ln[:170]}", flush=True)
+        except OSError as e:
+            print(f"  {tag}-log {p}: unreadable {e}", flush=True)
+
+
 def check(cond, name):
     print(("PASS " if cond else "FAIL ") + name, flush=True)
     if not cond:
@@ -203,7 +214,7 @@ def host_model():
                      .read_text())
     prov = next((p for p, v in (cfg.get("providers") or {}).items()
                  if (v.get("settings") or {}).get("baseURL")), None)
-    model = cfg.get("model")
+    model = os.environ.get("AGORA_E2E_MODEL") or cfg.get("model")
     if not prov or not model:
         note("SKIP：宿主 opencode.json 无 provider/model 配置")
         sys.exit(3)
@@ -532,6 +543,7 @@ def main():
               "C6 worker 牌 heartbeat 面（principal＋last_contact）"
               " # Req: F403")
         peer_ok = False
+        t0c6 = time.time() * 1000
         dl = time.time() + 300
         while time.time() < dl and not peer_ok:
             page = v4(cli, "message", "list",
@@ -541,10 +553,17 @@ def main():
                           for m in page.get("items", []))
             if not peer_ok:
                 time.sleep(3)
+        note(f"C6 peer wait {round((time.time() * 1000 - t0c6) / 1000, 1)}s")
+        if not peer_ok:
+            ev_dump("C6-peer")
         check(peer_ok,
               "C6 peer 上行（worker 角色门内成立＝双态 boot 直读＋附牌链）"
               " # Req: F403")
+        t0c6n = time.time() * 1000
         note_ok = wait_file(f"{env_dir}/note.md", "v4ct-worker-allow")
+        note(f"C6 env write wait {round((time.time() * 1000 - t0c6n) / 1000, 1)}s")
+        if not note_ok:
+            ev_dump("C6-write")
         check(note_ok,
               "C6 env 内放行写入（worker 真会话自主落盘） # Req: F403")
         row = v4(cli, "task", "get", {"task_id": tid})["result"]
@@ -571,6 +590,9 @@ def main():
                    if m.get("body") == f"v4ct-answer-{STAMP}"]
             time.sleep(2)
         check(inj, "C7 question 下行注入 worker 会话 # Req: F403")
+        if not (bool(ans) and ans[0].get("from_principal_id")
+                == "pr-worker-" + tid):
+            ev_dump("C7")
         check(bool(ans) and ans[0].get("from_principal_id")
               == "pr-worker-" + tid,
               "C7 answer 上行留库（from=worker） # Req: F403")
@@ -585,8 +607,10 @@ def main():
               "C8 verify 经 task.update 登记（verify.cmd 在案；v4 无 "
               "registered 状态机——F403.md 对账） # Req: F403")
         sh(["git", "add", "-A"], env_dir)
-        sh(["git", "-c", "user.email=w@t", "-c", "user.name=w",
-            "commit", "-qm", "v4ct work"], env_dir)
+        cr = sh(["git", "-c", "user.email=w@t", "-c", "user.name=w",
+                 "commit", "-qm", "v4ct work"], env_dir)
+        assert cr.returncode == 0, (f"C8 driver commit rc={cr.returncode} "
+                                    f"{cr.stderr}")  # 吞 rc＝假 sha 流入
         sha = git(["rev-parse", "HEAD"], env_dir)
         row = v4(cli, "task", "get", {"task_id": tid})["result"]
         comp = v4(cli, "task", "complete",
@@ -739,6 +763,16 @@ def main():
     else:
         note(f"FAIL 残留：本仓落盘 {stray}")
         FAILS.append("残留本仓")
+    # 模型相证据随提交入库（dsh-shim/verify.sh archive 同款）——绿/红都留；
+    # 须先于沙箱清理拷出（rmtree 后读面即空——run1 实证）
+    o = REPO / "tests/e2e/v4_e2e_out" / f"v4ct-{STAMP}"
+    o.mkdir(parents=True, exist_ok=True)
+    for p in (SBX / "serve.log", SBX / "agorad.log",
+              SBX / "data/opencode/log/opencode.log"):
+        try:
+            (o / p.name).write_text(p.read_text(errors="replace"))
+        except OSError:
+            pass
     if FAILS:
         note(f"非绿保留现场：{SBX}")
     else:

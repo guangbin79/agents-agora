@@ -1,0 +1,21 @@
+server listening on http://127.0.0.1:43407
+[agora-plugin] tool=write sid=ses_d80f40818ffec0hJ2nqJRoCwyk cred=resolved pull=root enforce=true
+[agora-plugin] deny tool=write sid=ses_d80f40818ffec0hJ2nqJRoCwyk target=/tmp/agora-t2-12162130-4094262/denyrepo/s1.md hint=被拦：本机 git 仓直改仅限委托的隔离环境（cwd∈任务 env）。请经 agora 任务面派发（task_create/task_dispatch）持凭据作业；直接改仓仅限豁免面。
+[agora-plugin] tool=write sid=ses_d80f3efa0ffeWKVvsCcIZRIfk2 cred=resolved pull=worker enforce=true
+[agora-plugin] tool=write sid=ses_d80f40818ffec0hJ2nqJRoCwyk cred=cache pull=- enforce=true
+[agora-plugin] tool=write sid=ses_d80f40818ffec0hJ2nqJRoCwyk cred=cache pull=- enforce=true
+[agora-plugin] tool=write sid=ses_d80f40818ffec0hJ2nqJRoCwyk cred=cache pull=- enforce=false
+[agora-plugin] tool=write sid=ses_d80f40818ffec0hJ2nqJRoCwyk cred=cache pull=- enforce=true
+[agora-plugin] deny tool=write sid=ses_d80f40818ffec0hJ2nqJRoCwyk target=/home/guangbin/agents-agora__wt-ag-18200e-guangbin-Feng7000-833330af__121613431ocj/t2-self-12162130-4094262.md hint=被拦：本机 git 仓直改仅限委托的隔离环境（cwd∈任务 env）。请经 agora 任务面派发（task_create/task_dispatch）持凭据作业；直接改仓仅限豁免面。
+[agora-plugin] tool=read sid=ses_d80f40818ffec0hJ2nqJRoCwyk cred=cache pull=- enforce=true
+[agora-plugin] tool=read sid=ses_d80f40818ffec0hJ2nqJRoCwyk cred=cache pull=- enforce=true
+[agora-plugin] tool=shell sid=ses_d80f2d917ffeNumYVb8JyxTZ46 cred=miss pull=- enforce=false
+received SIGTERM again during shutdown; exiting. Still pending:
+  84.9s  child 4094559 running: python3 /home/guangbin/agents-agora__wt-ag-18200e-guangbin-Feng7000-833330af__121613431ocj/agora_mcp_v4.py
+  84.9s  child 4094560 running: python3 /home/guangbin/agents-agora__wt-ag-18200e-guangbin-Feng7000-833330af__121613431ocj/agora_mcp_v4.py
+  78.9s  child 4095102 running: python3 /home/guangbin/agents-agora__wt-ag-18200e-guangbin-Feng7000-833330af__121613431ocj/agora_mcp_v4.py
+  0.0s  layer @opencode/Worktree releasing
+  0.0s  layer @opencode/example/LocationServiceMap releasing
+  0.0s  layer plugin-supervisor releasing
+  0.0s  layer plugin-supervisor releasing
+  0.0s  layer plugin-supervisor releasing

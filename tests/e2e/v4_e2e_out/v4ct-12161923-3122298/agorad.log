@@ -1,0 +1,11 @@
+agorad-v4 ready port=43619 api=4
+agorad exit signal=SIGHUP
+agorad exit signal=SIGTERM
+Exception ignored in: <function WeakSet.__init__.<locals>._remove at 0x724b66584040>
+Traceback (most recent call last):
+  File "/usr/lib/python3.12/_weakrefset.py", line 39, in _remove
+    def _remove(item, selfref=ref(self)):
+
+  File "/home/guangbin/agents-agora__wt-ag-18200e-guangbin-Feng7000-833330af__121613431ocj/agorad/main.py", line 270, in _log_signal_exit
+    raise SystemExit(128 + signum)
+SystemExit: 143
