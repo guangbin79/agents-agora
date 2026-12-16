@@ -103,4 +103,5 @@
 
 ## [2026-12-16] ingest | dispatcher-orch-cli
 - CLI 在线动词迁 v4 知识落稿（Req: F400，ag-58e6c9）：agora 在线动词全部改走 agorad.client_v4 动作（dispatch＝task.get 取 version→task.dispatch，自愈重试复用同一 operation_id 且跨任务唯一——派发方 note #7193；watch＝task.get 轮询，出口集＝v4 终态集＋blocked；status＝task.get＋doctor，classification 服务端单源、客户端推导整段删；cancel＝task.cancel，queued/cancelled→0、服务端 state_conflict→2 显 code+message；reverify/enforce/rotate-root/revoke/briefing 各映射其 v4 动作，briefing 视角 sid 经 session.list 反查 principal——两 id 域不相交）；orch 在线动词 fail-fast（离线校验面与纯函数素材保留为重建素材），agora 脚本零 /v3/ 字面量；F140「在线动词纯 stdlib」边界由 F400 取代（test_architecture 白名单＋agorad.client_v4）。Bug 经验：v4 credential.rotate_root 清旧 credential 目录而 root.json 不随轮换重写——轮换后 discover 面全断（服务端既有缺口，CLI 改经响应 token_file＋_safe_rel 过闸回读新牌，descriptor 重写归后续服务端单，见 modules/dispatcher-orch-cli.md #12）。测试：tests/test_cli_v4.py 真栈 45 例＋test_agora_orch 拆分（WikiStub 在线用例退役、离线/纯函数保留）＋test_agora_wait/test_cancel_queued/test_root_channel/test_cred_ops 退役；全量 2929 绿。
+  - 勘误（Req: F400 终审，ag-153b45 补记）：合并后 HEAD（25fb0c1）的全仓真值为 2957 passed＋1267 subtests；2929＋1272 是评审环修复前的中间态计数。
 - Types: Module Info/Decision/Bug Experience

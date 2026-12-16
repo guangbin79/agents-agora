@@ -198,7 +198,6 @@ class TestRegress(unittest.TestCase):
         self.assertEqual(agora.parse_sheet(page(_R_ROWS, _R_REL, _R_GOALS, regress="-"))["regress"], "-")
         self.assertIsNone(agora.parse_sheet(page(_R_ROWS, _R_REL, _R_GOALS, regress=None))["regress"])  # 无该行形状不变（显式构造）
         self.assertIsNone(agora.parse_sheet("# 散文单\n")["regress"])
-        self.assertIn("regress: -", agora.skeleton_page("t", "ses_x", "20261211"))        # 骨架显式带出让作者改
         fence = ("<!-- orch:begin -->\n```markdown\nregress: beta\n```\n" + _HEAD + "\n"
                  + _R_ROWS[0] + "\n" + _R_ROWS[1] + "\n<!-- orch:end -->\n\n## goals\n\n## 留痕\n")
         self.assertIsNone(agora.parse_sheet(fence)["regress"])                           # 围栏内示例行不算声明（F249 同语义）
@@ -261,38 +260,75 @@ class TestLintCli(unittest.TestCase):
         self.assertEqual((r.returncode, json.loads(r.stdout)[0]["code"]), (1, "E2"))
 
 
-class TestPageEdits(unittest.TestCase):
-    def test_upsert_relation(self):  # Req: F243
-        txt = page(ROWS_OK[:2], (), GOALS_OK[:2])                       # 没有关系节
-        out = agora.upsert_relation(txt, "beta", "独立", "alpha", "路径不相交")
-        self.assertEqual(agora.parse_sheet(out)["relations"], [{"a": "alpha", "b": "beta", "kind": "独立", "reason": "路径不相交"}])
-        out2 = agora.upsert_relation(out, "alpha", "依赖", "beta", "b 用 a 的接口")
-        self.assertEqual(agora.parse_sheet(out2)["relations"], [{"a": "alpha", "b": "beta", "kind": "依赖", "reason": "b 用 a 的接口"}])
-        out3 = agora.upsert_relation(out2, "alpha", "依赖", "beta", "路径 src/a|b")
-        self.assertEqual(agora.parse_sheet(out3)["relations"][0]["reason"], "路径 src/a|b")  # R2 C-S2：字面管道转义往返
-        ab = page(("| a | R | - | m | v.sh | - |", "| b | R | - | m | v.sh | - |"),
-                  (), (("a", tail("x")), ("b", tail("y"))))
-        out4 = agora.upsert_relation(ab, "a", "依赖", "b", "?")
-        self.assertEqual(len(agora.parse_sheet(out4)["relations"]), 1)  # R3 ocr：a/b 对勿删表头行
+class TestContentConversion(unittest.TestCase):
+    """Req: F401 — 结构化 content ↔ 编排单形双向纯投影（wiki 页只作导入
+    格式，plan 资源为真源；转换面零服务依赖）。"""
 
-    def test_set_tid(self):  # Req: F243
-        out = agora.set_tid(page(ROWS_OK, RELS_OK, GOALS_OK), "alpha", "ag-111111")
-        self.assertEqual([t["tid"] for t in agora.parse_sheet(out)["tasks"]], ["ag-111111", "", "ag-abc123"])
-        hdr = page(("| label | RepoX | - | m | v.sh | - |",), (), (("label", tail("x")),))
-        out = agora.set_tid(hdr, "label", "ag-999999")  # R2 B-F1：任务恰名 label 勿写进表头行
-        self.assertEqual([t["tid"] for t in agora.parse_sheet(out)["tasks"]], ["ag-999999"])
-        with self.assertRaises(ValueError):
-            agora.set_tid(out, "nope", "ag-222222")
+    def test_sheet_content_roundtrip(self):  # Req: F401
+        tmp = Path(tempfile.mkdtemp())
+        (tmp / "RepoA").mkdir()
+        (tmp / "RepoB").mkdir()
+        cwd = os.getcwd()
+        os.chdir(tmp)
+        self.addCleanup(shutil.rmtree, tmp, True)
+        self.addCleanup(os.chdir, cwd)
+        s = agora.parse_sheet(page(ROWS_OK, RELS_OK, GOALS_OK, regress="gamma"))
+        c = agora.sheet_content(s)
+        self.assertEqual(sorted(c), ["goals", "notes", "regress", "relations",
+                                     "tasks"])  # 恰五键
+        self.assertEqual([t["label"] for t in c["tasks"]],
+                         ["alpha", "beta", "gamma"])
+        self.assertEqual(c["tasks"][0]["paths"], ["src/a.cpp", "src/a.h"])
+        self.assertEqual(c["tasks"][0]["execution"]["project_dir"],
+                         str(tmp / "RepoA"))
+        self.assertEqual(c["tasks"][2]["verify"], {"cmd": "scripts/vg.sh"})
+        self.assertEqual(c["tasks"][1]["verify"], {})  # pending→空 verify（v4 门面）
+        self.assertEqual(c["tasks"][0]["group"], "RepoA")  # repo 列→group
+        self.assertEqual(c["relations"],
+                         [{"type": "independent", "tasks": ["alpha", "beta"],
+                           "reason": "路径不相交"}])  # 独立按字典序
+        self.assertEqual(c["regress"], [{"label": "regress", "task": "gamma"}])
+        self.assertTrue(all(g["text"].endswith("F111）")
+                            for g in c["goals"]))  # E8 固定尾随 goal 导入
+        from agorad.application.plan import validate_plan_content
+        validate_plan_content(c)  # 导入产物过服务端 content 单源（零拒）
 
-    def test_with_note_payload_and_e11_guard(self):  # Req: F243
-        line = agora.note_line("裁决", "采纳评审#1", 1796350320)        # 2026-12-04 10:12 本地时间
-        self.assertEqual(line, "- 2026-12-04 10:12 裁决 | 采纳评审#1")
-        self.assertEqual(agora.with_note(page(ROWS_OK[:1], (), GOALS_OK[:1]), line), line + "\n")
-        bare = page(ROWS_OK[:1], (), GOALS_OK[:1], notes=None)
-        self.assertEqual(agora.with_note(bare, line), "\n## 留痕\n" + line + "\n")
-        self.assertEqual(agora.with_note("# 散文单\nag-abc123", line), "\n" + line + "\n")
-        with self.assertRaises(ValueError):
-            agora.with_note(bare + "## 后加的节\n", line)
+    def test_content_sheet_projection(self):  # Req: F401
+        content = {"tasks": [
+            {"label": "a", "goal": "做 A。", "title": "a",
+             "execution": {"model": "m/flash"}, "verify": {"cmd": "v.sh"},
+             "delivery": {}, "group": "R1", "paths": ["src/a.cpp"]},
+            {"label": "b", "goal": "做 B。", "title": "b",
+             "execution": {}, "verify": {"verify_pending": True},
+             "delivery": {}, "group": "R1"}],
+            "goals": [{"label": "g", "text": "x"}],
+            "relations": [{"type": "after", "from": "a", "to": "b",
+                           "reason": "要用产物"},
+                          {"type": "serial", "tasks": ["a", "b"]}],
+            "regress": [{"label": "regress", "task": "b"}], "notes": []}
+        s = agora.content_sheet(content, {"b": "ag-100001"})
+        self.assertEqual([t["tid"] for t in s["tasks"]],
+                         ["", "ag-100001"])  # task_map→tid 列（bind 退役）
+        self.assertEqual(s["tasks"][0]["paths"], ["src/a.cpp"])
+        self.assertEqual(s["tasks"][1]["verify"], "pending")
+        self.assertEqual([(r["a"], r["b"], r["kind"]) for r in s["relations"]],
+                         [("a", "b", "依赖"), ("a", "b", "串行")])  # serial 序内序保留
+        self.assertEqual(s["regress"], "b")
+        self.assertEqual(agora.wave_map(s), {"a": 1, "b": 2})  # 纯函数直接复用
+        self.assertEqual(agora.plan_model(s, 2)["critical"], ["a", "b"])
+
+    def test_upsert_relations_and_notes(self):  # Req: F401（upsert_relation 的 plan 面替身）
+        rels = agora.upsert_relations([], [("beta", "独立", "alpha", "路径不相交")])
+        self.assertEqual(rels, [{"type": "independent",
+                                 "tasks": ["alpha", "beta"],
+                                 "reason": "路径不相交"}])
+        rels = agora.upsert_relations(rels, [("alpha", "依赖", "beta", "要用产物")])
+        self.assertEqual([r["type"] for r in rels], ["after"])  # 同对只留新行
+        self.assertEqual(agora._rel_pair(rels[0]), frozenset(("alpha", "beta")))
+        self.assertEqual(agora._note_item("2026-12-16 10:00 裁决 | 采纳"),
+                         {"type": "裁决", "text": "2026-12-16 10:00 采纳"})
+        self.assertEqual(agora._note_item("无戳行"),
+                         {"type": "记", "text": "无戳行"})
 
 
 class TestWriteCli(unittest.TestCase):
@@ -380,12 +416,13 @@ class TestApplyModel(unittest.TestCase):
         try:
             self.assertEqual(agora.resolve_repo("R1"), str(tmp / "R1"))
             with self.assertRaises(agora.Fail): agora.resolve_repo("Nope")
-            s2 = agora.parse_sheet(page(("| a | R1 | - | m/flash | scripts/v.sh | - |", "| b | R1 | - | m/pro | pending | - |"),
-                                         ("| a | b | 依赖 | ? |",), goals4()[:2]))
-            self.assertEqual(agora.create_params(s2, "demo", "a", None),
-                             {"goal": s2["goals"]["a"], "execution": {"model": "m/flash", "project_dir": str(tmp / "R1"), "client_key": "orch:demo:a"}, "verify": {"cmd": "scripts/v.sh"}})
-            self.assertEqual(agora.create_params(s2, "demo", "b", "ag-aaaaaa"),
-                             {"goal": s2["goals"]["b"], "execution": {"model": "m/pro", "after": "ag-aaaaaa", "project_dir": str(tmp / "R1"), "client_key": "orch:demo:b"}, "verify": {"verify_pending": True}})
+            s = agora.parse_sheet(page(("| a | R1 | - | m/flash | scripts/v.sh | - |", "| b | R1 | - | m/pro | pending | - |"),
+                                        ("| a | b | 依赖 | ? |",), goals4()[:2]))
+            c = agora.sheet_content(s)
+            self.assertEqual(c["tasks"][0]["execution"],
+                             {"model": "m/flash", "project_dir": str(tmp / "R1")})
+            self.assertEqual(c["tasks"][0]["verify"], {"cmd": "scripts/v.sh"})
+            self.assertEqual(c["tasks"][1]["verify"], {})  # pending→空 verify（v4：门拒至 task_update 登记）
         finally:
             os.chdir(cwd)
 
@@ -402,10 +439,10 @@ class TestApplyModel(unittest.TestCase):
                 got = agora.resolve_repo("R9", [str(tmp / "led2" / "R8"), str(led), str(led)])
             self.assertEqual(got, str(led))
             self.assertIn("仓按账本解析", err.getvalue())
-            # run_apply 取数缝：known_dirs 可传零参函数（惰性一次取 full 板），重复目录去重后恰一个
+            # sheet_content 取数缝：known_dirs 可传零参函数（惰性一次取 board），重复目录去重后恰一个
             s2 = agora.parse_sheet(page(("| a | R9 | - | m | v.sh | - |",), (), goals4()[:1]))
-            body = agora.create_params(s2, "demo", "a", None, known_dirs=lambda: [str(led), str(led)])
-            self.assertEqual(body["execution"]["project_dir"], str(led))
+            c2 = agora.sheet_content(s2, known_dirs=lambda: [str(led), str(led)])
+            self.assertEqual(c2["tasks"][0]["execution"]["project_dir"], str(led))
         finally:
             os.chdir(cwd)
 
@@ -792,12 +829,10 @@ class TestTask6Addendum(unittest.TestCase):
         self.assertEqual(s["sections"][:2], ["块内说明", "goals"])
         self.assertEqual(s["tasks"][0]["label"], "alpha")  # 块内表格解析不受影响
         self.assertEqual(s["body_secs"], ["goals", "留痕"])  # 写入面只看块外节
-        # R1（B册）：只有块内标题的单，with_note 照旧连节追加（块内标题不触发 E11 误拒）
+        # R1（B册）：只有块内标题的单，块外末节判定不受块内标题影响
         only = "<!-- orch:begin -->\n## 块内说明\n" + _HEAD + "\n" + ROWS_OK[0] + "\n<!-- orch:end -->\n"
         s2 = agora.parse_sheet(only)
         self.assertEqual((s2["sections"], s2["body_secs"]), (["块内说明"], []))
-        line = agora.note_line("复盘", "x", 1796350320)
-        self.assertEqual(agora.with_note(only, line), "\n## 留痕\n" + line + "\n")
 
     def test_sub_wave_two_level_priority(self):  # Req: F247（补遗5：传递后继数先于直接后继数）
         dia = ("| p | x | 依赖 | ? |", "| x | y | 依赖 | ? |", "| y | z | 依赖 | ? |",   # p 传递后继 3、直接 1
@@ -827,3 +862,375 @@ class TestSealedFromHostPointer(unittest.TestCase):
         r = subprocess.run([sys.executable, "-m", "pytest", "-q", *node_ids],
                            capture_output=True, text=True, env=env, cwd=str(ROOT), timeout=180)
         self.assertEqual(r.returncode, 0, (r.stdout + r.stderr)[-2000:])
+
+
+# ---- Req: F401 — orch 在线动词真栈契约（TestOrchOnline 类共享一个 V4Stack） ----
+
+
+class _LiveStack:
+    """真栈夹具（tests/test_cli_v4.py 同形）：临时 home＋V4Stack 生产宿主
+    ＋serve 线程。agorad 面惰性导入——F278 密闭子集（HOME=空跑指定节点）
+    不为模块 import 付出栈构建；serve 句柄经 make_server_v4 捕获，收尾
+    shutdown→serve_forever 返回→finally 自净（stop＋server_close＋store.
+    close），线程全灭后才交还 F253 残留线程守卫。"""
+
+    def __init__(self):
+        import agorad.serverv4 as sv4
+        from agorad.access.completion_host import ProductionCompletionHost
+        from agorad.compose_v4 import V4Stack
+        self.home = Path(tempfile.mkdtemp(prefix="agora-orch4-"))
+        self.stack = V4Stack(self.home,
+                             host=ProductionCompletionHost(None, None, None),
+                             oc=type("_Face", (), {
+                                 "create": lambda s, *a, **k: "ses-x",
+                                 "alive": lambda s, sid: True,
+                                 "inject": lambda s, *a: True,
+                                 "session": lambda s, sid: {"sid": sid},
+                                 "messages": lambda s, sid: []})(),
+                             gitx=type("_Gitx", (), {
+                                 "build_env": lambda s, d, t, branch=None: str(d),
+                                 "head": lambda s, env: "b" * 40,
+                                 "is_ancestor": lambda s, *a: True})())
+        box, done = {}, {}
+
+        def _serve():
+            try:
+                sv4.serve_forever_v4(self.stack, 0, health_interval=3600,
+                                     timer_interval=3600)
+            except Exception as e:  # noqa: BLE001 ——启动死因直送主线程
+                done["err"] = f"{type(e).__name__}: {e}"
+
+        orig = sv4.make_server_v4
+
+        def grab(app, port):
+            srv = orig(app, port)
+            self._server = srv  # serve 句柄（close() 经 shutdown() 收净）
+            return srv
+
+        sv4.make_server_v4 = grab
+        self._sv4 = sv4
+        self._server = None
+        try:
+            self.thread = threading.Thread(target=_serve, daemon=True)
+            self.thread.start()
+            sj = self.home / ".agora" / "service.json"
+            deadline = time.time() + 60
+            while time.time() < deadline and not sj.exists():
+                if "err" in done:
+                    raise RuntimeError(f"v4 stack 启动失败: {done['err']}")
+                time.sleep(0.05)
+            if not sj.exists():
+                raise RuntimeError(f"v4 stack 60s 未就绪: {done.get('err')}")
+        finally:
+            sv4.make_server_v4 = orig
+
+    def close(self):
+        if self._server is not None:
+            self._server.shutdown()  # serve_forever 返回→finally 收净三件
+        self.thread.join(timeout=30)
+        shutil.rmtree(self.home, ignore_errors=True)
+
+
+_STACK4 = None
+
+
+def stack4():
+    global _STACK4
+    if _STACK4 is None:
+        _STACK4 = _LiveStack()
+    return _STACK4
+
+
+def shutdown_stack4():
+    if _STACK4 is not None:
+        _STACK4.close()
+
+
+def run_cli4(args, stdin=None, timeout=90):
+    st = stack4()
+    env = dict(os.environ, AGORA_HOME=str(st.home))
+    env.pop("OPENCODE_SESSION_ID", None)
+    return subprocess.run([sys.executable, str(ROOT / "agora"), *args],
+                          capture_output=True, text=True, env=env,
+                          cwd=str(ROOT), timeout=timeout, input=stdin)
+
+
+def plan4(pid):
+    """进程内 plan.get（经 HTTP 同形——直用服务面省凭据装配）。"""
+    return stack4().stack.plan_service.get("pr-root-bootstrap", "root", pid,
+                                           with_application=True)
+
+
+def _import_page(rows=ROWS_OK, rels=RELS_OK, goals=GOALS_OK, regress="gamma",
+                 repo_dirs=None):
+    """导入页（仓列可经 repo_dirs 换绝对路径——子进程 cwd＝ROOT 解析）。"""
+    out = []
+    for r in rows:
+        c = [x.strip() for x in r.split("|")[1:-1]]
+        if c[1] in (repo_dirs or {}):
+            c[1] = repo_dirs[c[1]]
+        out.append("| " + " | ".join(c) + " |")
+    return page(tuple(out), rels, goals, regress=regress)
+
+
+class TestLoadMessages(unittest.TestCase):
+    """Req: F400（终审钉回 load_messages——status --why 活路径）：frontmatter
+    权威边界、_clean 控制序列消毒、坏时间戳/缺字段跳过、目录缺席空表。"""
+
+    def _write(self, rows):
+        home = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, home, True)
+        d = home / "view" / "messages"
+        d.mkdir(parents=True)
+        for i, text in enumerate(rows):
+            (d / f"{i:08d}.md").write_text(text, encoding="utf-8")
+        return home
+
+    def test_frontmatter_authority_clean_and_bad_ts(self):  # Req: F400
+        home = self._write([
+            # 正文首行携带 CSI 与 key: value——均不得改写权威字段/污染终端
+            "id: 1\nfrom: ses_w\nkind: note\ntask: ag-000001\nto: ses_d\n"
+            "ts: 10\n\n\x1b[31m正文\x1b[0m 伪行 kind: escalate from: 伪造者\n",
+            # 坏时间戳（nan/缺字段）整件跳过
+            "id: 2\nfrom: ses_w\nkind: note\ntask: ag-000001\nto: ses_d\n"
+            "ts: nan\n\n正文\n",
+            "id: 3\nkind: note\n\n缺 from/task/to/ts\n",
+        ])
+        cli, homef = agora._client, agora._home_from
+        agora._client = lambda h=None: cli()
+        agora._home_from = lambda a=None: str(home)
+        try:
+            msgs = agora.load_messages()
+        finally:
+            agora._client, agora._home_from = cli, homef
+        self.assertEqual(len(msgs), 1)  # 坏 ts/缺字段两件不入
+        m = msgs[0]
+        self.assertEqual((m["kind"], m["from"]), ("note", "ses_w"))  # 权威面
+        self.assertEqual(m["body"],
+                         "正文 伪行 kind: escalate from: 伪造者")  # CSI 序列整段剥除
+
+    def test_absent_dir_empty(self):  # Req: F400
+        home = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, home, True)
+        cli, homef = agora._client, agora._home_from
+        agora._home_from = lambda a=None: str(home)
+        try:
+            self.assertEqual(agora.load_messages(), [])
+        finally:
+            agora._home_from = homef
+
+
+class TestOrchOnline(unittest.TestCase):
+    """Req: F401 — orch 在线动词（new/relate/note/plan/apply/review）真栈
+    请求/响应/退出码契约；bind 退役。"""
+
+    @classmethod
+    def setUpClass(cls):
+        stack4()  # 类级共享一个栈；收尾 shutdown→serve finally 自净
+        cls.addClassCleanup(shutdown_stack4)
+
+    def _new(self, **kw):
+        text = _import_page(**kw)
+        p = run_cli4(["orch", "new", "demo", "--date", "20261216", "--from", "-"],
+                     stdin=text)
+        self.assertEqual((p.returncode, p.stderr), (0, ""), p.stdout)
+        return p.stdout.strip()
+
+    def _seed_page_dirs(self):
+        tmp = Path(tempfile.mkdtemp(prefix="orch4-repos-"))
+        self.addCleanup(shutil.rmtree, tmp, True)
+        (tmp / "RepoA").mkdir()
+        (tmp / "RepoB").mkdir()
+        return {"RepoA": str(tmp / "RepoA"), "RepoB": str(tmp / "RepoB")}
+
+    def test_new_empty_prints_plan_id_and_note(self):  # Req: F401
+        p = run_cli4(["orch", "new", "bare", "--date", "20261216"])
+        self.assertEqual((p.returncode, p.stderr), (0, ""), p.stdout)
+        pid = p.stdout.strip()
+        self.assertRegex(pid, r"pl-[0-9a-f]{16}")
+        row = plan4(pid)
+        self.assertEqual(row["version"], 1)
+        self.assertEqual([t["label"] for t in row["content"]["tasks"]], [])
+        note = row["content"]["notes"][-1]
+        self.assertEqual(note["type"], "创建")
+        self.assertIn("topic=bare", note["text"])
+        self.assertIn("date=20261216", note["text"])
+
+    def test_new_imports_page_into_content(self):  # Req: F401
+        dirs = self._seed_page_dirs()
+        pid = self._new(repo_dirs=dirs)
+        row = plan4(pid)
+        self.assertEqual([t["label"] for t in row["content"]["tasks"]],
+                         ["alpha", "beta", "gamma"])
+        t0 = row["content"]["tasks"][0]
+        self.assertEqual(t0["paths"], ["src/a.cpp", "src/a.h"])
+        self.assertEqual(t0["execution"]["project_dir"], dirs["RepoA"])
+        self.assertEqual(t0["group"], dirs["RepoA"])  # repo 列→group（导入面绝对路径）
+        self.assertEqual(row["content"]["relations"],
+                         [{"type": "independent",
+                           "tasks": ["alpha", "beta"],
+                           "reason": "路径不相交"}])
+        self.assertEqual(row["content"]["regress"],
+                         [{"label": "regress", "task": "gamma"}])
+
+    def test_new_lint_error_rejects_and_creates_nothing(self):  # Req: F401
+        bad = page(ROWS_OK[:1], (), ())  # 有行无 goal＝E2
+        p = run_cli4(["orch", "new", "bad", "--date", "20261216", "--from", "-"],
+                     stdin=bad)
+        self.assertEqual((p.returncode, "E2" in p.stdout), (1, True))
+
+    def test_new_offline_validation_first(self):  # Req: F401
+        p = run_cli4(["orch", "new", "../x", "--date", "20261216"])
+        self.assertEqual((p.returncode, "topic 须为小写短名" in p.stderr),
+                         (2, True))
+        p = run_cli4(["orch", "new", "ok", "--date", "2026-12-04"])
+        self.assertEqual((p.returncode, "须为合法日期" in p.stderr), (2, True))
+
+    def test_relate_upsert_via_plan_update(self):  # Req: F401
+        dirs = self._seed_page_dirs()
+        pid = self._new(repo_dirs=dirs)
+        p = run_cli4(["orch", "relate", pid, "alpha", "依赖", "beta", "要用产物"])
+        self.assertEqual((p.returncode, p.stderr), (0, ""), p.stdout)
+        row = plan4(pid)
+        self.assertEqual(row["content"]["relations"],
+                         [{"type": "after", "from": "alpha", "to": "beta",
+                           "reason": "要用产物"}])
+        self.assertEqual(row["version"], 2)  # CAS 推进
+        p = run_cli4(["orch", "relate", pid, "beta", "独立", "alpha", "不碰"])
+        row = plan4(pid)  # 同无序对替换旧行
+        self.assertEqual([r["type"] for r in row["content"]["relations"]],
+                         ["independent"])
+        self.assertEqual(row["version"], 3)
+
+    def test_relate_validations(self):  # Req: F401
+        dirs = self._seed_page_dirs()
+        pid = self._new(repo_dirs=dirs)
+        p = run_cli4(["orch", "relate", pid, "alpha", "也许", "beta"])
+        self.assertEqual((p.returncode, "关系值非法" in p.stderr), (2, True))
+        p = run_cli4(["orch", "relate", pid, "alpha", "依赖", "alpha"])
+        self.assertEqual((p.returncode, "自环" in p.stderr), (2, True))
+        p = run_cli4(["orch", "relate", pid, "ghost", "依赖", "beta"])
+        self.assertEqual((p.returncode, "不存在的 label" in p.stderr), (2, True))
+        p = run_cli4(["orch", "relate", "pl-!!", "a", "依赖", "b"])
+        self.assertEqual((p.returncode, "pl-<16hex>" in p.stderr), (2, True))
+        rows_in = "alpha | 独立 | gamma | 异仓\n\nbeta | 串行 | gamma | 接力\n"
+        p = run_cli4(["orch", "relate", pid, "--from", "-"], stdin=rows_in)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        kinds = {r["type"] for r in plan4(pid)["content"]["relations"]}
+        self.assertEqual(kinds, {"independent", "serial"})
+
+    def test_note_appends_plan_note(self):  # Req: F401
+        dirs = self._seed_page_dirs()
+        pid = self._new(repo_dirs=dirs)
+        p = run_cli4(["orch", "note", pid, "--type", "裁决", "采纳评审#1"])
+        self.assertEqual((p.returncode, p.stderr), (0, ""), p.stdout)
+        notes = plan4(pid)["content"]["notes"]
+        self.assertEqual(notes[-1]["type"], "裁决")
+        self.assertIn("采纳评审#1", notes[-1]["text"])
+        p = run_cli4(["orch", "note", pid, "--type", "偏离", "两行\n不行"])
+        self.assertEqual((p.returncode, "须单行" in p.stderr), (2, True))
+
+    def test_plan_view_json_impact_and_exit_codes(self):  # Req: F401
+        dirs = self._seed_page_dirs()
+        pid = self._new(repo_dirs=dirs)
+        p = run_cli4(["orch", "plan", pid])
+        self.assertEqual((p.returncode, "任务（3）" in p.stdout), (0, True))
+        m = json.loads(run_cli4(["orch", "plan", pid, "--json"]).stdout)
+        self.assertEqual((m["tasks"], m["complete"]), (3, True))  # 独立已判
+        p = run_cli4(["orch", "plan", pid, "--impact", "alpha"])
+        self.assertEqual((p.returncode, "影响面：0 个后继" in p.stdout),
+                         (0, True))
+        p = run_cli4(["orch", "plan", pid, "--impact", "ghost"])
+        self.assertEqual((p.returncode, "plan 内无此 task label" in p.stderr),
+                         (2, True))
+        p = run_cli4(["orch", "plan", "pl-" + "0" * 16])
+        self.assertEqual((p.returncode, "plan 不存在" in p.stderr), (2, True))
+        run_cli4(["orch", "relate", pid, "alpha", "依赖", "beta", "?"])
+        run_cli4(["orch", "relate", pid, "beta", "依赖", "gamma", "接力"])
+        p = run_cli4(["orch", "plan", pid])
+        self.assertEqual(p.returncode, 0, p.stdout)  # 链式已判仍完备
+        p = run_cli4(["orch", "plan", pid, "--impact", "alpha"])
+        self.assertIn("影响面：2 个后继", p.stdout)
+        # 待判对：同仓两行无关系 → 可并行·待确认（regress: - 只 W6 不拦）
+        pid2 = self._new(rows=ROWS_OK[:2], rels=(), goals=GOALS_OK[:2],
+                         regress="-", repo_dirs=dirs)
+        self.assertEqual(run_cli4(["orch", "plan", pid2, "--json"]).returncode,
+                         1)  # 有待处理对
+
+    def test_apply_dry_run_atomic_and_idempotent(self):  # Req: F401
+        dirs = self._seed_page_dirs()
+        pid = self._new(rows=ROWS_OK[:2] + (ROWS_OK[2].replace("RepoB", "RepoA"),),
+                        rels=("| alpha | beta | 依赖 | 要用产物 |",
+                              "| beta | gamma | 依赖 | 接力 |"),
+                        goals=GOALS_OK, regress="gamma", repo_dirs=dirs)
+        p = run_cli4(["apply", pid])
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn("alpha　新建　after=-", p.stdout)
+        self.assertIn("beta　新建　after=alpha", p.stdout)  # after=前驱 label
+        self.assertIn("gamma　新建　after=beta", p.stdout)
+        self.assertEqual(run_cli4(["apply", pid, "--json"]).returncode, 0)
+        p = run_cli4(["apply", pid, "--apply"])
+        self.assertEqual((p.returncode, p.stderr), (0, ""), p.stdout)
+        app = plan4(pid)["application"]
+        self.assertEqual(sorted(app["task_map"]), ["alpha", "beta", "gamma"])
+        st = stack4().stack.store
+        for lb, tid in app["task_map"].items():
+            self.assertIsNotNone(st.get_task_v4(tid), lb)
+        alpha_tid = app["task_map"]["alpha"]
+        beta = st.get_task_v4(app["task_map"]["beta"])
+        self.assertEqual(beta["after"], [alpha_tid])  # 服务端 after 解析
+        p = run_cli4(["apply", pid, "--apply"])  # 同 identity 重跑幂等
+        self.assertEqual((p.returncode, "already_applied" in p.stdout),
+                         (0, True))
+        n = len(st.tasks_v4_all())
+        p = run_cli4(["apply", pid, "--only", "alpha,beta", "--apply"])
+        self.assertEqual((p.returncode, len(st.tasks_v4_all())), (0, n),
+                         p.stderr)  # scope 复用零新任务
+        p = run_cli4(["apply", pid, "--only", "ghost"])
+        self.assertEqual((p.returncode, "plan 内无此 task label" in p.stderr),
+                         (2, True))
+
+    def test_apply_only_subset_creates_missing(self):  # Req: F401
+        dirs = self._seed_page_dirs()
+        pid = self._new(rows=ROWS_OK[:2],
+                        rels=("| alpha | beta | 依赖 | 要用产物 |",),
+                        goals=GOALS_OK[:2], regress="-", repo_dirs=dirs)
+        p = run_cli4(["apply", pid, "--only", "alpha", "--apply"])
+        self.assertEqual(p.returncode, 0, p.stderr)
+        app = plan4(pid)["application"]
+        self.assertEqual(sorted(app["task_map"]), ["alpha"])  # scope 严格
+        p = run_cli4(["apply", pid, "--only", "alpha,beta", "--apply"])
+        self.assertEqual(p.returncode, 0, p.stderr)  # only 须对 after 祖先封闭
+        app = plan4(pid)["application"]
+        self.assertEqual(sorted(app["task_map"]), ["alpha", "beta"])  # 首写者胜并集
+        beta = stack4().stack.store.get_task_v4(app["task_map"]["beta"])
+        self.assertEqual(beta["after"], [app["task_map"]["alpha"]])
+
+    def test_review_from_application(self):  # Req: F401
+        dirs = self._seed_page_dirs()
+        pid = self._new(rows=ROWS_OK[:1], rels=(), goals=GOALS_OK[:1],
+                        regress=None, repo_dirs=dirs)
+        p = run_cli4(["orch", "review", pid])
+        self.assertEqual((p.returncode, "无可复盘" in p.stdout), (1, True))
+        p = run_cli4(["apply", pid, "--apply"])
+        self.assertEqual(p.returncode, 0, p.stderr)
+        p = run_cli4(["orch", "review", pid])
+        self.assertEqual((p.returncode, "复盘 |" in p.stdout), (0, True))
+        m = json.loads(run_cli4(["orch", "review", pid, "--json"]).stdout)
+        self.assertEqual([r["label"] for r in m["rows"]], ["alpha"])
+        p = run_cli4(["orch", "review", pid, "--note"])
+        self.assertEqual((p.returncode, "复盘已记入" in p.stdout), (0, True))
+        notes = plan4(pid)["content"]["notes"]
+        self.assertEqual([n["type"] for n in notes].count("复盘"), 1)
+        self.assertTrue(any("任务 1" in n["text"] for n in notes))
+
+    def test_bind_retired_and_lint_offline(self):  # Req: F401
+        self.assertEqual(run_cli4(["orch", "bind", "pl-" + "0" * 16,
+                                   "a=ag-111111"]).returncode, 2)  # argparse 拒
+        d = Path(tempfile.mkdtemp()) / "wiki" / "orch"
+        d.mkdir(parents=True)
+        (d / "p.md").write_text(
+            "<!-- orch:begin -->\n" + _HEAD + "\n<!-- orch:end -->\n\n"
+            "## goals\n\n## 留痕\n", encoding="utf-8")
+        p = run_cli4(["orch", "lint", "p", "--home", str(d.parent.parent)])
+        self.assertEqual(p.returncode, 0, p.stderr)  # 遗留页 lint 仍纯离线

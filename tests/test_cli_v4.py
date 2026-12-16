@@ -667,38 +667,44 @@ class TestBriefing(unittest.TestCase):
                          [merged, SHA[:7]])  # 最近合并＝completion_result 投影
         self.assertEqual(m["events"][0]["task"], run)
 
+    def test_lineage_keeps_parent_from_detail_read(self):  # Req: F400（终审钉）
+        # 原始缺陷形态回归钉：summary 首屏行无 parent_task_id——lineage 须经
+        # task.get 明细补读才不丢血统（depth 缩进非 0 即证明补读生效）。
+        parent = _seed("running", assignee="pr-w", tid="ag-0000c1")
+        _seed("running", assignee="pr-w", tid="ag-0000c2",
+              parent_task_id=parent)
+        m = json.loads(run_cli(["briefing", "--json"]).stdout)
+        depth = {r["tid"]: r["depth"] for r in m["inflight"]}
+        self.assertEqual((depth.get(parent), depth.get("ag-0000c2")),
+                         (0, 1))  # 子行 depth 1＝parent_task_id 未丢
+
     def test_briefing_unreachable_exit_two(self):  # Req: F400
         p = run_cli(["briefing"], _dead_home("dead3"))
         self.assertEqual(p.returncode, 2)
         self.assertIn("看板不可达", p.stderr)
 
 
-class TestOrchFailFast(unittest.TestCase):
-    """orch 在线动词 fail-fast（_call 已删——指向后续迁移任务的可行动报错）。"""
+class TestOrchSurface(unittest.TestCase):
+    """orch 面（F401）：bind 退役、离线校验先于在线调用、lint 恒离线。"""
 
-    def test_online_verbs_reject_with_migration_pointer(self):  # Req: F400
-        cases = (["orch", "new", "demo", "--date", "20261204"],
-                 ["orch", "relate", "p", "a", "依赖", "b"],
-                 ["orch", "bind", "p", "a=ag-111111"],
-                 ["orch", "note", "p", "--type", "偏离", "x"],
-                 ["orch", "plan", "p"], ["apply", "p"],
-                 ["orch", "review", "p"])
-        for argv in cases:
-            with self.subTest(verb=argv[0]):
-                p = run_cli(argv, _dead_home("orch"))
-                self.assertEqual(p.returncode, 2, p.stdout)
-                self.assertIn("未迁 v4", p.stderr)
-                self.assertIn("F400", p.stderr)
+    def test_bind_retired_unknown_orch_verb_rejected(self):  # Req: F401
+        p = run_cli(["orch", "bind", "pl-" + "0" * 16, "a=ag-111111"],
+                    _dead_home("orch"))
+        self.assertEqual(p.returncode, 2)
+        self.assertIn("invalid choice", p.stderr)  # argparse 拒退役动词
 
-    def test_offline_validation_precedes_failfast(self):  # Req: F400
+    def test_offline_validation_precedes_online_call(self):  # Req: F401
         p = run_cli(["orch", "new", "../x", "--date", "20261204"],
                     _dead_home("orch2"))
         self.assertEqual(p.returncode, 2)
-        self.assertIn("topic 须为小写短名", p.stderr)  # 离线校验仍在 fail-fast 前
-        self.assertNotIn("未迁 v4", p.stderr)
-        p = run_cli(["orch", "relate", "p", "a", "也许", "b"],
+        self.assertIn("topic 须为小写短名", p.stderr)  # 离线校验在取数前
+        p = run_cli(["orch", "relate", "pl-" + "0" * 16, "a", "也许", "b"],
                     _dead_home("orch2"))
         self.assertIn("关系值非法", p.stderr)
+        p = run_cli(["orch", "new", "ok", "--date", "20261204"],
+                    _dead_home("orch2"))
+        self.assertEqual(p.returncode, 2)
+        self.assertTrue(p.stderr.strip())  # 在线调用走 v4 discover（拒连真因直达）
 
     def test_lint_still_offline(self):  # Req: F400
         d = Path(tempfile.mkdtemp()) / "wiki" / "orch"
