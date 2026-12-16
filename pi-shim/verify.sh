@@ -185,6 +185,30 @@ archive() {
   cp -f "$d/agora-home/mock-agorad.jsonl" "$o/" 2>/dev/null || true
   cp -f "$d/foreign-repo/allowed.txt" "$o/" 2>/dev/null || true
   cp -rf "$d/pi-home/agent/sessions" "$o/pi-sessions" 2>/dev/null || true
+  # Req: F407 门验回归硬化（归档边界脱敏）：模型在竞窗/审批调试中会 shell 直读
+  # mock home 的牌值（门验 race 相实证：env|grep→ls→cat mockctl/*.token 经 bash
+  # 工具结果落 drv/events、drv/summary、pi-sessions 三面——挂载面预存洞在验证相
+  # 的显形，F406 知识已裁定归后续根治单）。证据结构保全、牌值/GLM key 字节级
+  # 置 REDACTED（只动归档副本，live 运行目录不动）；泄漏守卫保留为兜底
+  #（防脱敏遗漏面），RACE/APPR 等账本断言不受影响（账本零裸 token）。
+  local tok
+  for tok in "$(cat "$d/agora-home/mockctl/root.token" 2>/dev/null)" \
+             "$(cat "$d/agora-home/mockctl/worker.token" 2>/dev/null)" \
+             "$GLM_API_KEY"; do
+    [ -n "$tok" ] || continue
+    python3 - "$tok" "$o" <<'PYR'
+import sys, pathlib
+tok, root = sys.argv[1], pathlib.Path(sys.argv[2])
+for p in root.rglob("*"):
+    if p.is_file():
+        try:
+            b = p.read_bytes()
+            if tok.encode() in b:
+                p.write_bytes(b.replace(tok.encode(), b"REDACTED"))
+        except OSError:
+            pass
+PYR
+  done
 }
 
 SHIM_EXT="/work/repo/pi-shim/agora-pi-shim.ts"

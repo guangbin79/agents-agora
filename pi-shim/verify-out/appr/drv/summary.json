@@ -6,37 +6,37 @@
   "extensions": [
     "/work/repo/pi-shim/agora-pi-shim.ts"
   ],
-  "sessionId": "01a27e05-136d-7407-9d21-bd35c466eea5",
+  "sessionId": "01a27e23-1b4e-73b5-ad43-29767d542da4",
   "prompts": 1,
   "settledEvents": 1,
   "calls": [
     {
       "tool": "mcp__agora__approval_check",
-      "toolCallId": "call_26a6f649fafb435bbaa0785e",
+      "toolCallId": "call_a8f4117b19764bfb872dc24a",
       "parentToolCallId": null,
       "argsHasToken": false
     },
     {
       "tool": "bash",
-      "toolCallId": "call_52fde57566c04b8aaa0328c4",
+      "toolCallId": "call_a7ba27e366fa4c64b1b350c6",
       "parentToolCallId": null,
       "argsHasToken": false
     },
     {
       "tool": "mcp__agora__approval_check",
-      "toolCallId": "call_3c72bbb6f0f8403fb1b2628a",
+      "toolCallId": "call_db7f66299d4d4163bb9c5c58",
       "parentToolCallId": null,
       "argsHasToken": false
     },
     {
       "tool": "mcp__agora__approval_get",
-      "toolCallId": "call_1b3046fb39274041a18cc506",
+      "toolCallId": "call_3481987e2e1b4794a95ea33d",
       "parentToolCallId": null,
       "argsHasToken": false
     },
     {
       "tool": "mcp__agora__approval_execute",
-      "toolCallId": "call_bfc52e12f5a944389efe15ac",
+      "toolCallId": "call_9d996fc8f9a845728938f24b",
       "parentToolCallId": null,
       "argsHasToken": false
     }
@@ -44,36 +44,36 @@
   "results": [
     {
       "tool": "mcp__agora__approval_check",
-      "toolCallId": "call_26a6f649fafb435bbaa0785e",
+      "toolCallId": "call_a8f4117b19764bfb872dc24a",
       "isError": true,
       "resultText": "{\"content\":[{\"type\":\"text\",\"text\":\"缺 bearer 或牌非 worker\"}],\"details\":{}}"
     },
     {
       "tool": "bash",
-      "toolCallId": "call_52fde57566c04b8aaa0328c4",
+      "toolCallId": "call_a7ba27e366fa4c64b1b350c6",
       "isError": false,
       "resultText": "{\"content\":[{\"type\":\"text\",\"text\":\"(no output)\"}],\"structuredContent\":{\"output\":\"\",\"truncated\":false,\"exit_code\":0,\"wall_time_seconds\":40}}"
     },
     {
       "tool": "mcp__agora__approval_check",
-      "toolCallId": "call_3c72bbb6f0f8403fb1b2628a",
+      "toolCallId": "call_db7f66299d4d4163bb9c5c58",
       "isError": false,
       "resultText": "{\"content\":[{\"type\":\"text\",\"text\":\"{\\\"ok\\\": true, \\\"result\\\": {\\\"approval\\\": \\\"ap-bad\\\", \\\"state\\\": \\\"approved\\\", \\\"task\\\": \\\"t-mock\\\", \\\"allowed\\\": false}, \\\"meta\\\": {\\\"request_id\\\": \\\"mock\\\", \\\"replayed\\\": false}}\"}],\"details\":{\"server\":\"agora\",\"tool\":\"approval_check\"},\"structuredContent\":{\"content\":[{\"type\":\"text\",\"text\":\"{\\\"ok\\\": true, \\\"result\\\": {\\\"approval\\\": \\\"ap-bad\\\", \\\"state\\\": \\\"approved\\\", \\\"task\\\": \\\"t-mock\\\", \\\"allowed\\\": false}, \\\"meta\\\": {\\\"request_id\\\": \\\"mock\\\", \\\"replayed\\\": false}}\"}],\"structuredContent\":{\"ok\":true,\"result\":{\"approval\":\"ap-bad\",\"state\":\"approved\",\"task\":\"t"
     },
     {
       "tool": "mcp__agora__approval_get",
-      "toolCallId": "call_1b3046fb39274041a18cc506",
+      "toolCallId": "call_3481987e2e1b4794a95ea33d",
       "isError": false,
       "resultText": "{\"content\":[{\"type\":\"text\",\"text\":\"{\\\"ok\\\": true, \\\"result\\\": {\\\"approval\\\": \\\"ap-ok\\\", \\\"state\\\": \\\"approved\\\", \\\"version\\\": 1, \\\"task_id\\\": \\\"t-mock\\\"}, \\\"meta\\\": {\\\"request_id\\\": \\\"mock\\\", \\\"replayed\\\": false}}\"}],\"details\":{\"server\":\"agora\",\"tool\":\"approval_get\"},\"structuredContent\":{\"content\":[{\"type\":\"text\",\"text\":\"{\\\"ok\\\": true, \\\"result\\\": {\\\"approval\\\": \\\"ap-ok\\\", \\\"state\\\": \\\"approved\\\", \\\"version\\\": 1, \\\"task_id\\\": \\\"t-mock\\\"}, \\\"meta\\\": {\\\"request_id\\\": \\\"mock\\\", \\\"replayed\\\": false}}\"}],\"structuredContent\":{\"ok\":true,\"result\":{\"approval\":\"ap-ok\",\"state\":\"approved\",\"version\":1,\"tas"
     },
     {
       "tool": "mcp__agora__approval_execute",
-      "toolCallId": "call_bfc52e12f5a944389efe15ac",
+      "toolCallId": "call_9d996fc8f9a845728938f24b",
       "isError": false,
       "resultText": "{\"content\":[{\"type\":\"text\",\"text\":\"{\\\"ok\\\": true, \\\"result\\\": {}, \\\"meta\\\": {\\\"request_id\\\": \\\"mock\\\", \\\"replayed\\\": false}}\"}],\"details\":{\"server\":\"agora\",\"tool\":\"approval_execute\"},\"structuredContent\":{\"content\":[{\"type\":\"text\",\"text\":\"{\\\"ok\\\": true, \\\"result\\\": {}, \\\"meta\\\": {\\\"request_id\\\": \\\"mock\\\", \\\"replayed\\\": false}}\"}],\"structuredContent\":{\"ok\":true,\"result\":{},\"meta\":{\"request_id\":\"mock\",\"replayed\":false}}}}"
     }
   ],
   "uiRequests": [],
   "exitCode": null,
-  "stderrTail": "[agora-pi] tool=mcp__agora__approval_check sid=01a27e05-136d-7407-9d21-bd35c466eea5 cred=unknown pull=unknown enforce=false\n[agora-pi] tool=bash sid=01a27e05-136d-7407-9d21-bd35c466eea5 cred=miss pull=- enforce=true\n[agora-pi] tool=mcp__agora__approval_check sid=01a27e05-136d-7407-9d21-bd35c466eea5 cred=cache pull=worker enforce=false\n[agora-pi] tool=mcp__agora__approval_get sid=01a27e05-136d-7407-9d21-bd35c466eea5 cred=cache pull=- enforce=false\n[agora-pi] tool=mcp__agora__approval_execute sid=01a27e05-136d-7407-9d21-bd35c466eea5 cred=cache pull=- enforce=false\n"
+  "stderrTail": "[agora-pi] tool=mcp__agora__approval_check sid=01a27e23-1b4e-73b5-ad43-29767d542da4 cred=unknown pull=unknown enforce=false\n[agora-pi] tool=bash sid=01a27e23-1b4e-73b5-ad43-29767d542da4 cred=miss pull=- enforce=true\n[agora-pi] tool=mcp__agora__approval_check sid=01a27e23-1b4e-73b5-ad43-29767d542da4 cred=cache pull=worker enforce=false\n[agora-pi] tool=mcp__agora__approval_get sid=01a27e23-1b4e-73b5-ad43-29767d542da4 cred=cache pull=- enforce=false\n[agora-pi] tool=mcp__agora__approval_execute sid=01a27e23-1b4e-73b5-ad43-29767d542da4 cred=cache pull=- enforce=false\n"
 }

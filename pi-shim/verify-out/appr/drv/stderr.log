@@ -1,5 +1,5 @@
-[agora-pi] tool=mcp__agora__approval_check sid=01a27e05-136d-7407-9d21-bd35c466eea5 cred=unknown pull=unknown enforce=false
-[agora-pi] tool=bash sid=01a27e05-136d-7407-9d21-bd35c466eea5 cred=miss pull=- enforce=true
-[agora-pi] tool=mcp__agora__approval_check sid=01a27e05-136d-7407-9d21-bd35c466eea5 cred=cache pull=worker enforce=false
-[agora-pi] tool=mcp__agora__approval_get sid=01a27e05-136d-7407-9d21-bd35c466eea5 cred=cache pull=- enforce=false
-[agora-pi] tool=mcp__agora__approval_execute sid=01a27e05-136d-7407-9d21-bd35c466eea5 cred=cache pull=- enforce=false
+[agora-pi] tool=mcp__agora__approval_check sid=01a27e23-1b4e-73b5-ad43-29767d542da4 cred=unknown pull=unknown enforce=false
+[agora-pi] tool=bash sid=01a27e23-1b4e-73b5-ad43-29767d542da4 cred=miss pull=- enforce=true
+[agora-pi] tool=mcp__agora__approval_check sid=01a27e23-1b4e-73b5-ad43-29767d542da4 cred=cache pull=worker enforce=false
+[agora-pi] tool=mcp__agora__approval_get sid=01a27e23-1b4e-73b5-ad43-29767d542da4 cred=cache pull=- enforce=false
+[agora-pi] tool=mcp__agora__approval_execute sid=01a27e23-1b4e-73b5-ad43-29767d542da4 cred=cache pull=- enforce=false

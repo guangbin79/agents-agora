@@ -1,3 +1,3 @@
-[agora-pi] tool=mcp__agora__message_pull sid=01a27e04-359e-70a1-b185-76b20257c79f cred=unknown pull=unknown enforce=false
-[agora-pi] tool=bash sid=01a27e04-359e-70a1-b185-76b20257c79f cred=miss pull=- enforce=true
-[agora-pi] tool=mcp__agora__message_pull sid=01a27e04-359e-70a1-b185-76b20257c79f cred=cache pull=worker enforce=false
+[agora-pi] tool=mcp__agora__message_pull sid=01a27e27-96b9-7169-b455-7d20d14218af cred=unknown pull=unknown enforce=false
+[agora-pi] tool=bash sid=01a27e27-96b9-7169-b455-7d20d14218af cred=miss pull=- enforce=true
+[agora-pi] tool=mcp__agora__message_pull sid=01a27e27-96b9-7169-b455-7d20d14218af cred=cache pull=worker enforce=false

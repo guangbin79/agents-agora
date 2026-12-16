@@ -7,83 +7,47 @@
     "/work/repo/pi-shim/agora-pi-shim.ts",
     "/work/repo/pi-shim/verify-probe.ts"
   ],
-  "sessionId": "01a27e02-ae97-759d-a8c3-36f012e72c06",
+  "sessionId": "01a27e1e-151b-73bf-8e8d-f81d57e3ea29",
   "prompts": 3,
   "settledEvents": 3,
   "calls": [
     {
-      "tool": "codemode",
-      "toolCallId": "call_d6401a6ac9a944e898919927",
-      "parentToolCallId": null,
-      "argsHasToken": false
-    },
-    {
       "tool": "mcp__agora__message_pull",
-      "toolCallId": "call_d6401a6ac9a944e898919927/1",
-      "parentToolCallId": "call_d6401a6ac9a944e898919927",
-      "argsHasToken": false
-    },
-    {
-      "tool": "codemode",
-      "toolCallId": "call_d579e84efbea4239978f658d",
+      "toolCallId": "call_5cdbd99e86b344c4a2d008d8",
       "parentToolCallId": null,
       "argsHasToken": false
     },
     {
       "tool": "ui_probe",
-      "toolCallId": "call_d579e84efbea4239978f658d/1",
-      "parentToolCallId": "call_d579e84efbea4239978f658d",
-      "argsHasToken": false
-    },
-    {
-      "tool": "codemode",
-      "toolCallId": "call_5b9524dccab342f7a11b9eec",
+      "toolCallId": "call_fe1830243ca542b6bd882ff8",
       "parentToolCallId": null,
       "argsHasToken": false
     },
     {
       "tool": "ask_user_question",
-      "toolCallId": "call_5b9524dccab342f7a11b9eec/1",
-      "parentToolCallId": "call_5b9524dccab342f7a11b9eec",
+      "toolCallId": "call_68462046b0ee43f6b82fe7d1",
+      "parentToolCallId": null,
       "argsHasToken": false
     }
   ],
   "results": [
     {
       "tool": "mcp__agora__message_pull",
-      "toolCallId": "call_d6401a6ac9a944e898919927/1",
+      "toolCallId": "call_5cdbd99e86b344c4a2d008d8",
       "isError": false,
       "resultText": "{\"content\":[{\"type\":\"text\",\"text\":\"{\\\"ok\\\": true, \\\"result\\\": {\\\"tool\\\": \\\"message.pull\\\"}, \\\"meta\\\": {\\\"request_id\\\": \\\"mock\\\", \\\"replayed\\\": false}}\"}],\"details\":{\"server\":\"agora\",\"tool\":\"message_pull\"},\"structuredContent\":{\"content\":[{\"type\":\"text\",\"text\":\"{\\\"ok\\\": true, \\\"result\\\": {\\\"tool\\\": \\\"message.pull\\\"}, \\\"meta\\\": {\\\"request_id\\\": \\\"mock\\\", \\\"replayed\\\": false}}\"}],\"structuredContent\":{\"ok\":true,\"result\":{\"tool\":\"message.pull\"},\"meta\":{\"request_id\":\"mock\",\"replayed\":false}}}}"
     },
     {
-      "tool": "codemode",
-      "toolCallId": "call_d6401a6ac9a944e898919927",
-      "isError": false,
-      "resultText": "{\"content\":[{\"type\":\"text\",\"text\":\"Script completed\\nWall time 0.1 seconds\\nOutput:\\n\"},{\"type\":\"text\",\"text\":\"{\\n  \\\"content\\\": [\\n    {\\n      \\\"type\\\": \\\"text\\\",\\n      \\\"text\\\": \\\"{\\\\\\\"ok\\\\\\\": true, \\\\\\\"result\\\\\\\": {\\\\\\\"tool\\\\\\\": \\\\\\\"message.pull\\\\\\\"}, \\\\\\\"meta\\\\\\\": {\\\\\\\"request_id\\\\\\\": \\\\\\\"mock\\\\\\\", \\\\\\\"replayed\\\\\\\": false}}\\\"\\n    }\\n  ],\\n  \\\"structuredContent\\\": {\\n    \\\"ok\\\": true,\\n    \\\"result\\\": {\\n      \\\"tool\\\": \\\"message.pull\\\"\\n    },\\n    \\\"meta\\\": {\\n      \\\"request_id\\\": \\\"mock\\\",\\n      \\\"replayed\\\": false\\n    }\\n  }\\n}\"}],\"details\":{\"calls\":[{\"id\":\"call_d6401a6ac9a944e898"
-    },
-    {
       "tool": "ui_probe",
-      "toolCallId": "call_d579e84efbea4239978f658d/1",
+      "toolCallId": "call_fe1830243ca542b6bd882ff8",
       "isError": false,
       "resultText": "{\"content\":[{\"type\":\"text\",\"text\":\"UI_PROBE_CONFIRMED\"}],\"details\":{\"confirmed\":true}}"
     },
     {
-      "tool": "codemode",
-      "toolCallId": "call_d579e84efbea4239978f658d",
-      "isError": false,
-      "resultText": "{\"content\":[{\"type\":\"text\",\"text\":\"Script completed\\nWall time 0.0 seconds\\nOutput:\\n\"},{\"type\":\"text\",\"text\":\"\\\"UI_PROBE_CONFIRMED\\\"\"}],\"details\":{\"calls\":[{\"id\":\"call_d579e84efbea4239978f658d/1\",\"name\":\"ui_probe\",\"args\":\"{}\",\"status\":\"ok\",\"durationMs\":1.1869530000003579}]}}"
-    },
-    {
       "tool": "ask_user_question",
-      "toolCallId": "call_5b9524dccab342f7a11b9eec/1",
+      "toolCallId": "call_68462046b0ee43f6b82fe7d1",
       "isError": true,
       "resultText": "{\"content\":[{\"type\":\"text\",\"text\":\"被拦：worker 会话禁用原生 question——需裁决/问人请改走 post(kind=question) 发派发方（唤醒通道），发完即结束回合，勿挂回合等人。\"}],\"details\":{}}"
-    },
-    {
-      "tool": "codemode",
-      "toolCallId": "call_5b9524dccab342f7a11b9eec",
-      "isError": true,
-      "resultText": "{\"content\":[{\"type\":\"text\",\"text\":\"Script failed\\nWall time 0.0 seconds\\nOutput:\\n\"},{\"type\":\"text\",\"text\":\"Script error:\\nError: 被拦：worker 会话禁用原生 question——需裁决/问人请改走 post(kind=question) 发派发方（唤醒通道），发完即结束回合，勿挂回合等人。\\n\\nTool calls made before the failure (they are not undone): ask_user_question (error)\"}],\"details\":{\"calls\":[{\"id\":\"call_5b9524dccab342f7a11b9eec/1\",\"name\":\"ask_user_question\",\"args\":\"{}\",\"status\":\"error\",\"durationMs\":0.4202450000011595,\"error\":\"被拦：worker 会话禁用原生 question——需裁决/问人请改走 post(kind=question) 发派发方（唤醒通道），发完即结束回合，勿挂回合等人。\"}]},\"isError\":true}"
     }
   ],
   "uiRequests": [
@@ -93,5 +57,5 @@
     }
   ],
   "exitCode": null,
-  "stderrTail": "[agora-pi] tool=codemode sid=01a27e02-ae97-759d-a8c3-36f012e72c06 cred=miss pull=- enforce=false\n[agora-pi] tool=mcp__agora__message_pull sid=01a27e02-ae97-759d-a8c3-36f012e72c06 cred=cache pull=worker enforce=false\n[agora-pi] tool=codemode sid=01a27e02-ae97-759d-a8c3-36f012e72c06 cred=cache pull=- enforce=false\n[agora-pi] tool=ui_probe sid=01a27e02-ae97-759d-a8c3-36f012e72c06 cred=cache pull=- enforce=false\n[agora-pi] tool=codemode sid=01a27e02-ae97-759d-a8c3-36f012e72c06 cred=cache pull=- enforce=false\n"
+  "stderrTail": "[agora-pi] tool=mcp__agora__message_pull sid=01a27e1e-151b-73bf-8e8d-f81d57e3ea29 cred=cache pull=worker enforce=false\n[agora-pi] tool=ui_probe sid=01a27e1e-151b-73bf-8e8d-f81d57e3ea29 cred=cache pull=- enforce=false\n"
 }
