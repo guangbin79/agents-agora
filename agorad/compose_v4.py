@@ -373,10 +373,12 @@ class V4Stack:
         )
         self.registry = WorkflowRegistry(self.store, clock=self.clock)
         # Req: F410 终态 env 回收：DELIVERED 结算位＋closed 重入/取消直迁/
-        # 门尾取消/external 确认各挂点共享单实例（挂点全在 UoW 外——直传
-        # 裸 gitx；gitx 缺省 None＝装配留空合法，reclaimer=None 零效果）。
+        # 门尾取消/external 确认各挂点共享单实例（挂点在 UoW 外但多持
+        # task_lock——gitx 经 _OffGuard 封顶 join 预算，挂死转 RuntimeError
+        # 让锁；gitx 缺省 None＝装配留空合法，reclaimer=None 零效果）。
         reclaimer = (
-            EnvReclaimer(gitx, self.store, self.operations, home=self.home)
+            EnvReclaimer(_OffGuard(gitx), self.store, self.operations,
+                         home=self.home)
             if gitx is not None else None
         )
         self.completion = CompletionWorkflow(

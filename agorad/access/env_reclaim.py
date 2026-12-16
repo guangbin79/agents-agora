@@ -17,7 +17,14 @@ remove_env 自身收注册元数据与残留分支。__call__ 异常零穿出—
 永不置换终态结果（挂点在终态提交之后）。
 shortcut: 终态只回收当前权威记录的 env 及其分支，重建后遗留的旧 env
 与旧分支不修（v3 F71 口径），历史残值归清扫类后续单。
+shortcut: 校验闸与 remove_env 之间存在 TOCTOU 残窗（swap 成 symlink 后
+resolve() 解引用删除）——前提是对 repo.parent 有本地写权（该权限本就
+可不经此路径直接毁主检出），真修需 remove_env 走 O_NOFOLLOW（F410 契约
+禁改 gitx.remove_env），归后续单；读面（verify/deliver/复用）对 journal
+env 零闸＝信任模型边界——journal 污染等同 store/daemon 级妥协，对称闸
+会破坏 fake-env 流（compose 夹具 /envs/{tid} 无命名约定）。
 """
+import contextlib
 import os
 import pathlib
 import stat
@@ -62,9 +69,10 @@ class EnvReclaimer:
         if reason is None:
             try:
                 self._gitx.remove_env(env)  # UoW 外（挂点契约）
+                self._record("env_removed", oid, payload, None)  # 先落账后清扫
                 if self._home is not None:
-                    worker_home.drop_env(self._home, env)  # 暂存随行清扫
-                self._record("env_removed", oid, payload, None)
+                    with contextlib.suppress(Exception):
+                        worker_home.drop_env(self._home, env)  # 暂存随行清扫
                 return env
             except Exception as e:  # noqa: BLE001 ——失败如实落账不置换终态
                 reason = f"{type(e).__name__}: {e}"

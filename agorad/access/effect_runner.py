@@ -59,7 +59,9 @@ def recorded_env(store, task_id):
                                       f"{run['id']}-start-1-{idx}")
             if rec is None:
                 continue
-            result = (rec.result or {}).get("result") or {}
+            result = (rec.result or {}).get("result")
+            if not isinstance(result, dict):  # 畸形记录＝该 run 缺席（fail-soft）
+                continue
             env = result.get("env")
             if isinstance(env, str) and env:  # ghost 无 env＝该 run 零重建
                 cands.append(((run["updated_at_ms"], run["id"]),
