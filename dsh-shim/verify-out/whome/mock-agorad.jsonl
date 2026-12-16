@@ -1,18 +1,18 @@
-{"kind": "listening", "ts": 1797444443.3185394, "port": 36323, "env_dir": "/work/task-env", "enforce": "off", "not_worker": false, "home": "/tmp/opencode/ag-2e75a4-verify/whome/mock-home"}
-{"kind": "http", "ts": 1797444445.2671294, "method": "GET", "path": "/api/v4/catalog"}
-{"kind": "http", "ts": 1797444446.7882848, "method": "POST", "path": "/mock/stage-credential"}
-{"kind": "stage", "ts": 1797444446.7888708, "sid": "session-41ac5401-89dd-46e5-ab99-d4e60900e881", "form": "pointer", "token_file": "/bootstrap/pr-worker-mock/session-41ac5401-89dd-46e5-ab99-d4e60900e881/s784808f49d7cf2c0/credential.token"}
-{"kind": "http", "ts": 1797444447.88223, "method": "GET", "path": "/api/v4/catalog"}
-{"kind": "http", "ts": 1797444450.4863524, "method": "GET", "path": "/"}
-{"kind": "http", "ts": 1797444450.487485, "method": "GET", "path": "/"}
-{"kind": "http", "ts": 1797444450.4888775, "method": "POST", "path": "/api/v4/session/bind"}
-{"kind": "bind", "ts": 1797444450.4889069, "principal_id": "pr-worker-mock", "session_id": "session-41ac5401-89dd-46e5-ab99-d4e60900e881", "operation_id": "bind-pointer-s784808f49d7cf2c0", "pointer_file": "bootstrap/pr-worker-mock/session-41ac5401-89dd-46e5-ab99-d4e60900e881/s784808f49d7cf2c0/credential.json"}
-{"kind": "http", "ts": 1797444450.5303187, "method": "POST", "path": "/api/v4/session/heartbeat"}
-{"kind": "http", "ts": 1797444450.533666, "method": "GET", "path": "/"}
-{"kind": "http", "ts": 1797444450.5349896, "method": "POST", "path": "/api/v4/session/heartbeat"}
-{"kind": "http", "ts": 1797444450.5353856, "method": "GET", "path": "/api/v4/catalog"}
-{"kind": "http", "ts": 1797444450.536229, "method": "POST", "path": "/api/v4/message/pull"}
-{"kind": "tool", "ts": 1797444450.5362964, "tool": "message.pull", "token_role": "worker", "x_agora_sid": "session-41ac5401-89dd-46e5-ab99-d4e60900e881", "token_ok": true}
-{"kind": "http", "ts": 1797444457.5982497, "method": "GET", "path": "/"}
-{"kind": "http", "ts": 1797444457.599173, "method": "POST", "path": "/api/v4/system/status"}
-{"kind": "status", "ts": 1797444457.5992136, "token_ok": true}
+{"kind": "listening", "ts": 1797448747.5881388, "port": 41199, "env_dir": "/work/task-env", "enforce": "off", "not_worker": false, "home": "/tmp/opencode/ag-2e75a4-verify/whome/mock-home"}
+{"kind": "http", "ts": 1797448749.0538359, "method": "GET", "path": "/api/v4/catalog"}
+{"kind": "http", "ts": 1797448750.41563, "method": "POST", "path": "/mock/stage-credential"}
+{"kind": "stage", "ts": 1797448750.4162242, "sid": "session-5ccf6229-d292-4bfa-8e86-7632b73ae5fd", "form": "pointer", "token_file": "/bootstrap/pr-worker-mock/session-5ccf6229-d292-4bfa-8e86-7632b73ae5fd/sad5e09a40946f7dd/credential.token"}
+{"kind": "http", "ts": 1797448751.4768033, "method": "GET", "path": "/api/v4/catalog"}
+{"kind": "http", "ts": 1797448753.4090445, "method": "GET", "path": "/"}
+{"kind": "http", "ts": 1797448753.410054, "method": "GET", "path": "/"}
+{"kind": "http", "ts": 1797448753.4121852, "method": "POST", "path": "/api/v4/session/bind"}
+{"kind": "bind", "ts": 1797448753.4122374, "principal_id": "pr-worker-mock", "session_id": "session-5ccf6229-d292-4bfa-8e86-7632b73ae5fd", "operation_id": "bind-pointer-sad5e09a40946f7dd", "pointer_file": "bootstrap/pr-worker-mock/session-5ccf6229-d292-4bfa-8e86-7632b73ae5fd/sad5e09a40946f7dd/credential.json"}
+{"kind": "http", "ts": 1797448753.4545426, "method": "POST", "path": "/api/v4/session/heartbeat"}
+{"kind": "http", "ts": 1797448753.457804, "method": "GET", "path": "/"}
+{"kind": "http", "ts": 1797448753.4590466, "method": "POST", "path": "/api/v4/session/heartbeat"}
+{"kind": "http", "ts": 1797448753.4595132, "method": "GET", "path": "/api/v4/catalog"}
+{"kind": "http", "ts": 1797448753.4603918, "method": "POST", "path": "/api/v4/message/pull"}
+{"kind": "tool", "ts": 1797448753.4604526, "tool": "message.pull", "token_role": "worker", "x_agora_sid": "session-5ccf6229-d292-4bfa-8e86-7632b73ae5fd", "token_ok": true}
+{"kind": "http", "ts": 1797448754.7675045, "method": "GET", "path": "/"}
+{"kind": "http", "ts": 1797448754.768207, "method": "POST", "path": "/api/v4/system/status"}
+{"kind": "status", "ts": 1797448754.7682445, "token_ok": true}

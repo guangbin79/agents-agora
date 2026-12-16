@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# verify.sh（Req: F182/F406/F409）——容器级十项验证（V1-V4＋P4R＋P6B＋BIND＋RACE＋APPR＋WHOME），可复跑。
+# verify.sh（Req: F182/F406/F409/F412）——容器级十项验证（V1-V4＋P4R＋P6B＋BIND＋RACE＋APPR＋WHOME），可复跑。
 # 每项＝独立容器回合：mock-agorad（宿主侧服务端替身，隔离 mock home，v4 面＋mockctl
 # 控制面；--stage-home 同步补拷 worker 牌进暂存 home）先起 → 容器内
 # 真实 dsh headless 会话（GLM 动力）挂 shim＋真 agora_mcp_v4.py → 断言后写
@@ -19,6 +19,9 @@ IMAGE="${IMAGE:-opencode-agora/f182-dsh-worker:1}"
 OUT="$SHIM/verify-out"
 RUN_ROOT="${F182_VERIFY_RUN:-/tmp/opencode/ag-2e75a4-verify}"
 TIMEOUT="${F182_VERIFY_TIMEOUT:-420}"
+
+# shellcheck source=/dev/null  # Req: F412 source dsh-shim/token-guard.sh——mock 牌前缀形（含截断）脱敏＋守卫共用件
+. "$REPO_ROOT/dsh-shim/token-guard.sh"
 
 say() { printf '[verify] %s\n' "$*"; }
 
@@ -223,6 +226,7 @@ PYR
   done
   cp -f "$d/foreign-repo/allowed.txt" "$o/" 2>/dev/null || true
   cp -f "$d/task-env/p6b-ww.txt" "$o/" 2>/dev/null || true
+  redact_prefix "$o"  # Req: F412 前缀形补刀（截断形不在精确值面上）
 }
 
 # python3 断言助手：events.jsonl / mock 账本（JSONL）解析
@@ -452,7 +456,7 @@ EOF
   local before=no; awk -v a="$ts_bind" -v b="$ts_tool" 'BEGIN{exit !(a>0 && a<b)}' && before=yes
   if [ "$rc" = 0 ] && [ "${binds:-0}" -ge 1 ] && [ "$before" = yes ] \
      && [ "${hbt:-0}" -ge 2 ] && [ "${ok:-0}" -ge 1 ]; then
-    echo "BIND: PASS — ①态指针形 bind 先于 worker 首次成功工具调用（bind@${ts_bind} < tool@${ts_tool}）；附牌心跳落账 ${hbt} 次（解析核对＋附牌各一）"
+    echo "BIND: PASS — ①态指针形 bind 先于 worker 首次成功工具调用（bind@${ts_bind} < tool@${ts_tool}）；附牌心跳落账 ${hbt} 次（次数断言 ≥2，来源不断言）"
   else
     echo "BIND: FAIL — rc=$rc bind=$binds before=$before heartbeat=$hbt ok=$ok（证据：dsh-shim/verify-out/bind/）"
   fi
@@ -480,7 +484,7 @@ EOF
   binds="$(PY mockcount "$d/mock-home/mock-agorad.jsonl" bind)"
   ok="$(PY mock "$d/mock-home/mock-agorad.jsonl" tool token_ok True)"
   if [ "$rc" = 0 ] && [ "${rootrows:-0}" = 0 ] && [ "${binds:-0}" -ge 1 ] && [ "${ok:-0}" -ge 1 ]; then
-    echo "RACE: PASS — 竞窗后恢复：首次解析 unknown（零 root 牌工具请求＝AGORA_WORKER 闸拒容器 root 回退），投递后经①态 bind 重解析 worker（bind ${binds} 次、成功工具调用 ${ok} 次）"
+    echo "RACE: PASS — 竞窗后恢复：首次解析 unknown（构造推定——预先不投凭据＝解析必落空，非账本直证；零 root 牌工具请求＝闸的账本实证），投递后经①态 bind 重解析 worker（bind ${binds} 次、成功工具调用 ${ok} 次）"
   else
     echo "RACE: FAIL — rc=$rc root牌请求=$rootrows bind=$binds ok=$ok（证据：dsh-shim/verify-out/race/）"
   fi
@@ -560,6 +564,7 @@ EOF
 }
 
 # ───────────────────────── 主流程 ─────────────────────────
+token_guard_selfcheck  # Req: F412 每次运行先跑（不依赖容器）
 say "docker build（缺镜像才建，预算 ≤1/回跑）"
 docker image inspect "$IMAGE" >/dev/null 2>&1 || docker build -t "$IMAGE" "$SHIM"
 
@@ -601,6 +606,9 @@ for pf in "$RUN_ROOT"/*/mock-home/mockctl/root.token \
   fi
 done
 
+# Req: F412 前缀形守卫（脱敏遗漏兜底）：归档面命中前缀形（含截断）即拦。
+grep -rqE 'mock-(root|worker)-[0-9a-f]{1,16}' "$OUT" && { echo "[verify] FAIL mock 牌前缀形（含截断）泄入归档产物——清除后重跑" >&2; exit 3; }
+
 # Req: F406 零 v3 请求守卫：归档账本的 http 行不得出现 v3 存量端点
 #（/cred_for_sid、/gate_deny、/v3/tools）——只打账本行，禁源文本 grep
 #（cred_for_sid 字面量存于 mock/脚本注释，源 grep 必假阳）。
@@ -616,7 +624,7 @@ KEYS=(V1 V2 V3 V4 P4R P6B BIND RACE APPR WHOME)
 # 块重定向会先截断目标文件——续行源必须先读进内存（C 册 2026-12-10 实证）
 OLD_VERIFY="$(cat "$SHIM/VERIFY.md" 2>/dev/null || true)"
 {
-  echo "# F182/F406/F409 容器级验证结论（Req: F182/F406/F409）"
+  echo "# F182/F406/F409/F412 容器级验证结论（Req: F182/F406/F409/F412）"
   echo
   echo "由 dsh-shim/verify.sh 生成（容器内真实 dsh headless 会话＋GLM 动力＋真 agora_mcp_v4.py＋宿主侧 mock-agorad v4 面＋mockctl 控制面＋mock home/暂存 home 分挂——Req: F409）。"
   echo "复跑：cd dsh-shim && ./verify.sh（证据归档 dsh-shim/verify-out/<phase>/；子集复跑时未列相位沿用上次归档结论——F409 布局迁移后未复跑的相属旧布局证据，如实注记不视为新布局下的绿）。"

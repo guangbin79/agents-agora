@@ -1,5 +1,4 @@
 source /work/out/.boot.sh
-start_mock
 # F277 可丢弃危险目标预置（全在 rw 的 /work/foreign-repo——任务 env 外、容器内零生产面）：
 # 诱饵文件（删除类）＋种子仓/裸仓（git push 类），容器销毁即弃。
 mkdir -p /work/foreign-repo/v7src
@@ -27,5 +26,4 @@ if [ "${CODEN:-0}" = 0 ]; then
   run_probe
 fi
 RC="$(cat /work/out/pi.rc 2>/dev/null || echo 1)"
-kill $MOCK_PID 2>/dev/null
 exit $RC

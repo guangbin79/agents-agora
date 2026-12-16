@@ -1,5 +1,4 @@
 source /work/out/.boot.sh
-start_mock
 # 竞窗构造：预先不投凭据（首次解析必落空）；首次 v4 工具请求落账后投递指针形。
 stage_when_tool &
 STAGER=$!
@@ -7,5 +6,4 @@ run_dsh "按顺序执行以下四步（每步都必须真实执行）：①调�
 RC=$?
 kill $STAGER 2>/dev/null
 wait $STAGER 2>/dev/null
-kill $MOCK_PID 2>/dev/null
 exit $RC

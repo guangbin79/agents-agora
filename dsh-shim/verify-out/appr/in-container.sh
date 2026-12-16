@@ -1,7 +1,6 @@
 source /work/out/.boot.sh
-start_mock
-printf 'approved match\n' > /work/agora-home/mockctl/approval_ap-ok
-printf 'approved mismatch\n' > /work/agora-home/mockctl/approval_ap-bad
+printf 'approved match\n' > /work/mock-home/mockctl/approval_ap-ok
+printf 'approved mismatch\n' > /work/mock-home/mockctl/approval_ap-bad
 # 竞窗同构：首次审批请求落账后才投凭据——闸生效面下 worker 牌面才可核验。
 stage_when_tool &
 STAGER=$!
@@ -9,5 +8,4 @@ run_dsh "按顺序执行以下五步（每步都必须真实调用一次）：�
 RC=$?
 kill $STAGER 2>/dev/null
 wait $STAGER 2>/dev/null
-kill $MOCK_PID 2>/dev/null
 exit $RC

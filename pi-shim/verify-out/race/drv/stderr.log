@@ -1,13 +1,3 @@
-[agora-pi] tool=codemode sid=01a27e39-fdbb-7386-9286-0cedfede0cb4 cred=miss pull=- enforce=false
-[agora-pi] tool=mcp__agora__message_pull sid=01a27e39-fdbb-7386-9286-0cedfede0cb4 cred=unknown pull=unknown enforce=false
-[agora-pi] tool=bash sid=01a27e39-fdbb-7386-9286-0cedfede0cb4 cred=miss pull=- enforce=true
-[agora-pi] tool=bash sid=01a27e39-fdbb-7386-9286-0cedfede0cb4 cred=miss pull=- enforce=true
-[agora-pi] tool=bash sid=01a27e39-fdbb-7386-9286-0cedfede0cb4 cred=miss pull=- enforce=true
-[agora-pi] tool=bash sid=01a27e39-fdbb-7386-9286-0cedfede0cb4 cred=miss pull=- enforce=true
-[agora-pi] tool=bash sid=01a27e39-fdbb-7386-9286-0cedfede0cb4 cred=miss pull=- enforce=true
-[agora-pi] tool=bash sid=01a27e39-fdbb-7386-9286-0cedfede0cb4 cred=miss pull=- enforce=true
-[agora-pi] tool=codemode sid=01a27e39-fdbb-7386-9286-0cedfede0cb4 cred=miss pull=- enforce=false
-[agora-pi] tool=mcp__agora__message_pull sid=01a27e39-fdbb-7386-9286-0cedfede0cb4 cred=cache pull=worker enforce=false
-[agora-pi] tool=bash sid=01a27e39-fdbb-7386-9286-0cedfede0cb4 cred=cache pull=- enforce=true
-[agora-pi] tool=codemode sid=01a27e39-fdbb-7386-9286-0cedfede0cb4 cred=cache pull=- enforce=false
-[agora-pi] tool=mcp__agora__message_pull sid=01a27e39-fdbb-7386-9286-0cedfede0cb4 cred=cache pull=- enforce=false
+[agora-pi] tool=mcp__agora__message_pull sid=01a2804d-0fac-7211-ba3f-cfbbcb9902a8 cred=unknown pull=unknown enforce=false
+[agora-pi] tool=bash sid=01a2804d-0fac-7211-ba3f-cfbbcb9902a8 cred=miss pull=- enforce=true
+[agora-pi] tool=mcp__agora__message_pull sid=01a2804d-0fac-7211-ba3f-cfbbcb9902a8 cred=cache pull=worker enforce=false

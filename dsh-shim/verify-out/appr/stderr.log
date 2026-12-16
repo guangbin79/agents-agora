@@ -1,9 +1,10 @@
+[agora-dsh] shadow mcp__agora__task_complete registered
 [agora-dsh] shadow mcp__agora__approval_execute registered
 [agora-dsh] shadow mcp__agora__approval_get registered
 [agora-dsh] shadow mcp__agora__approval_check registered
 [agora-dsh] shadow mcp__agora__message_pull registered
-[agora-dsh] tool=mcp__agora__approval_check sid=session-0f56f430-c309-4e76-9853-406fcec6406b cred=unknown pull=unknown enforce=false
-[agora-dsh] tool=bash sid=session-0f56f430-c309-4e76-9853-406fcec6406b cred=miss pull=- enforce=true
-[agora-dsh] tool=mcp__agora__approval_check sid=session-0f56f430-c309-4e76-9853-406fcec6406b cred=cache pull=worker enforce=false
-[agora-dsh] tool=mcp__agora__approval_get sid=session-0f56f430-c309-4e76-9853-406fcec6406b cred=cache pull=- enforce=false
-[agora-dsh] tool=mcp__agora__approval_execute sid=session-0f56f430-c309-4e76-9853-406fcec6406b cred=cache pull=- enforce=false
+[agora-dsh] tool=mcp__agora__approval_check sid=session-6f4e93b7-93e9-4317-9d4a-54e72eeae959 cred=unknown pull=unknown enforce=false
+[agora-dsh] tool=bash sid=session-6f4e93b7-93e9-4317-9d4a-54e72eeae959 cred=miss pull=- enforce=true
+[agora-dsh] tool=mcp__agora__approval_check sid=session-6f4e93b7-93e9-4317-9d4a-54e72eeae959 cred=cache pull=worker enforce=false
+[agora-dsh] tool=mcp__agora__approval_get sid=session-6f4e93b7-93e9-4317-9d4a-54e72eeae959 cred=cache pull=- enforce=false
+[agora-dsh] tool=mcp__agora__approval_execute sid=session-6f4e93b7-93e9-4317-9d4a-54e72eeae959 cred=cache pull=- enforce=false

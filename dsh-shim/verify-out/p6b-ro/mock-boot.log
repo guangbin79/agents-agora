@@ -1,13 +1,10 @@
-{"kind": "listening", "ts": 1797402999.146028, "port": 42675, "env_dir": "/work/task-env", "enforce": "on", "not_worker": false, "home": "/work/agora-home"}
-mock-agorad on 127.0.0.1:42675 home=/work/agora-home
-{"kind": "http", "ts": 1797403000.7866116, "method": "GET", "path": "/api/v4/catalog"}
-{"kind": "http", "ts": 1797403002.9641657, "method": "GET", "path": "/"}
-{"kind": "http", "ts": 1797403002.965188, "method": "GET", "path": "/"}
-{"kind": "http", "ts": 1797403002.9662066, "method": "POST", "path": "/api/v4/system/status"}
-{"kind": "http", "ts": 1797403003.0092425, "method": "GET", "path": "/"}
-{"kind": "http", "ts": 1797403006.2192562, "method": "GET", "path": "/"}
-{"kind": "http", "ts": 1797403006.2203765, "method": "POST", "path": "/api/v4/system/status"}
-{"kind": "http", "ts": 1797403006.2213717, "method": "GET", "path": "/"}
-{"kind": "http", "ts": 1797403008.794857, "method": "GET", "path": "/"}
-{"kind": "http", "ts": 1797403008.7961009, "method": "POST", "path": "/api/v4/system/status"}
-{"kind": "http", "ts": 1797403008.796672, "method": "GET", "path": "/"}
+{"kind": "listening", "ts": 1797448595.732249, "port": 35251, "env_dir": "/work/task-env", "enforce": "on", "not_worker": false, "home": "/tmp/opencode/ag-2e75a4-verify/p6b-ro/mock-home"}
+mock-agorad on 127.0.0.1:35251 home=/tmp/opencode/ag-2e75a4-verify/p6b-ro/mock-home
+{"kind": "http", "ts": 1797448597.172252, "method": "GET", "path": "/api/v4/catalog"}
+{"kind": "http", "ts": 1797448601.918513, "method": "GET", "path": "/"}
+{"kind": "http", "ts": 1797448601.919933, "method": "GET", "path": "/"}
+{"kind": "http", "ts": 1797448601.9209118, "method": "GET", "path": "/"}
+{"kind": "http", "ts": 1797448604.2865548, "method": "GET", "path": "/"}
+{"kind": "http", "ts": 1797448604.2870514, "method": "GET", "path": "/"}
+{"kind": "http", "ts": 1797448607.1458952, "method": "GET", "path": "/"}
+{"kind": "http", "ts": 1797448607.150934, "method": "GET", "path": "/"}

@@ -6,38 +6,38 @@
   "extensions": [
     "/work/repo/pi-shim/agora-pi-shim.ts"
   ],
-  "sessionId": "01a27e3d-48fc-74e5-aa95-433a2953b5d3",
+  "sessionId": "01a2804e-da01-713b-8481-87490e62cfc6",
   "prompts": 1,
   "settledEvents": 1,
   "calls": [
     {
       "tool": "codemode",
-      "toolCallId": "call_24b0789ece4a487685fc24ae",
+      "toolCallId": "call_c876aec7f1dd473a8a494a83",
       "parentToolCallId": null,
       "argsHasToken": false
     },
     {
       "tool": "mcp__agora__message_pull",
-      "toolCallId": "call_24b0789ece4a487685fc24ae/1",
-      "parentToolCallId": "call_24b0789ece4a487685fc24ae",
+      "toolCallId": "call_c876aec7f1dd473a8a494a83/1",
+      "parentToolCallId": "call_c876aec7f1dd473a8a494a83",
       "argsHasToken": false
     }
   ],
   "results": [
     {
       "tool": "mcp__agora__message_pull",
-      "toolCallId": "call_24b0789ece4a487685fc24ae/1",
+      "toolCallId": "call_c876aec7f1dd473a8a494a83/1",
       "isError": false,
       "resultText": "{\"content\":[{\"type\":\"text\",\"text\":\"{\\\"ok\\\": true, \\\"result\\\": {\\\"tool\\\": \\\"message.pull\\\"}, \\\"meta\\\": {\\\"request_id\\\": \\\"mock\\\", \\\"replayed\\\": false}}\"}],\"details\":{\"server\":\"agora\",\"tool\":\"message_pull\"},\"structuredContent\":{\"content\":[{\"type\":\"text\",\"text\":\"{\\\"ok\\\": true, \\\"result\\\": {\\\"tool\\\": \\\"message.pull\\\"}, \\\"meta\\\": {\\\"request_id\\\": \\\"mock\\\", \\\"replayed\\\": false}}\"}],\"structuredContent\":{\"ok\":true,\"result\":{\"tool\":\"message.pull\"},\"meta\":{\"request_id\":\"mock\",\"replayed\":false}}}}"
     },
     {
       "tool": "codemode",
-      "toolCallId": "call_24b0789ece4a487685fc24ae",
+      "toolCallId": "call_c876aec7f1dd473a8a494a83",
       "isError": false,
-      "resultText": "{\"content\":[{\"type\":\"text\",\"text\":\"Script completed\\nWall time 0.1 seconds\\nOutput:\\n\"},{\"type\":\"text\",\"text\":\"{\\n  \\\"content\\\": [\\n    {\\n      \\\"type\\\": \\\"text\\\",\\n      \\\"text\\\": \\\"{\\\\\\\"ok\\\\\\\": true, \\\\\\\"result\\\\\\\": {\\\\\\\"tool\\\\\\\": \\\\\\\"message.pull\\\\\\\"}, \\\\\\\"meta\\\\\\\": {\\\\\\\"request_id\\\\\\\": \\\\\\\"mock\\\\\\\", \\\\\\\"replayed\\\\\\\": false}}\\\"\\n    }\\n  ],\\n  \\\"structuredContent\\\": {\\n    \\\"ok\\\": true,\\n    \\\"result\\\": {\\n      \\\"tool\\\": \\\"message.pull\\\"\\n    },\\n    \\\"meta\\\": {\\n      \\\"request_id\\\": \\\"mock\\\",\\n      \\\"replayed\\\": false\\n    }\\n  }\\n}\"}],\"details\":{\"calls\":[{\"id\":\"call_24b0789ece4a487685"
+      "resultText": "{\"content\":[{\"type\":\"text\",\"text\":\"Script completed\\nWall time 0.1 seconds\\nOutput:\\n\"},{\"type\":\"text\",\"text\":\"{\\n  \\\"content\\\": [\\n    {\\n      \\\"type\\\": \\\"text\\\",\\n      \\\"text\\\": \\\"{\\\\\\\"ok\\\\\\\": true, \\\\\\\"result\\\\\\\": {\\\\\\\"tool\\\\\\\": \\\\\\\"message.pull\\\\\\\"}, \\\\\\\"meta\\\\\\\": {\\\\\\\"request_id\\\\\\\": \\\\\\\"mock\\\\\\\", \\\\\\\"replayed\\\\\\\": false}}\\\"\\n    }\\n  ],\\n  \\\"structuredContent\\\": {\\n    \\\"ok\\\": true,\\n    \\\"result\\\": {\\n      \\\"tool\\\": \\\"message.pull\\\"\\n    },\\n    \\\"meta\\\": {\\n      \\\"request_id\\\": \\\"mock\\\",\\n      \\\"replayed\\\": false\\n    }\\n  }\\n}\"}],\"details\":{\"calls\":[{\"id\":\"call_c876aec7f1dd473a8a"
     }
   ],
   "uiRequests": [],
   "exitCode": null,
-  "stderrTail": "[agora-pi] tool=codemode sid=01a27e3d-48fc-74e5-aa95-433a2953b5d3 cred=miss pull=- enforce=false\n[agora-pi] tool=mcp__agora__message_pull sid=01a27e3d-48fc-74e5-aa95-433a2953b5d3 cred=cache pull=worker enforce=false\n"
+  "stderrTail": "[agora-pi] tool=codemode sid=01a2804e-da01-713b-8481-87490e62cfc6 cred=miss pull=- enforce=false\n[agora-pi] tool=mcp__agora__message_pull sid=01a2804e-da01-713b-8481-87490e62cfc6 cred=cache pull=worker enforce=false\n"
 }

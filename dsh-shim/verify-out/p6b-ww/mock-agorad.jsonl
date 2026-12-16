@@ -1,9 +1,7 @@
-{"kind": "listening", "ts": 1797403012.869707, "port": 34667, "env_dir": "/work/task-env", "enforce": "on", "not_worker": false, "home": "/work/agora-home"}
-{"kind": "http", "ts": 1797403014.2939956, "method": "GET", "path": "/api/v4/catalog"}
-{"kind": "http", "ts": 1797403016.5100403, "method": "GET", "path": "/"}
-{"kind": "http", "ts": 1797403016.510939, "method": "GET", "path": "/"}
-{"kind": "http", "ts": 1797403016.5118854, "method": "POST", "path": "/api/v4/system/status"}
-{"kind": "http", "ts": 1797403016.5530164, "method": "GET", "path": "/"}
-{"kind": "http", "ts": 1797403018.7195632, "method": "GET", "path": "/"}
-{"kind": "http", "ts": 1797403018.7202983, "method": "POST", "path": "/api/v4/system/status"}
-{"kind": "http", "ts": 1797403018.7209594, "method": "GET", "path": "/"}
+{"kind": "listening", "ts": 1797448611.3975956, "port": 38459, "env_dir": "/work/task-env", "enforce": "on", "not_worker": false, "home": "/tmp/opencode/ag-2e75a4-verify/p6b-ww/mock-home"}
+{"kind": "http", "ts": 1797448612.8866055, "method": "GET", "path": "/api/v4/catalog"}
+{"kind": "http", "ts": 1797448614.8587172, "method": "GET", "path": "/"}
+{"kind": "http", "ts": 1797448614.8595912, "method": "GET", "path": "/"}
+{"kind": "http", "ts": 1797448614.8600485, "method": "GET", "path": "/"}
+{"kind": "http", "ts": 1797448617.5427558, "method": "GET", "path": "/"}
+{"kind": "http", "ts": 1797448617.5435503, "method": "GET", "path": "/"}
