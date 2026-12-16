@@ -32,9 +32,11 @@ __all__ = ["PlanService", "PlanStore", "application_to_data",
 _TOP_KEYS = ("tasks", "goals", "relations", "regress", "notes")
 _TASK_KEYS = frozenset(("label", "goal", "title", "execution", "verify",
                         "delivery", "group"))
+_TASK_PATHS_KEYS = _TASK_KEYS | {"paths"}  # paths 可选（Req: F401 波次分类）
 _REL_KEYS = {"after": frozenset(("type", "from", "to")),
              "serial": frozenset(("type", "tasks")),
              "independent": frozenset(("type", "tasks"))}
+_REL_REASON = frozenset(("reason",))  # reason 可选（Req: F401）
 _RE_LABEL = re.compile(r"[A-Za-z0-9_-]+\Z")
 _RE_PLAN_TOKEN = re.compile(r"pl-[0-9a-f]{16}\Z")  # 分页 token＝末 id
 
@@ -141,9 +143,10 @@ def _tasks(items):
     seen = set()
     out = []
     for it in items:
-        if not isinstance(it, dict) or set(it) != _TASK_KEYS:
+        keys = set(it) if isinstance(it, dict) else None
+        if keys is None or not (_TASK_KEYS <= keys <= _TASK_PATHS_KEYS):
             raise _invalid("tasks item 恰七键 label/goal/title/execution/"
-                           "verify/delivery/group")
+                           "verify/delivery/group（＋可选 paths）")
         _label(it["label"], seen, "task")
         for key in ("goal", "title", "group"):
             _str_key(it, key)  # 自由 str，不与 goals label 交叉解析
@@ -151,6 +154,10 @@ def _tasks(items):
             if not isinstance(it[key], dict):
                 raise _invalid(f"tasks.{it['label']}.{key} 须 dict"
                                "（逐任务深校验归 apply）")
+        if "paths" in it and (not isinstance(it["paths"], list)
+                              or not all(isinstance(x, str)
+                                         for x in it["paths"])):
+            raise _invalid(f"tasks.{it['label']}.paths 须 list[str]")
         out.append(copy.deepcopy(it))
     return out
 
@@ -197,8 +204,12 @@ def _relations(items, labels):
             # 先 type 闸：JSON 可产 []/{}/1 等，dict membership 不可哈希
             # 值会裸 TypeError 穿 invalid_argument 单源（评审环 B 册）
             raise _invalid(f"relation type 非法: {rtype!r}")
-        if set(it) != _REL_KEYS[rtype]:
-            raise _invalid(f"{rtype} 恰键 {sorted(_REL_KEYS[rtype])}")
+        keys = set(it)
+        if not (_REL_KEYS[rtype] <= keys <= _REL_KEYS[rtype] | _REL_REASON):
+            raise _invalid(f"{rtype} 恰键 {sorted(_REL_KEYS[rtype])}"
+                           "（＋可选 reason）")
+        if "reason" in it and not isinstance(it["reason"], str):
+            raise _invalid(f"{rtype}.reason 须 str: {it['reason']!r}")
         if rtype == "after":
             for ref in (it["from"], it["to"]):
                 if not isinstance(ref, str) or ref not in labels:
@@ -521,15 +532,43 @@ class PlanService:
             raise _Fail(err) from None
         return self._store.put_plan_v4(plan_to_data(p))
 
-    def get(self, actor_principal_id, actor_role, plan_id) -> dict | None:
-        """缺席/foreign dispatcher/worker 同形 null；owner/root 返派生。"""
+    def get(self, actor_principal_id, actor_role, plan_id, *,
+            with_application=False) -> dict | None:
+        """缺席/foreign dispatcher/worker 同形 null；owner/root 返派生。
+        with_application（Req: F401 plan.get 专用）：当前 version 存在
+        application 时附 application 读面（task_map/applied_at/operation_
+        id）。"""
         actor = self._seg(actor_principal_id)
         role = self._role(actor_role)
         self._seg(plan_id, "plan_id")
         row = self._store.get_plan_v4(plan_id)
         if row is None or not self._can_read(actor, role, row):
             return None
-        return self._derived(row)
+        row = self._derived(row)
+        if with_application:
+            app = self._application_view(plan_id, row["version"])
+            if app is not None:
+                row["application"] = app
+        return row
+
+    def _application_view(self, plan_id, version):
+        """当前 version 的 application 读面（Req: F401）：label→task_id
+        真源是 PlanApplication——task_map＝同 (plan_id,version) 各
+        application 首写者胜并集（与 apply reuse 同口径），applied_at/
+        operation_id 取最新一条（(created_at_ms,id) 序）。无 → None。"""
+        apps = sorted((a for a in self._store.plan_applications_v4_all()
+                       if a["plan_id"] == plan_id
+                       and a["plan_version"] == version),
+                      key=lambda a: (a["created_at_ms"], a["id"]))
+        if not apps:
+            return None
+        task_map = {}
+        for a in apps:
+            for k, v in a["task_map"].items():
+                task_map.setdefault(k, v)
+        last = apps[-1]
+        return {"task_map": task_map, "applied_at": last["created_at_ms"],
+                "operation_id": last["operation_id"]}
 
     def _can_read(self, actor, role, row):
         if role is Role.ROOT:

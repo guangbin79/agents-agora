@@ -92,6 +92,34 @@ class TestValidateContent(unittest.TestCase):
             _tc([_task("A-_9"), _task("b-c_d")]))["tasks"]
         self.assertEqual([t["label"] for t in ok], ["A-_9", "b-c_d"])
 
+    def test_task_paths_optional(self):  # Req: F401 — task 可选 paths
+        self._code(_tc([dict(_task(), paths="src")]))  # 非 list 拒
+        self._code(_tc([dict(_task(), paths=[1])]))    # 非 str 元素拒
+        self._code(_tc([dict(_task(), paths=None)]))   # None 拒
+        self._code(_tc([dict(_task(), extra=1)]))      # 未知键仍拒
+        ok = validate_plan_content(_tc([dict(_task("t1"), paths=[]),
+                                        dict(_task("t2"),
+                                             paths=["src/a.cpp", "b.md"])]))
+        self.assertEqual([t.get("paths") for t in ok["tasks"]],
+                         [[], ["src/a.cpp", "b.md"]])  # normalize 保留
+        base = plan_content_hash(_tc([_task("t1")], ), ["t1"])
+        withp = plan_content_hash(_tc([dict(_task("t1"), paths=["p"])]),
+                                  ["t1"])
+        self.assertNotEqual(base, withp)  # hash 随 paths 变
+
+    def test_relation_reason_optional(self):  # Req: F401 — relation 可选 reason
+        for t in ("after", "serial", "independent"):
+            rel = ({"type": t, "from": "t1", "to": "t2"} if t == "after"
+                   else {"type": t, "tasks": ["t1", "t2"]})
+            with self.subTest(t=t):
+                self._code(_content(relations=[dict(rel, reason=1)]))
+                ok = validate_plan_content(
+                    _content(relations=[dict(rel, reason="同文件")]))
+                self.assertEqual(ok["relations"][0]["reason"], "同文件")
+        self._code(_content(relations=[{"type": "after", "from": "t1",
+                                        "to": "t2", "extra": 1,
+                                        "reason": "x"}]))  # 未知键仍拒
+
     def test_pair_item_shapes(self):  # Req: F367 — goals/regress/notes
         G = lambda *items: {"goals": list(items)}
         R = lambda *items: {"regress": list(items)}
@@ -564,6 +592,59 @@ class TestPlanUpdate(_Base):
         self._code(lambda: self.svc.get("pr-root", "root",
                                         "pl-" + "6" * 16), "invalid_argument")
         self._code(lambda: self.svc.list("pr-root", "root"), "invalid_argument")
+
+
+class TestGetApplication(_Base):
+    """Req: F401 — plan.get 的 application 读面（with_application 专用）。"""
+
+    def put_app2(self, aid, labels_tid, version=1, at=NOW):
+        d = {"id": aid, "type": "plan_application",
+             "plan_id": "pl-0000000000000001", "plan_version": version,
+             "scope": sorted(labels_tid),
+             "content_hash": "a" * 64, "task_map": dict(labels_tid),
+             "created_by_principal_id": "pr-root",
+             "operation_id": "op-" + aid[-4:], "created_at_ms": at}
+        with self.store.uow():
+            return self.store.put_plan_application_v4(d)
+
+    def test_absent_without_application(self):  # Req: F401
+        self.put_plan()
+        row = self.svc.get("pr-d1", "dispatcher", "pl-0000000000000001",
+                           with_application=True)
+        self.assertNotIn("application", row)  # 无 application 不带键
+        self.svc.get("pr-root", "root", "pl-0000000000000001")  # 缺省不带
+
+    def test_latest_operation_union_first_writer_wins(self):  # Req: F401
+        self.put_plan()
+        self.put_app2("pa-0000000000000001", {"t1": "ag-111111"}, at=NOW + 1)
+        self.put_app2("pa-0000000000000002", {"t1": "ag-999999",
+                                              "t2": "ag-222222"},
+                      at=NOW + 2)
+        row = self.svc.get("pr-d1", "dispatcher", "pl-0000000000000001",
+                           with_application=True)
+        app = row["application"]
+        self.assertEqual(app["task_map"],
+                         {"t1": "ag-111111", "t2": "ag-222222"})  # 首写者胜
+        self.assertEqual((app["applied_at"], app["operation_id"]),
+                         (NOW + 2, "op-0002"))  # 最新一条
+        lst = self.svc.list("pr-d1", "dispatcher")
+        self.assertNotIn("application", lst["items"][0])  # list 不带
+        old = self.svc.get("pr-d1", "dispatcher",
+                           "pl-0000000000000001")  # 缺省不附
+        self.assertNotIn("application", old)
+
+    def test_other_version_application_not_attached(self):  # Req: F401
+        self.put_plan()
+        self.put_app2("pa-0000000000000003", {"t1": "ag-111111"}, version=2)
+        row = self.svc.get("pr-root", "root", "pl-0000000000000001",
+                           with_application=True)
+        self.assertNotIn("application", row)  # 旧 version 的 application 不附
+        self.svc.update("pr-d1", "dispatcher", "pl-0000000000000001",
+                        {"notes": [{"type": "risk", "text": "bump"}]}, 1,
+                        "op-bump")  # v1→v2 后即附
+        row = self.svc.get("pr-root", "root", "pl-0000000000000001",
+                           with_application=True)
+        self.assertEqual(row["application"]["task_map"], {"t1": "ag-111111"})
 
 
 class TestPlanArchive(_Base):

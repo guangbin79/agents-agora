@@ -226,6 +226,27 @@ class TestP3PlanFace(_PlanHttpBase):
             self.assertEqual((st, env["error"]["code"]),
                              (403, "unauthorized"), act)
 
+    def test_get_carries_application_after_apply(self):  # Req: F401
+        row = self._mk_plan()
+        st, env = self._action("plan", "get", {"plan_id": row["id"]},
+                               token=self.root_token)
+        self.assertNotIn("application", env["result"])  # 无 application 不带键
+        st, env = self._action("plan", "apply",
+                               {"plan_id": row["id"],
+                                "expected_version": row["version"]},
+                               token=self.root_token, operation_id="op-ga1")
+        self.assertEqual((st, env["ok"]), (200, True), env)
+        app = env["result"]["application"]
+        st, env = self._action("plan", "get", {"plan_id": row["id"]},
+                               token=self.root_token)
+        got = env["result"]["application"]
+        self.assertEqual(got["task_map"], app["task_map"])  # label→task 真源
+        self.assertEqual(got["applied_at"],
+                         app["created_at_ms"])
+        self.assertEqual(got["operation_id"], "op-ga1")
+        st, env = self._action("plan", "list", {}, token=self.root_token)
+        self.assertNotIn("application", env["result"]["items"][0])  # list 不带
+
     def test_update_apply_archive_lifecycle(self):  # Req: F370
         row = self._mk_plan()
         pid = row["id"]

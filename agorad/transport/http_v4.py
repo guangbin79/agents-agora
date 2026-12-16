@@ -1128,7 +1128,8 @@ class PlanHttpV4(P2CHttpV4):
     def _h_plan_get(self, spec, auth, req, token, session_id):
         actor = self._actor(spec, req, auth)
         return self._plan.get(actor["principal_id"], actor["role"],
-                              req.params["plan_id"])
+                              req.params["plan_id"],
+                              with_application=True)
 
     def _h_plan_list(self, spec, auth, req, token, session_id):
         actor = self._actor(spec, req, auth)
