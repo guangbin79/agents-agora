@@ -71,6 +71,7 @@ exec docker run --rm \
   -e HOME=/work/pi-home \
   -e AGORA_HOME=/work/agora-home \
   -e AGORAD_SCRIPT=/dev/null \
+  -e AGORA_WORKER=1 \
   -v "$REPO_ROOT":/work/repo:ro \
   -v "$(readlink -f "$TASK_ENV_HOST")":/work/task-env \
   -v "$(readlink -f "$AGORA_HOME_HOST")":/work/agora-home:ro \

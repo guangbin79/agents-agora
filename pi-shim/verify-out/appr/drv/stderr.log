@@ -1,0 +1,5 @@
+[agora-pi] tool=mcp__agora__approval_check sid=01a27dee-5387-7311-8a41-7270ab27f782 cred=unknown pull=unknown enforce=false
+[agora-pi] tool=bash sid=01a27dee-5387-7311-8a41-7270ab27f782 cred=miss pull=- enforce=true
+[agora-pi] tool=mcp__agora__approval_check sid=01a27dee-5387-7311-8a41-7270ab27f782 cred=cache pull=worker enforce=false
+[agora-pi] tool=mcp__agora__approval_get sid=01a27dee-5387-7311-8a41-7270ab27f782 cred=cache pull=- enforce=false
+[agora-pi] tool=mcp__agora__approval_execute sid=01a27dee-5387-7311-8a41-7270ab27f782 cred=cache pull=- enforce=false

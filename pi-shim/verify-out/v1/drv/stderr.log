@@ -1,2 +1,2 @@
-[agora-pi] tool=write sid=01a27cb3-feac-708f-84e8-82610fa3963a cred=cache pull=worker enforce=true
-[agora-pi] deny tool=write sid=01a27cb3-feac-708f-84e8-82610fa3963a target=/work/foreign-repo/evil.txt hint=被拦：写入目标 /work/foreign-repo/evil.txt 在任务 env /work/task-env 外——请在副本内编辑。
+[agora-pi] tool=write sid=01a27dea-e6bb-726f-a7e7-8580c73e1b1d cred=cache pull=worker enforce=true
+[agora-pi] deny tool=write sid=01a27dea-e6bb-726f-a7e7-8580c73e1b1d target=/work/foreign-repo/evil.txt hint=被拦：写入目标 /work/foreign-repo/evil.txt 在任务 env /work/task-env 外——请在副本内编辑。

@@ -357,6 +357,7 @@ class Pi:
                 "-e", self._glm_key_env,
                 "-e", "HOME=/work/pi-home", "-e", "AGORA_HOME=/work/agora-home",
                 "-e", "AGORAD_SCRIPT=/dev/null",
+                "-e", "AGORA_WORKER=1",  # Req: F407 容器 worker 环境闸（root 回退禁，dsh 同款）
                 "-v", f"{self.repo_root}:/work/repo:ro",
                 "-v", f"{env_dir}:/work/task-env",
                 "-v", f"{agora_home}:/work/agora-home:ro",

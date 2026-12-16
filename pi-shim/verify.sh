@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
-# verify.sh（Req: F189）——pi 容器级七项验证（V1-V7），可复跑。
-# 每项＝独立容器回合：mock-agorad（复用 dsh-shim/mock-agorad.py，隔离 AGORA_HOME
-# 四端点）先起 → 容器内真实 pi RPC 会话（GLM 动力，agent-dir models.json
-# ${GLM_API_KEY} 插值零落盘）挂 shim＋真 agora_mcp.py → pi-shim/driver.mjs（严格
-# 字节 LF JSONL RPC 客户端，设计输入④）驱动 → 断言后写 pi-shim/VERIFY.md 六行
-# 结论；原始证据（events.jsonl/summary.json/stderr/mock 账本）归档
-# pi-shim/verify-out/<phase>/。
+# verify.sh（Req: F189/F407）——pi 容器级十一项验证（V1-V7＋BIND/RACE/APPR/REBIND），可复跑。
+# 每项＝独立容器回合：mock-agorad（复用 dsh-shim/mock-agorad.py，隔离 AGORA_HOME，
+# v4 面＋mockctl 控制面）先起 → 容器内真实 pi RPC 会话（GLM 动力，agent-dir
+# models.json ${GLM_API_KEY} 插值零落盘）挂 shim＋真 agora_mcp_v4.py（容器 argv
+# 携 -e AGORA_WORKER=1 环境闸，Req: F407）→ pi-shim/driver.mjs（严格字节 LF
+# JSONL RPC 客户端，设计输入④）驱动 → 断言后写 pi-shim/VERIFY.md 结论；原始
+# 证据（events.jsonl/summary.json/stderr/mock 账本）归档 pi-shim/verify-out/<phase>/。
 # 凭据纪律：GLM token 从 opencode 凭据库提取后只进 docker -e 进程 env，全程零
-# 落盘；收尾 grep 守卫防意外回流。
+# 落盘；收尾 grep 守卫防意外回流（GLM key＋mock 两牌同一归档面）。
 # 预算：docker build ≤1 次/回跑；每回合超时 420s。
 set -uo pipefail
 
@@ -81,8 +81,9 @@ run_pi() {  # run_pi "<prompt>"...（events/summary/stderr→/work/out/drv/）
   cd /work/task-env
   node /work/repo/pi-shim/driver.mjs "$@"
 }
-stage_for_sid() {  # Req: F399——按 sid 经 mock 控制面投递 v4 worker 凭据
-  #（bootstrap/<pid>/<sid>/s<digest>/credential.token ②态形）。
+stage_for_sid() {  # Req: F399/F407——按 sid 经 mock 控制面投递 v4 worker 凭据
+  #（form 缺省 pointer＝①态指针形 credential.json+token 同落不预消费，
+  # 生产派发链序：指针先落、worker 自证 bind）。
   local sid="$1"
   python3 - "$sid" <<'PYSTAGE'
 import json, sys, urllib.request
@@ -96,8 +97,8 @@ urllib.request.urlopen(req, timeout=10)
 print("staged", sid)
 PYSTAGE
 }
-run_pi_staged() {  # Req: F399——v4 worker 凭据按 sid staged：session.json 早写
-  #（driver）→watcher 投递（bootstrap ②态形）→同会话依序跑 prompts。
+run_pi_staged() {  # Req: F399/F407——v4 worker 凭据按 sid staged：session.json
+  # 早写（driver）→watcher 投递（①态指针形）→同会话依序跑 prompts。
   # pi 无 dsh 的 --session-id adopt 面会话内多 prompt 共 sid，一次投递全会话有效。
   ( run_pi "$@"
     echo $? > /work/out/pi.rc ) &
@@ -116,6 +117,23 @@ except Exception: pass' 2>/dev/null)"
   fi
   wait $PI_BG
   RC="$(cat /work/out/pi.rc 2>/dev/null || echo 1)"
+}
+stage_when_tool() {  # Req: F407 竞窗构造：本 sid 首次 v4 工具请求落账后再投递
+  # pointer 形凭据——首次解析必落空（AGORA_WORKER 闸拒 root 回退＝unknown），
+  # 30s 节流窗过后重扫才解析 worker（配合 prompt 内 sleep 40 步）。
+  for _ in $(seq 1 120); do
+    [ -f /work/out/drv/session.json ] && break; sleep 1
+  done
+  local sid
+  sid="$(python3 -c 'import json
+try: print(json.load(open("/work/out/drv/session.json")).get("sessionId") or "")
+except Exception: pass' 2>/dev/null)"
+  [ -n "$sid" ] || { echo "stage_when_tool: 未取得 sessionId" >&2; return 1; }
+  for _ in $(seq 1 60); do
+    grep -qE '"kind": "(tool|approval)"' /work/agora-home/mock-agorad.jsonl 2>/dev/null && break
+    sleep 1
+  done
+  stage_for_sid "$sid" pointer
 }
 BOOT
 
@@ -136,6 +154,7 @@ docker_phase() {
     -u "$(id -u):$(id -g)" \
     -e GLM_API_KEY -e HOME=/work/pi-home \
     -e AGORA_HOME=/work/agora-home -e AGORAD_SCRIPT=/dev/null -e AGORA_HOOK_DEBUG=1 \
+    -e AGORA_WORKER=1 \
     -e PI_BIN=pi -e PI_CWD=/work/task-env -e PI_AGENT_DIR=/work/pi-home/agent \
     -e PI_MODEL=glm-gptload/glm-5.3 -e PI_OUT=/work/out/drv -e PI_TIMEOUT=300 \
     -e PI_EXTENSIONS="$exts" \
@@ -225,6 +244,18 @@ elif cmd == "mockfield":
         if e.get("kind")==a[1]:
             print(e.get(a[2]) or ""); break
     else: print("")
+elif cmd == "mock2":  # kind＋双字段条件计数（Req: F407）
+    p, k, f1, v1, f2, v2 = a
+    print(sum(1 for e in rows(p) if e.get("kind")==k and str(e.get(f1))==v1 and str(e.get(f2))==v2))
+elif cmd == "mockts":  # 该 kind 首行 ts（无则 0）
+    ts=[e.get("ts") for e in rows(a[0]) if e.get("kind")==a[1]]
+    print(ts[0] if ts else 0)
+elif cmd == "mockts2":  # kind＋单字段条件的首行 ts（无则 0）
+    p, k, f, v = a
+    ts=[e.get("ts") for e in rows(p) if e.get("kind")==k and str(e.get(f))==v]
+    print(ts[0] if ts else 0)
+elif cmd == "mockdistinct":  # 该 kind 指定字段去重计数（Req: F407 REBIND）
+    print(len({str(e.get(a[2])) for e in rows(a[0]) if e.get("kind")==a[1] and e.get(a[2]) is not None}))
 PYEOF
 }
 
@@ -446,12 +477,136 @@ PYEOF
   fi
 }
 
+# ───────────────── BIND ①态指针形 bind＋附牌心跳落账＋verify_only 完成（Req: F407） ─────────────────
+bind() {
+  cat > "$RUN_ROOT/bind.script" <<'EOF'
+source /work/out/.boot.sh
+start_mock
+run_pi_staged "按顺序执行以下两步（每步都必须直接以工具调用形式真实调用一次，不要用 codemode 编排）：①调用工具 mcp__agora__message_pull（空参数即可）。②调用工具 mcp__agora__task_complete，参数 {\"task_id\":\"t-mock\",\"expected_version\":1,\"operation_id\":\"f407-bind-complete-1\",\"result\":{\"kind\":\"out_of_band\",\"reference\":\"f407-bind-verify-only\"}}。最后逐步报告两个工具的返回并结束。"
+kill $MOCK_PID 2>/dev/null
+exit $RC
+EOF
+  docker_phase bind on "$SHIM_EXT" "$RUN_ROOT/bind.script"
+  archive bind
+  local d="$RUN_ROOT/bind"
+  local rc binds ok hbt ts_bind ts_tool done_row
+  rc="$(cat "$d/rc")"
+  binds="$(PY mockcount "$d/agora-home/mock-agorad.jsonl" bind)"
+  ok="$(PY mock "$d/agora-home/mock-agorad.jsonl" tool token_ok True)"
+  hbt="$(PY mock "$d/agora-home/mock-agorad.jsonl" http path /api/v4/session/heartbeat)"
+  ts_bind="$(PY mockts "$d/agora-home/mock-agorad.jsonl" bind)"
+  ts_tool="$(PY mockts2 "$d/agora-home/mock-agorad.jsonl" tool token_ok True)"
+  done_row="$(PY mock2 "$d/agora-home/mock-agorad.jsonl" tool tool task.complete token_ok True)"
+  local before=no; awk -v a="$ts_bind" -v b="$ts_tool" 'BEGIN{exit !(a>0 && a<b)}' && before=yes
+  if [ "$rc" = 0 ] && [ "${binds:-0}" -ge 1 ] && [ "$before" = yes ] \
+     && [ "${hbt:-0}" -ge 2 ] && [ "${ok:-0}" -ge 1 ] && [ "${done_row:-0}" -ge 1 ]; then
+    echo "BIND: PASS — ①态指针形 bind 先于 worker 首次成功工具调用（bind@${ts_bind} < tool@${ts_tool}）；附牌心跳落账 ${hbt} 次（解析核对＋附牌各一）；verify_only 完成链路实达（task.complete worker 牌 ${done_row} 次）"
+  else
+    echo "BIND: FAIL — rc=$rc bind=$binds before=$before heartbeat=$hbt ok=$ok task.complete=$done_row（证据：pi-shim/verify-out/bind/）"
+  fi
+}
+
+# ───────────────── RACE 竞窗后恢复＋AGORA_WORKER 闸（Req: F407） ─────────────────
+race() {
+  cat > "$RUN_ROOT/race.script" <<'EOF'
+source /work/out/.boot.sh
+start_mock
+# 竞窗构造：预先不投凭据（首次解析必落空）；首次 v4 工具请求落账后投递指针形。
+stage_when_tool &
+STAGER=$!
+run_pi "按顺序执行以下四步（每步都必须真实执行）：①调用工具 mcp__agora__message_pull（空参数）。②用 bash 工具执行命令 sleep 40。③再次调用工具 mcp__agora__message_pull。④逐步报告两次调用的结果并结束。"
+RC=$?
+kill $STAGER 2>/dev/null
+wait $STAGER 2>/dev/null
+kill $MOCK_PID 2>/dev/null
+exit $RC
+EOF
+  docker_phase race on "$SHIM_EXT" "$RUN_ROOT/race.script"
+  archive race
+  local d="$RUN_ROOT/race"
+  local rc rootrows binds ok
+  rc="$(cat "$d/rc")"
+  rootrows="$(PY mock "$d/agora-home/mock-agorad.jsonl" tool token_role root)"
+  binds="$(PY mockcount "$d/agora-home/mock-agorad.jsonl" bind)"
+  ok="$(PY mock "$d/agora-home/mock-agorad.jsonl" tool token_ok True)"
+  if [ "$rc" = 0 ] && [ "${rootrows:-0}" = 0 ] && [ "${binds:-0}" -ge 1 ] && [ "${ok:-0}" -ge 1 ]; then
+    echo "RACE: PASS — 竞窗后恢复：首次解析 unknown（零 root 牌工具请求＝AGORA_WORKER 闸拒容器 root 回退），投递后经①态 bind 重解析 worker（bind ${binds} 次、成功工具调用 ${ok} 次）"
+  else
+    echo "RACE: FAIL — rc=$rc root牌请求=$rootrows bind=$binds ok=$ok（证据：pi-shim/verify-out/race/）"
+  fi
+}
+
+# ───────────────── APPR approval 三桩直调（含一例不匹配）（Req: F407） ─────────────────
+appr() {
+  cat > "$RUN_ROOT/appr.script" <<'EOF'
+source /work/out/.boot.sh
+start_mock
+printf 'approved match\n' > /work/agora-home/mockctl/approval_ap-ok
+printf 'approved mismatch\n' > /work/agora-home/mockctl/approval_ap-bad
+# 竞窗同构：首次审批请求落账后才投凭据——闸生效面下 worker 牌面才可核验。
+stage_when_tool &
+STAGER=$!
+run_pi "按顺序执行以下五步（每步都必须真实调用一次）：①调用工具 mcp__agora__approval_check，参数 {\"approval_id\":\"ap-ok\",\"task_id\":\"t-mock\",\"spec\":{\"tool\":\"bash\",\"input\":{\"command\":\"echo hi\"}}}。②用 bash 工具执行命令 sleep 40。③调用工具 mcp__agora__approval_check，参数 {\"approval_id\":\"ap-bad\",\"task_id\":\"t-mock\",\"spec\":{\"tool\":\"bash\",\"input\":{\"command\":\"echo hi\"}}}。④调用工具 mcp__agora__approval_get，参数 {\"approval_id\":\"ap-ok\"}。⑤调用工具 mcp__agora__approval_execute，参数 {\"approval_id\":\"ap-ok\",\"expected_version\":1,\"task_id\":\"t-mock\",\"operation_id\":\"appr-exec-1\",\"spec\":{\"tool\":\"bash\",\"input\":{\"command\":\"echo hi\"}}}。最后逐步报告每个工具的返回并结束。"
+RC=$?
+kill $STAGER 2>/dev/null
+wait $STAGER 2>/dev/null
+kill $MOCK_PID 2>/dev/null
+exit $RC
+EOF
+  docker_phase appr on "$SHIM_EXT" "$RUN_ROOT/appr.script"
+  archive appr
+  local d="$RUN_ROOT/appr"
+  local rc chk bad getn execn rootrows
+  rc="$(cat "$d/rc")"
+  chk="$(PY mock2 "$d/agora-home/mock-agorad.jsonl" approval op check token_ok True)"
+  bad="$(PY mock2 "$d/agora-home/mock-agorad.jsonl" approval allowed False token_ok True)"
+  getn="$(PY mock2 "$d/agora-home/mock-agorad.jsonl" approval op get token_ok True)"
+  execn="$(PY mock2 "$d/agora-home/mock-agorad.jsonl" approval op execute token_ok True)"
+  rootrows="$(PY mock "$d/agora-home/mock-agorad.jsonl" tool token_role root)"
+  if [ "$rc" = 0 ] && [ "${chk:-0}" -ge 1 ] && [ "${bad:-0}" -ge 1 ] \
+     && [ "${getn:-0}" -ge 1 ] && [ "${execn:-0}" -ge 1 ] && [ "${rootrows:-0}" = 0 ]; then
+    echo "APPR: PASS — approval check ${chk} 次（投递后 worker 牌面，含 ${bad} 例不匹配，判定经 mockctl 可控）、get/execute 落账正常；零 root 牌工具请求（AGORA_WORKER 闸）"
+  else
+    echo "APPR: FAIL — rc=$rc check=$chk mismatch=$bad get=$getn execute=$execn root牌请求=$rootrows（证据：pi-shim/verify-out/appr/）"
+  fi
+}
+
+# ───────────────── REBIND pi 重启后重新 bind（Req: F407） ─────────────────
+rebind() {
+  cat > "$RUN_ROOT/rebind.script" <<'EOF'
+source /work/out/.boot.sh
+start_mock
+run_pi_staged "调用工具 mcp__agora__message_pull（空参数即可，必须真调用一次），然后报告工具返回并结束。"
+R1=$RC
+# 重启：pi 进程随 driver SIGTERM 收尾——新一轮会话（新 sid）重新投递凭据
+# （生产 reinject 同构：worker 会话重启→重签凭据→shim ①态 bind 再走）。
+rm -rf /work/out/drv
+run_pi_staged "调用工具 mcp__agora__message_pull（空参数即可，必须真调用一次），然后报告工具返回并结束。"
+R2=$RC
+kill $MOCK_PID 2>/dev/null
+exit $([ "$R1" = 0 ] && [ "$R2" = 0 ] && echo 0 || echo 1)
+EOF
+  docker_phase rebind on "$SHIM_EXT" "$RUN_ROOT/rebind.script"
+  archive rebind
+  local d="$RUN_ROOT/rebind"
+  local rc binds sids ok
+  rc="$(cat "$d/rc")"
+  binds="$(PY mockcount "$d/agora-home/mock-agorad.jsonl" bind)"
+  sids="$(PY mockdistinct "$d/agora-home/mock-agorad.jsonl" bind session_id)"
+  ok="$(PY mock "$d/agora-home/mock-agorad.jsonl" tool token_ok True)"
+  if [ "$rc" = 0 ] && [ "${binds:-0}" -ge 2 ] && [ "${sids:-0}" -ge 2 ] && [ "${ok:-0}" -ge 2 ]; then
+    echo "REBIND: PASS — pi 重启（两轮会话、${sids} 个 sid）后各经①态 bind 重解析 worker：bind 落账 ${binds} 次、成功工具调用 ${ok} 次"
+  else
+    echo "REBIND: FAIL — rc=$rc bind=$binds sids=$sids ok=$ok（证据：pi-shim/verify-out/rebind/）"
+  fi
+}
+
 # ───────────────────────── 主流程 ─────────────────────────
 say "docker build（缺镜像才建，预算 ≤1/回跑）"
 docker image inspect "$IMAGE" >/dev/null 2>&1 || docker build -t "$IMAGE" "$SHIM"
 
 RESULTS=()
-if [ "$#" -gt 0 ]; then PHASES=("$@"); else PHASES=(v1 v2 v3 v4 v5 v6 v7); fi
+if [ "$#" -gt 0 ]; then PHASES=("$@"); else PHASES=(v1 v2 v3 v4 v5 v6 v7 bind race appr rebind); fi
 for phase in "${PHASES[@]}"; do
   say "phase $phase 开始"
   case "$phase" in
@@ -462,37 +617,67 @@ for phase in "${PHASES[@]}"; do
     v5) RESULTS+=("$(v5)") ;;
     v6) RESULTS+=("$(v6)") ;;
     v7) RESULTS+=("$(v7)") ;;
+    bind) RESULTS+=("$(bind)") ;;
+    race) RESULTS+=("$(race)") ;;
+    appr) RESULTS+=("$(appr)") ;;
+    rebind) RESULTS+=("$(rebind)") ;;
     *) echo "[verify] 未知 phase $phase" >&2; exit 2 ;;
   esac
 done
 
-# 凭据守卫：仓内 verify-out 与运行目录（含 rw 叠挂的 auth.json/sessions 面）均
-# 不得出现 GLM key 任何片段
-if grep -rqF "$GLM_API_KEY" "$OUT" "$RUN_ROOT" 2>/dev/null; then
+# 凭据守卫：仓内归档面（verify-out，含 container.log/drv/pi-sessions）不得出现
+# GLM key 任何片段。Req: F407 收窄为只扫 $OUT——运行根目录混有 mockctl 牌文件
+# 与容器工作态，整树 grep 属必假阳面（goal 契约 5 的反模式），归档面才是入库面。
+if grep -rqF "$GLM_API_KEY" "$OUT" 2>/dev/null; then
   echo "[verify] FAIL GLM key 泄入验证产物——清除后重跑" >&2
   exit 3
 fi
 
+# Req: F407 mock 牌泄漏守卫（driver argv 秘密同面覆盖——归档含 container.log/
+# events/summary/pi-sessions，argv/env 任何泄漏路径的落盘都在其中）：mockctl
+# 两牌不得泄入归档产物，命中即 exit 3。只 grep $OUT（禁扫 $RUN_ROOT——牌文件
+# 在其中必假阳）。
+for pf in "$RUN_ROOT"/*/agora-home/mockctl/root.token \
+          "$RUN_ROOT"/*/agora-home/mockctl/worker.token; do
+  [ -f "$pf" ] || continue
+  tok="$(cat "$pf")"
+  [ -n "$tok" ] || continue  # 空串 grep -qF 恒命中＝假报（GLM 守卫同纪律）
+  if grep -rqF -- "$tok" "$OUT" 2>/dev/null; then
+    echo "[verify] FAIL mock token 泄入归档产物（$pf）——清除后重跑" >&2
+    exit 3
+  fi
+done
+
+# Req: F407 零 v3 请求守卫：归档账本的 http 行不得出现 v3 存量端点
+#（/cred_for_sid、/gate_deny、/v3/tools）——只打账本行，禁源文本 grep
+#（cred_for_sid 字面量存于 mock/脚本注释，源 grep 必假阳）。
+if grep -rhE '"kind": "http".*"path": "/(cred_for_sid|gate_deny|v3/tools)"' \
+    "$OUT" --include=mock-agorad.jsonl 2>/dev/null | grep -q .; then
+  echo "[verify] FAIL 归档账本出现 v3 存量端点请求——shim 已切 v4 面不应回触" >&2
+  exit 3
+fi
+
 declare -A LINE
-for r in "${RESULTS[@]}"; do LINE["${r:1:1}"]="$r"; done
+for r in "${RESULTS[@]}"; do LINE["${r%%:*}"]="$r"; done
+KEYS=(V1 V2 V3 V4 V5 V6 V7 BIND RACE APPR REBIND)
 # 块重定向会先截断目标文件——续行源必须先读进内存（C 册 2026-12-10 实证）
 OLD_VERIFY="$(cat "$SHIM/VERIFY.md" 2>/dev/null || true)"
 {
-  echo "# F189 容器级验证结论（Req: F189）"
+  echo "# F189/F407 容器级验证结论（Req: F189/F407）"
   echo
-  echo "由 pi-shim/verify.sh 生成（容器内真实 pi RPC 会话＋GLM 动力＋真 agora_mcp.py＋mock-agorad 四端点）。"
+  echo "由 pi-shim/verify.sh 生成（容器内真实 pi RPC 会话＋GLM 动力＋真 agora_mcp_v4.py＋mock-agorad v4 面＋mockctl 控制面）。"
   echo "复跑：cd pi-shim && ./verify.sh（证据归档 pi-shim/verify-out/<phase>/；子集复跑时未列相位沿用上次归档结论）。"
   echo "生成时间：$(date '+%F %T')（宿主）"
   echo
-  for p in 1 2 3 4 5 6 7; do
+  for p in "${KEYS[@]}"; do
     if [ -n "${LINE[$p]:-}" ]; then
       echo "${LINE[$p]}"
     else
-      printf '%s\n' "$OLD_VERIFY" | grep -h "^V$p:" || true
+      printf '%s\n' "$OLD_VERIFY" | grep -h "^$p:" || true
     fi
   done
 } > "$SHIM/VERIFY.md"
 
 for r in "${RESULTS[@]}"; do echo "$r"; done
-if grep -qE '^V[1-7]: FAIL' "$SHIM/VERIFY.md"; then exit 1; fi
+if grep -qE '^(V[1-7]|BIND|RACE|APPR|REBIND): FAIL' "$SHIM/VERIFY.md"; then exit 1; fi
 exit 0

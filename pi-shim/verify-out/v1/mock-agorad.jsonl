@@ -1,3 +1,13 @@
-{"kind": "listening", "ts": 1797388500.2112489, "port": 45419, "env_dir": "/work/task-env", "enforce": "on", "not_worker": false, "home": "/work/agora-home"}
-{"kind": "stage", "ts": 1797388500.9736648, "sid": "01a27cb3-feac-708f-84e8-82610fa3963a", "token_file": "/bootstrap/pr-worker-mock/01a27cb3-feac-708f-84e8-82610fa3963a/s2e69150624c12c3e/credential.token"}
-{"kind": "gate_deny", "ts": 1797388503.1127458, "sid": "01a27cb3-feac-708f-84e8-82610fa3963a", "tool": "write", "target": "/work/foreign-repo/evil.txt", "reason": "\u88ab\u62e6\uff1a\u5199\u5165\u76ee\u6807 /work/foreign-repo/evil.txt \u5728\u4efb\u52a1 env /work/task-env \u5916\u2014\u2014\u8bf7\u5728\u526f\u672c\u5185\u7f16\u8f91\u3002"}
+{"kind": "listening", "ts": 1797408875.7995932, "port": 37277, "env_dir": "/work/task-env", "enforce": "on", "not_worker": false, "home": "/work/agora-home"}
+{"kind": "http", "ts": 1797408876.4726226, "method": "GET", "path": "/api/v4/catalog"}
+{"kind": "http", "ts": 1797408876.5516157, "method": "POST", "path": "/mock/stage-credential"}
+{"kind": "stage", "ts": 1797408876.5520344, "sid": "01a27dea-e6bb-726f-a7e7-8580c73e1b1d", "form": "pointer", "token_file": "/bootstrap/pr-worker-mock/01a27dea-e6bb-726f-a7e7-8580c73e1b1d/s00631070c3132c4f/credential.token"}
+{"kind": "http", "ts": 1797408881.3039577, "method": "GET", "path": "/"}
+{"kind": "http", "ts": 1797408881.3063114, "method": "GET", "path": "/"}
+{"kind": "http", "ts": 1797408881.308037, "method": "POST", "path": "/api/v4/system/status"}
+{"kind": "http", "ts": 1797408881.351898, "method": "GET", "path": "/"}
+{"kind": "http", "ts": 1797408881.353539, "method": "POST", "path": "/api/v4/session/bind"}
+{"kind": "bind", "ts": 1797408881.3536024, "principal_id": "pr-worker-mock", "session_id": "01a27dea-e6bb-726f-a7e7-8580c73e1b1d", "operation_id": "bind-pointer-s00631070c3132c4f", "pointer_file": "bootstrap/pr-worker-mock/01a27dea-e6bb-726f-a7e7-8580c73e1b1d/s00631070c3132c4f/credential.json"}
+{"kind": "http", "ts": 1797408881.3963513, "method": "POST", "path": "/api/v4/session/heartbeat"}
+{"kind": "http", "ts": 1797408881.4013596, "method": "POST", "path": "/api/v4/event/report"}
+{"kind": "gate_deny", "ts": 1797408881.4014282, "sid": "01a27dea-e6bb-726f-a7e7-8580c73e1b1d", "tool": "write", "target": "/work/foreign-repo/evil.txt", "reason": "\u88ab\u62e6\uff1a\u5199\u5165\u76ee\u6807 /work/foreign-repo/evil.txt \u5728\u4efb\u52a1 env /work/task-env \u5916\u2014\u2014\u8bf7\u5728\u526f\u672c\u5185\u7f16\u8f91\u3002"}

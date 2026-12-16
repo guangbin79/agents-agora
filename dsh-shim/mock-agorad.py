@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """mock-agorad（Req: F182/F189→F399 v4 面）——容器级验证用的隔离可控 agorad 模拟面。
 
-v4 面（对齐真实 agorad 的 shim/壳消费面；Req: F406 账本与审批桩补齐）：
-  GET  /api/v4/catalog → 最小目录（message.pull＋approval 三动作——附牌证据面
-       与审批桩直调专用；真目录由 agorad.api.catalog 单源，fixture 不复刻全量）
+v4 面（对齐真实 agorad 的 shim/壳消费面；Req: F406 账本与审批桩补齐，
+F407 task.complete 目录项）：
+  GET  /api/v4/catalog → 最小目录（message.pull＋approval 三动作＋task.
+       complete——附牌证据面与审批桩/完成链路直调专用；真目录由
+       agorad.api.catalog 单源，fixture 不复刻全量）
   POST /api/v4/system.status （Bearer root）→ {ok,result.enforce.value}
        enforce 旗经控制文件 <home>/mockctl/enforce_on 热切换（verify 两轮切换用）
   POST /api/v4/session/heartbeat （Bearer root/worker）→ {ok,...}（插件 boot 解析
@@ -168,6 +170,17 @@ class Handler(BaseHTTPRequestHandler):
                      "spec": {"type": "object"}},
                      "required": ["approval_id", "expected_version",
                                   "task_id", "spec"]}},
+                {"resource": "task", "action": "complete", "entry": "task",
+                 "mutation": True, "telemetry": False,
+                 "request_schema": {"properties": {
+                     "task_id": {"type": "string"},
+                     "expected_version": {"type": "number"},
+                     "result": {"type": "object"}},
+                     "required": ["task_id", "expected_version",
+                                  "result"]}},  # Req: F407 verify_only 完成面
+                # （worker 侧完成链路：result={kind:"out_of_band",reference} 仅
+                # verify_only；mutation 动作壳面强检 operation_id 由调用方携；
+                # 落账走下方 /api/v4/ 通用转发桩 kind=tool）
             ]})
             return
         if self.path == "/v3/tools":  # Req: F277 存量（v3 壳面，shim 已切 v4 不再触）

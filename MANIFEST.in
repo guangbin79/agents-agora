@@ -9,4 +9,6 @@ prune agora-plugin/tests
 include agora-plugin/tests/httpstub.ts
 include dsh-shim/agora-shim.ts
 include dsh-shim/cordis.worker.yml
+include pi-shim/agora-pi-shim.ts
+include pi-shim/pi-shim-core.ts
 recursive-include skills *

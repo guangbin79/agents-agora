@@ -1,4 +1,14 @@
-{"kind": "listening", "ts": 1797388523.390639, "port": 36879, "env_dir": "/work/task-env", "enforce": "on", "not_worker": false, "home": "/work/agora-home"}
-mock-agorad on 127.0.0.1:36879 home=/work/agora-home
-{"kind": "stage", "ts": 1797388524.1553402, "sid": "01a27cb4-5930-7138-a5e8-82a5df248a33", "token_file": "/bootstrap/pr-worker-mock/01a27cb4-5930-7138-a5e8-82a5df248a33/s5420b63598352530/credential.token"}
-{"kind": "tool", "ts": 1797388525.6823056, "tool": "message.pull", "x_agora_token": "mock-worker-82f2a307add25b7d", "x_agora_sid": "01a27cb4-5930-7138-a5e8-82a5df248a33", "token_ok": true}
+{"kind": "listening", "ts": 1797408924.7118378, "port": 41453, "env_dir": "/work/task-env", "enforce": "on", "not_worker": false, "home": "/work/agora-home"}
+mock-agorad on 127.0.0.1:41453 home=/work/agora-home
+{"kind": "http", "ts": 1797408925.356435, "method": "GET", "path": "/api/v4/catalog"}
+{"kind": "http", "ts": 1797408925.4850051, "method": "POST", "path": "/mock/stage-credential"}
+{"kind": "stage", "ts": 1797408925.4854715, "sid": "01a27deb-a5c3-77c8-8e6c-d5f4e926e7b6", "form": "pointer", "token_file": "/bootstrap/pr-worker-mock/01a27deb-a5c3-77c8-8e6c-d5f4e926e7b6/s0059593e4b7fcc17/credential.token"}
+{"kind": "http", "ts": 1797408929.8466399, "method": "GET", "path": "/"}
+{"kind": "http", "ts": 1797408929.847785, "method": "GET", "path": "/"}
+{"kind": "http", "ts": 1797408929.849035, "method": "POST", "path": "/api/v4/session/bind"}
+{"kind": "bind", "ts": 1797408929.8490748, "principal_id": "pr-worker-mock", "session_id": "01a27deb-a5c3-77c8-8e6c-d5f4e926e7b6", "operation_id": "bind-pointer-s0059593e4b7fcc17", "pointer_file": "bootstrap/pr-worker-mock/01a27deb-a5c3-77c8-8e6c-d5f4e926e7b6/s0059593e4b7fcc17/credential.json"}
+{"kind": "http", "ts": 1797408929.890085, "method": "POST", "path": "/api/v4/session/heartbeat"}
+{"kind": "http", "ts": 1797408929.8914385, "method": "POST", "path": "/api/v4/session/heartbeat"}
+{"kind": "http", "ts": 1797408929.8918676, "method": "GET", "path": "/api/v4/catalog"}
+{"kind": "http", "ts": 1797408929.8927865, "method": "POST", "path": "/api/v4/message/pull"}
+{"kind": "tool", "ts": 1797408929.8928478, "tool": "message.pull", "token_role": "worker", "x_agora_sid": "01a27deb-a5c3-77c8-8e6c-d5f4e926e7b6", "token_ok": true}

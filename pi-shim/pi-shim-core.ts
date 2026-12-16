@@ -31,7 +31,8 @@ import {
   type LiftResult,
 } from "../agora-plugin/core/lift.ts"
 import {
-  getCredential, resolveCredential, readRootCredential, type PullResult,
+  getCredential, resolveCredential, readRootCredential, heartbeatOnce,
+  type PullResult,
 } from "../agora-plugin/core/cred.ts"
 import { reportDeny } from "../agora-plugin/core/audit.ts"
 import {
@@ -201,6 +202,10 @@ export default function (pi: PiApi): void {
       // -32001 安全向，与 opencode 版同口径）。
       if (ownAgora && cred?.token) {
         input._meta = { agora: { token: cred.token, session_id: sid } }
+        // heartbeat（Req: F407）：附牌点 fire-and-forget，与 index.ts:180/dsh
+        // shim 同式——worker 牌才发（root session=None 发了必 401）；客户端
+        // ~5s 节流与败态静默口径不变。
+        if (lift?.ok && cred.role === "worker") heartbeatOnce(lift.port, cred)
       }
 
       // 判定链：逐目标判（pi edit 单 path 单目标；read/bash 同名直通核心语义）。

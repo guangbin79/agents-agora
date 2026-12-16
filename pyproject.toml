@@ -47,6 +47,10 @@ include = ["agorad*"]
     "dsh-shim/agora-shim.ts",
     "dsh-shim/cordis.worker.yml",
 ]  # Req: F406 容器载荷入打包（patch 挂载点＋shim 源；../agora-plugin/core 布局随装可解析）
+"share/agents-agora/pi-shim" = [
+    "pi-shim/agora-pi-shim.ts",
+    "pi-shim/pi-shim-core.ts",
+]  # Req: F407 容器载荷入打包（shim 入口钉点＋判定本体；../agora-plugin/core 布局随装可解析）
 "share/agents-agora/skills/agora-dispatch" = ["skills/agora-dispatch/SKILL.md"]
 "share/agents-agora/skills/agora-dispatch-gate" = ["skills/agora-dispatch-gate/SKILL.md"]  # Req: F297 补装第三技能
 "share/agents-agora/skills/agora-ops" = ["skills/agora-ops/SKILL.md"]

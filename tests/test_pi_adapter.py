@@ -259,6 +259,15 @@ class TestPiAdapter(unittest.TestCase):
             self.assertTrue(any(f"/agent/{f}" in m for m in pinned), f)
         self.assertEqual(self._proc().env["GLM_API_KEY"], "test-key")
 
+    def test_create_argv_carries_worker_env_gate(self):  # Req: F407
+        """容器 worker 环境闸（dsh 同款）：docker argv 携 -e AGORA_WORKER=1——
+        容器只读挂 AGORA_HOME 可达生产 root.json（提权洞面），pi 容器 worker
+        侧必须禁 root 回退（cred.ts 闸由 Task 9 落地，此处钉 argv 供给面）。"""
+        self.pi.create(str(self.env_dir), "boot")
+        argv = self._proc().argv
+        self.assertIn("AGORA_WORKER=1", argv)
+        self.assertEqual(argv[argv.index("AGORA_WORKER=1") - 1], "-e")
+
     def test_pi_home_seed_and_tamper_overwrite(self):
         """四件预置（mk 形态）＋逐次重播种（W-1 补注：pi-home 经
         /work/task-env 路径可写——篡改不跨 spawn 存活）。"""

@@ -116,6 +116,17 @@ class PyprojectContractTest(unittest.TestCase):
             self.assertIn(f'"{path}"', self.text)
             self.assertIn(f"include {path}", mf)
 
+    def test_pi_shim_packaged(self):  # Req: F407
+        """pi-shim 容器载荷入打包面（pyproject 数据清单＋MANIFEST.in sdist
+        同源双锁，dsh 同款）：shim 入口（agorad/access/pi.py 钉 /work/repo/
+        pi-shim/agora-pi-shim.ts）＋判定本体 pi-shim-core.ts（相对导入
+        ../agora-plugin/core/* 同布局可解析）。防装包后容器 worker 必断的
+        打包盲点。"""
+        mf = (REPO / "MANIFEST.in").read_text(encoding="utf-8")
+        for path in ("pi-shim/agora-pi-shim.ts", "pi-shim/pi-shim-core.ts"):
+            self.assertIn(f'"{path}"', self.text)
+            self.assertIn(f"include {path}", mf)
+
     def test_version_attr(self):
         self.assertIn('attr = "agorad.main._VERSION"', self.text)
 
