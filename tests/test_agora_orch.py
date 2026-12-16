@@ -325,14 +325,31 @@ class TestContentConversion(unittest.TestCase):
         rels = agora.upsert_relations(rels, [("alpha", "依赖", "beta", "要用产物")])
         self.assertEqual([r["type"] for r in rels], ["after"])  # 同对只留新行
         self.assertEqual(agora._rel_pair(rels[0]), frozenset(("alpha", "beta")))
-        rels = agora.upsert_relations(rels, [("alpha", "依赖", "beta", "要用产物"),
+        rels = agora.upsert_relations(rels, [("alpha", "独立", "beta", "改判"),
                                              ("beta", "串行", "gamma", "x"),
-                                             ("beta", "串行", "gamma", "x")])
-        self.assertEqual(len([r for r in rels if r["type"] == "serial"]), 1)  # 批量行间去重（评审环 B2）
+                                             ("beta", "串行", "gamma", "x2")])
+        self.assertEqual(len(rels), 2)  # 批内同对后行胜（跨 kind 亦替换，ocr R2）
+        self.assertEqual(agora._rel_pair(rels[1]), frozenset(("beta", "gamma")))
         self.assertEqual(agora._note_item("2026-12-16 10:00 裁决 | 采纳"),
                          {"type": "裁决", "text": "2026-12-16 10:00 采纳"})
         self.assertEqual(agora._note_item("无戳行"),
                          {"type": "记", "text": "无戳行"})
+
+    def test_apply_closure_preview(self):  # Req: F401（ocr R2：dry-run 同检 strict 闭包）
+        content = {"tasks": [
+            {"label": "a", "goal": "g", "title": "a", "execution": {},
+             "verify": {}, "delivery": {}, "group": "R1"},
+            {"label": "b", "goal": "g", "title": "b",
+             "execution": {"after": "a"}, "verify": {}, "delivery": {},
+             "group": "R1"}],
+            "goals": [], "relations": [], "regress": [], "notes": []}
+        row = {"content": content, "application": None}
+        rows = agora.apply_plan_rows(row, ["a", "b"])
+        self.assertEqual([r["label"] for r in rows], ["a", "b"])
+        with self.assertRaises(agora.Fail) as cm:
+            agora.apply_plan_rows(row, ["b"])  # only 未封祖先＝服务端同拒
+        self.assertIn("after 祖先", str(cm.exception))
+        self.assertEqual(agora.apply_plan_rows(row, None)[0]["label"], "a")
 
 
 class TestWriteCli(unittest.TestCase):
@@ -1197,6 +1214,8 @@ class TestOrchOnline(unittest.TestCase):
         p = run_cli4(["apply", pid, "--only", "ghost"])
         self.assertEqual((p.returncode, "plan 内无此 task label" in p.stderr),
                          (2, True))
+        p = run_cli4(["apply", pid, "--only", "gamma"])  # 未封 after 祖先
+        self.assertEqual((p.returncode, "after 祖先" in p.stderr), (2, True))
 
     def test_apply_only_subset_creates_missing(self):  # Req: F401
         dirs = self._seed_page_dirs()

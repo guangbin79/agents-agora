@@ -397,7 +397,6 @@ _THIN_VERBS = (
     ("system.set_enforce", "system", "set_enforce", True, "system",
      ("on:bool",), ()),
 )
-_THIN_BY_NAME = {v[0]: v for v in _THIN_VERBS}
 
 
 def _bool_of(text, what):
@@ -452,7 +451,11 @@ def run_thin(a):
             v = _json_of(v, base)
         params[base] = v
     if name == "wiki.write":  # content 旗标或 stdin；create 模式零版本豁免
+        if getattr(a, "from_", None) not in (None, "-"):
+            raise Fail("--from 仅支持 -（stdin）")
         if getattr(a, "from_", None) == "-":
+            if "content" in params:
+                raise Fail("--content 与 --from - 互斥（二选一）")
             params["content"] = sys.stdin.read()
         if "content" not in params:
             raise Fail("wiki.write 须 --content 或 --from -")
@@ -938,19 +941,14 @@ def _rel_row(kind, x, y, why):
 
 def upsert_relations(relations, rows):
     """结构化关系 upsert（F401 纯函数，upsert_relation 的 plan 面替身）：
-    content 现值＋CLI 行列表，同无序对只留新行（新行替换旧行）；批量行
-    间去重（完全同形行只留一条——服务端仅 after 查重复边）。"""
-    new = [_rel_row(k, x, y, w) for x, k, y, w in rows]
-    drop = {_rel_pair(r) for r in new}
-    kept = [r for r in relations if _rel_pair(r) not in drop]
-    out, seen = kept, {json.dumps(r, sort_keys=True, ensure_ascii=False)
-                       for r in kept}
-    for r in new:
-        k = json.dumps(r, sort_keys=True, ensure_ascii=False)
-        if k not in seen:
-            seen.add(k)
-            out.append(r)
-    return out
+    content 现值＋CLI 行列表，同无序对只留一行（批内后行胜——镜像 wiki
+    替换语义与 lint E13 单行纪律；ocr R2：跨 kind 同对亦替换）。"""
+    new = {}
+    for x, k, y, w in rows:
+        r = _rel_row(k, x, y, w)
+        new[_rel_pair(r)] = r  # 同对后行胜
+    kept = [r for r in relations if _rel_pair(r) not in new]
+    return kept + list(new.values())
 
 
 def _note_item(line):
@@ -1337,9 +1335,8 @@ def _render_waves(m):
     return "\n".join(lines)
 
 
-def render_plan(m, cls_map=None):
-    """plan 模型 → 人读四节（任务/任务对/波次/提醒）。cls_map＝doctor()
-    classification（绑定任务的判读列，取不到 None 跳过）。"""
+def render_plan(m):
+    """plan 模型 → 人读四节（任务/任务对/波次/提醒）。"""
     by = {}
     for p in m["pairs"]:
         by.setdefault(p["cls"], []).append(p)
@@ -1458,24 +1455,28 @@ def render_impact(m, sheet, label, states, cls_map=None):
     return "\n".join(out)
 
 
-def _board_states(client):
-    """task.list(view=board)＋doctor → ({tid: state}, classification)：
-    --impact 状态/判读列与容量推演共用（F401：board＝client_v4 单源）。"""
-    board = client.board()
-    states = {r["id"]: r.get("state", "") for r in board.get("items") or []}
+def _board_states(client, items=None):
+    """task.list(view=board) 全页收拢＋doctor → ({tid: state}, classification)：
+    --impact 状态/判读列与容量推演共用（all_pages 与 doctor 同口径——
+    首屏 20 截断修复，ocr R2）。"""
+    if items is None:
+        items = client.all_pages("task", "list", {"view": "board"})
+    states = {r["id"]: r.get("state", "") for r in items}
     cls_map = _doctor4(client).get("classification") or {}
     return states, cls_map
 
 
 def run_orch_plan(a):
     """agora orch plan <plan_id> [--json] [--brief] [--capacity N]
-    [--impact L]：只读联网（plan.get＋task.list(view=board)＋doctor()，
-    F401）。内容经 content_sheet 投影给既有纯函数（分类/波次/关键路径/
-    lint）；先 lint（有 error exit 1）；--brief 与 --json/--impact 互斥；
-    --impact 影响面（board 状态＋doctor 判读，不用容量）；容量缺省＝本池
-    活动数（--capacity 覆写；配额闸以服务端为准）。退出 0＝关系完备
-    （或 --impact），1＝有待处理对。"""
+    [--impact L]：只读联网（plan.get＋task.list(view=board) 全页收拢＋
+    doctor()，F401）。内容经 content_sheet 投影给既有纯函数（分类/波次/
+    关键路径/lint）；--brief 与 --json/--impact 互斥（usage 错零 I/O 先
+    拒）；--impact 影响面（board 状态＋doctor 判读，不用容量）；容量缺省
+    ＝本池活动数（--capacity 覆写；配额闸以服务端为准）。退出 0＝关系
+    完备（或 --impact），1＝有待处理对。"""
     pid = _plan_id(a.plan_id)
+    if a.brief and (a.json or a.impact):  # usage 错零 I/O 先拒（ocr R2）
+        raise Fail("--brief 与 --json/--impact 互斥")
     client = _client()
     row = _plan_get(client, pid)
     sheet = content_sheet(row["content"],
@@ -1484,12 +1485,11 @@ def run_orch_plan(a):
     if any(f["level"] == "error" for f in findings):
         print(json.dumps(findings, ensure_ascii=False) if a.json else render_findings(findings))
         return 1
-    if a.brief and (a.json or a.impact):
-        raise Fail("--brief 与 --json/--impact 互斥")
+    items = client.all_pages("task", "list", {"view": "board"})  # 全页（首屏 20 截断修复，ocr R2）
     if a.impact:  # 影响面不用容量（评审环 R1 同语义）
         if a.impact not in {t["label"] for t in sheet["tasks"]}:
             raise Fail(f"plan 内无此 task label: {a.impact}")
-        states, cls_map = _board_states(client)
+        states, cls_map = _board_states(client, items)
         m = plan_model(sheet, 0)
         if a.json:
             print(json.dumps(_impact_rows(m, sheet, a.impact, states, cls_map),
@@ -1497,8 +1497,7 @@ def run_orch_plan(a):
         else:
             print(render_impact(m, sheet, a.impact, states, cls_map))
         return 0
-    board = client.board()
-    active = pool_active({r["id"]: r for r in board.get("items") or []},
+    active = pool_active({r["id"]: r for r in items},
                          os.environ.get("OPENCODE_SESSION_ID") or "")
     capacity = max(0, a.capacity) if a.capacity is not None else active
     m = plan_model(sheet, capacity, active)
@@ -1641,11 +1640,12 @@ def run_orch_review(a):
     m = review_model(sheet, vt, time.time())
     print(json.dumps(m, ensure_ascii=False) if a.json else render_review(m))
     if a.note:
-        notes = list(row["content"].get("notes") or [])
+        fresh = _plan_get(client, pid)  # 窗收窄：重取版本与 notes 再 patch
+        notes = list(fresh["content"].get("notes") or [])
         notes.append({"type": "复盘",
                       "text": f"{time.strftime('%Y-%m-%d %H:%M')} "
                               f"{_review_summary(m)}"})
-        _plan_patch(client, pid, {"notes": notes}, row["version"])
+        _plan_patch(client, pid, {"notes": notes}, fresh["version"])
         print("复盘已记入 plan note")
     return 0
 
@@ -1741,12 +1741,26 @@ def _after_order(sheet, todo):
     return out
 
 
+def _closure_of(content):
+    """content → label → after 前驱集（server _pred_map 同源：relations.
+    after ∪ execution.after 引用；串行/独立不入）。"""
+    preds = {}
+    for r in content.get("relations") or []:
+        if r["type"] == "after":
+            preds.setdefault(r["to"], set()).add(r["from"])
+    for t in content.get("tasks") or []:
+        ref = (t.get("execution") or {}).get("after")
+        if isinstance(ref, str) and ref != t["label"]:
+            preds.setdefault(t["label"], set()).add(ref)
+    return preds
+
+
 def apply_plan_rows(row, only):
     """dry-run 纯函数（F401，零服务依赖、零 import agorad.application.plan）：
     plan.get 行＋only → 拓扑序落账清单 [{label,status,after,group,model,
     verify,paths}]。排序与 after 解析均只看「依赖」边——与 plan.apply
-    服务端解析同形（串行不入图）；after＝依赖前驱 label（已绑定投影成
-    tid——与服务端 reuse∪本 UoW 解析同形）。"""
+    服务端解析同形（串行不入图）；--only 先行 strict after 闭包同检
+    （server _closure_guard 口径：须含全部 after 祖先，无豁免）。"""
     sheet = content_sheet(row["content"],
                           (row.get("application") or {}).get("task_map"))
     tids = {t["label"]: t["tid"] for t in sheet["tasks"]}
@@ -1755,13 +1769,24 @@ def apply_plan_rows(row, only):
     bad = [x for x in scope if x not in labels]
     if bad:
         raise Fail(f"plan 内无此 task label: {', '.join(bad)}")
+    preds = _closure_of(row["content"])  # strict 闭包同检（ocr R2）
+    seen, stack = set(), list(scope)
+    while stack:
+        for p in preds.get(stack.pop(), ()):
+            if p not in seen:
+                seen.add(p)
+                stack.append(p)
+    missing = sorted(seen - set(scope))
+    if missing:
+        raise Fail(f"--only 未对 after 祖先封闭: {missing}"
+                   "（服务端 plan.apply 亦拒；前驱已在 plan 的计入范围）")
     todo = [lb for lb in scope if not tids[lb]]
     order = _after_order(sheet, todo)
     rows = []
     for lb in order:
         t = next(x for x in sheet["tasks"] if x["label"] == lb)
         p = intended_after(sheet, lb)
-        rows.append({"label": lb, "status": "已绑定" if tids[lb] else "新建",
+        rows.append({"label": lb, "status": "新建",
                      "after": (tids.get(p) or p or "") if p else "",
                      "group": t["repo"], "model": t["model"],
                      "verify": t["verify"], "paths": t["paths"]})

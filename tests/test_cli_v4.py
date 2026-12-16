@@ -871,7 +871,10 @@ class TestThinVerbs(unittest.TestCase):
         boom = _FakeClient([])
         import unittest.mock as mock
         cases = (["task.complete", "ag-1", "--result", "not-json"],
-                 ["wiki.write", "notes/x.md", "replace"])
+                 ["wiki.write", "notes/x.md", "replace"],
+                 ["wiki.write", "notes/x.md", "replace", "--from", "x"],
+                 ["wiki.write", "notes/x.md", "replace",
+                  "--content", "x", "--from", "-"])
         for argv in cases:
             with self.subTest(argv=argv[0]):
                 with mock.patch.object(agora, "_client",
