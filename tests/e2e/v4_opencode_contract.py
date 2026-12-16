@@ -736,6 +736,17 @@ def main():
               "C12 MCP 坏牌错误帧（fail-closed） # Req: F403")
     finally:
         cleanup(serve_name, ad_name, tids, sids)
+        # 归档必须在 finally 内（ocr R3-1）：die/ClientV4Error/C8 assert 的
+        # 崩溃路径穿 finally——归档在 try 后只有正常路径可达，恰好漏掉
+        # 最需要证据的崩溃路径；cleanup 只杀进程不删日志，先后无碍。
+        o = REPO / "tests/e2e/v4_e2e_out" / f"v4ct-{STAMP}"
+        o.mkdir(parents=True, exist_ok=True)
+        for p in (SBX / "serve.log", SBX / "agorad.log",
+                  SBX / "data/opencode/log/opencode.log"):
+            try:
+                (o / p.name).write_text(p.read_text(errors="replace"))
+            except OSError:
+                pass
 
     # ---- 残留断言（进程净；本仓无落盘）----
     pids = []
@@ -763,16 +774,6 @@ def main():
     else:
         note(f"FAIL 残留：本仓落盘 {stray}")
         FAILS.append("残留本仓")
-    # 模型相证据随提交入库（dsh-shim/verify.sh archive 同款）——绿/红都留；
-    # 须先于沙箱清理拷出（rmtree 后读面即空——run1 实证）
-    o = REPO / "tests/e2e/v4_e2e_out" / f"v4ct-{STAMP}"
-    o.mkdir(parents=True, exist_ok=True)
-    for p in (SBX / "serve.log", SBX / "agorad.log",
-              SBX / "data/opencode/log/opencode.log"):
-        try:
-            (o / p.name).write_text(p.read_text(errors="replace"))
-        except OSError:
-            pass
     if FAILS:
         note(f"非绿保留现场：{SBX}")
     else:

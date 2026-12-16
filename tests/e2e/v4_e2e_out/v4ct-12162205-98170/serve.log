@@ -1,0 +1,23 @@
+server listening on http://127.0.0.1:39093
+[agora-plugin] tool=execute sid=ses_d80d420f9ffev18AumivuNd8ut cred=miss pull=- enforce=false
+[agora-plugin] tool=execute sid=ses_d80d420f9ffev18AumivuNd8ut cred=miss pull=- enforce=false
+[agora-plugin] tool=execute sid=ses_d80d420f9ffev18AumivuNd8ut cred=miss pull=- enforce=false
+[agora-plugin] tool=agora_task_get sid=ses_d80d420f9ffev18AumivuNd8ut cred=resolved pull=worker enforce=false
+[agora-plugin] tool=execute sid=ses_d80d420f9ffev18AumivuNd8ut cred=cache pull=- enforce=false
+[agora-plugin] tool=agora_task_start sid=ses_d80d420f9ffev18AumivuNd8ut cred=cache pull=- enforce=false
+[agora-plugin] tool=write sid=ses_d80d420f9ffev18AumivuNd8ut cred=cache pull=- enforce=true
+[agora-plugin] tool=execute sid=ses_d80d420f9ffev18AumivuNd8ut cred=cache pull=- enforce=false
+[agora-plugin] tool=agora_message_create sid=ses_d80d420f9ffev18AumivuNd8ut cred=cache pull=- enforce=false
+[agora-plugin] tool=execute sid=ses_d80d420f9ffev18AumivuNd8ut cred=cache pull=- enforce=false
+[agora-plugin] tool=agora_message_create sid=ses_d80d420f9ffev18AumivuNd8ut cred=cache pull=- enforce=false
+[agora-plugin] tool=execute sid=ses_d80d420f9ffev18AumivuNd8ut cred=cache pull=- enforce=false
+[agora-plugin] tool=agora_message_create sid=ses_d80d420f9ffev18AumivuNd8ut cred=cache pull=- enforce=false
+received SIGTERM again during shutdown; exiting. Still pending:
+  25.8s  child 98648 running: python3 /home/guangbin/agents-agora__wt-ag-18200e-guangbin-Feng7000-833330af__121613431ocj/agora_mcp_v4.py
+  25.8s  child 98653 running: python3 /home/guangbin/agents-agora__wt-ag-18200e-guangbin-Feng7000-833330af__121613431ocj/agora_mcp_v4.py
+  0.6s  child 101568 running: python3 /home/guangbin/agents-agora__wt-ag-18200e-guangbin-Feng7000-833330af__121613431ocj/agora_mcp_v4.py
+  0.0s  layer @opencode/Worktree releasing
+  0.0s  layer @opencode/example/LocationServiceMap releasing
+  0.0s  layer plugin-supervisor releasing
+  0.0s  layer plugin-supervisor releasing
+  0.0s  layer plugin-supervisor releasing
