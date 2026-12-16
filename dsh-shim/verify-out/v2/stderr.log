@@ -3,5 +3,5 @@
 [agora-dsh] shadow mcp__agora__approval_get registered
 [agora-dsh] shadow mcp__agora__approval_check registered
 [agora-dsh] shadow mcp__agora__message_pull registered
-[agora-dsh] tool=mcp__agora__message_pull sid=session-3c29cf6b-fba5-4ea5-b847-8d75955f0a0e cred=cache pull=worker enforce=false
-[agora-dsh] tool=write sid=session-3c29cf6b-fba5-4ea5-b847-8d75955f0a0e cred=cache pull=- enforce=false
+[agora-dsh] tool=mcp__agora__message_pull sid=session-236e4250-92cc-4cda-a341-1793aa2d3534 cred=cache pull=worker enforce=false
+[agora-dsh] tool=write sid=session-236e4250-92cc-4cda-a341-1793aa2d3534 cred=cache pull=- enforce=false

@@ -68,12 +68,19 @@ function targetsOf(args: unknown): string[] {
  * 已解析的 worker 牌 → root.json 恰五键 descriptor（宿主会话路径；AGORA_WORKER=1
  * 的容器 worker 禁落 root 面——暂存 home 本就无 root.json，闸使其显式）。
  * 不可达/坏信封一律 true＝默认拒（安全向）。 */
+/** 牌优先级（Req: F409）：本 sid 已解析 worker 牌 → 宿主 root 牌（容器
+ * AGORA_WORKER=1 禁 root 回退）；无牌 null＝调用方默认拒。 */
+function enforceTokenOf(sid: string): string | null {
+  const w = getCredential(sid)
+  if (w?.role === "worker" && w.token) return w.token
+  if (process.env.AGORA_WORKER === "1") return null
+  return readRootCredential()?.token ?? null
+}
+
 async function pullEnforce(sid: string): Promise<boolean> {
   const lift = await ensureOnce()
   if (!lift.ok) return true
-  const w = getCredential(sid)
-  const token = (w?.role === "worker" && w.token) ? w.token
-    : (process.env.AGORA_WORKER === "1" ? null : readRootCredential()?.token ?? null)
+  const token = enforceTokenOf(sid)
   if (!token) return true
   const r = await v4Call(lift.port, "system", "status", {}, { token })
   if (r === null || r.ok === false) return true

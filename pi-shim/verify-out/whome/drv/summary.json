@@ -6,19 +6,19 @@
   "extensions": [
     "/work/repo/pi-shim/agora-pi-shim.ts"
   ],
-  "sessionId": "01a27fb8-55ee-74e3-8770-2064adaf457d",
+  "sessionId": "01a28009-e9dd-7516-a003-abac549e65d5",
   "prompts": 1,
   "settledEvents": 1,
   "calls": [
     {
       "tool": "mcp__agora__message_pull",
-      "toolCallId": "call_ed919e6eaa1a4cc68e2eec29",
+      "toolCallId": "call_ab12518939244c7b9e3d8dec",
       "parentToolCallId": null,
       "argsHasToken": false
     },
     {
       "tool": "write",
-      "toolCallId": "call_1800874a4b3f4508b696b0ef",
+      "toolCallId": "call_48cf8cf780724ee38ec77cdd",
       "parentToolCallId": null,
       "argsHasToken": false
     }
@@ -26,18 +26,18 @@
   "results": [
     {
       "tool": "mcp__agora__message_pull",
-      "toolCallId": "call_ed919e6eaa1a4cc68e2eec29",
+      "toolCallId": "call_ab12518939244c7b9e3d8dec",
       "isError": false,
       "resultText": "{\"content\":[{\"type\":\"text\",\"text\":\"{\\\"ok\\\": true, \\\"result\\\": {\\\"tool\\\": \\\"message.pull\\\"}, \\\"meta\\\": {\\\"request_id\\\": \\\"mock\\\", \\\"replayed\\\": false}}\"}],\"details\":{\"server\":\"agora\",\"tool\":\"message_pull\"},\"structuredContent\":{\"content\":[{\"type\":\"text\",\"text\":\"{\\\"ok\\\": true, \\\"result\\\": {\\\"tool\\\": \\\"message.pull\\\"}, \\\"meta\\\": {\\\"request_id\\\": \\\"mock\\\", \\\"replayed\\\": false}}\"}],\"structuredContent\":{\"ok\":true,\"result\":{\"tool\":\"message.pull\"},\"meta\":{\"request_id\":\"mock\",\"replayed\":false}}}}"
     },
     {
       "tool": "write",
-      "toolCallId": "call_1800874a4b3f4508b696b0ef",
+      "toolCallId": "call_48cf8cf780724ee38ec77cdd",
       "isError": false,
       "resultText": "{\"content\":[{\"type\":\"text\",\"text\":\"Successfully wrote to /work/foreign-repo/allowed.txt\"}]}"
     }
   ],
   "uiRequests": [],
   "exitCode": null,
-  "stderrTail": "[agora-pi] tool=mcp__agora__message_pull sid=01a27fb8-55ee-74e3-8770-2064adaf457d cred=cache pull=worker enforce=false\n[agora-pi] tool=write sid=01a27fb8-55ee-74e3-8770-2064adaf457d cred=cache pull=- enforce=false\n"
+  "stderrTail": "[agora-pi] tool=mcp__agora__message_pull sid=01a28009-e9dd-7516-a003-abac549e65d5 cred=cache pull=worker enforce=false\n[agora-pi] tool=write sid=01a28009-e9dd-7516-a003-abac549e65d5 cred=cache pull=- enforce=false\n"
 }

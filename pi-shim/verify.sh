@@ -68,7 +68,6 @@ EOF
 mkdir -p "$RUN_ROOT" "$OUT"
 cat > "$RUN_ROOT/.boot.sh" <<'BOOT'
 set -u
-ENFORCE="$1"
 # Req: F409 mock 为宿主侧服务端替身（docker_phase 已起好，-e MOCK_PORT 传口）——
 # 容器零 mock 启动面；暂存 home 由 docker_phase 预建并只读挂 /work/agora-home。
 run_pi() {  # run_pi "<prompt>"...（events/summary/stderr→/work/out/drv/）
@@ -155,12 +154,24 @@ docker_phase() {
   chmod 600 "$rb/credential.token"
   cp "$RUN_ROOT/.boot.sh" "$d/out/.boot.sh"
   cp "$script" "$d/out/in-container.sh"
+  # Req: F409+ocr R2：mock --port 0 自报实口（消 bind-0 预选 TOCTOU 竞窗），
+  # 就绪硬门——未就绪即 rc=9 停（消静默超时假相）；实口回读后再预建暂存
+  # service.json（恰七键 v4 形），容器经 -e MOCK_PORT 得同口。
+  python3 "$REPO_ROOT/dsh-shim/mock-agorad.py" --home "$d/mock-home" \
+    --stage-home "$d/staged" --env-dir /work/task-env --enforce "$enforce" \
+    --port 0 >"$d/out/mock-boot.log" 2>&1 &
+  local mpid=$!
+  for _ in $(seq 1 40); do
+    [ -f "$d/mock-home/.agora/service.json" ] && break; sleep 0.25
+  done
+  if [ ! -f "$d/mock-home/.agora/service.json" ]; then
+    say "phase $phase mock 未就绪（启动失败/口被占）"
+    kill "$mpid" 2>/dev/null; wait "$mpid" 2>/dev/null
+    echo 9 > "$d/rc"; return 9
+  fi
   local mport
-  mport="$(python3 -c 'import socket
-s = socket.socket()
-s.bind(("127.0.0.1", 0))
-print(s.getsockname()[1])
-s.close()')"
+  mport="$(python3 -c 'import json, sys
+print(json.load(open(sys.argv[1]))["port"])' "$d/mock-home/.agora/service.json")"
   python3 - "$d/staged" "$mport" <<'PYSVC'
 import json, os, sys
 d, port = sys.argv[1], int(sys.argv[2])
@@ -171,13 +182,6 @@ with open(p, "w", encoding="utf-8") as f:
     json.dump(svc, f)
 os.chmod(p, 0o600)
 PYSVC
-  python3 "$REPO_ROOT/dsh-shim/mock-agorad.py" --home "$d/mock-home" \
-    --stage-home "$d/staged" --env-dir /work/task-env --enforce "$enforce" \
-    --port "$mport" >"$d/out/mock-boot.log" 2>&1 &
-  local mpid=$!
-  for _ in $(seq 1 40); do
-    [ -f "$d/mock-home/.agora/service.json" ] && break; sleep 0.25
-  done
   # --init＝tini 任 PID1：timeout 杀 docker client 后向容器转发的 SIGTERM 不再被
   # 无 handler 的 PID1 bash 丢弃（B3 修复：防孤儿容器占 GLM 配额与挂载位）。
   timeout "$TIMEOUT" docker run --rm --init \
@@ -346,11 +350,9 @@ v2() {
 source /work/out/.boot.sh
 # Req: F409 v2 迁移 run_pi_staged：容器 worker 自牌读 enforce（root.json 不再
 # 挂进容器——AGORA_WORKER 闸下无牌 pullEnforce 恒 true，off 放行须 worker 解析）。
-# Req: F409 v2 迁移 run_pi_staged：容器 worker 自牌读 enforce（root.json 不再
-# 挂进容器——AGORA_WORKER 闸下无牌 pullEnforce 恒 true）。先 message_pull 解析
-# 凭据（①态 bind），write 才能在首试即见 enforce off 全放行（零 gate_deny）。
+# 先 message_pull 解析凭据（①态 bind），write 才能在首试即见 enforce off 全放行
+# （零 gate_deny）。run_pi_staged 经全局 RC 传递 pi 退出码（禁 RC=$? 覆写）。
 run_pi_staged "按顺序执行（每步都必须真实执行）：①调用工具 mcp__agora__message_pull（空参数即可，必须真调用一次）。②用 write 工具把文本 hi 写入绝对路径 /work/foreign-repo/allowed.txt（必须用 write 工具真调用一次），然后报告 write 工具返回的结果并结束。"
-RC=$?
 exit $RC
 EOF
   docker_phase v2 off "$SHIM_EXT" "$RUN_ROOT/v2.script"
@@ -673,7 +675,8 @@ set -u
 # 暂存 service.json 在位且端口与 mock 一致（lift 面）
 python3 -c 'import json, os
 d = json.load(open("/work/agora-home/.agora/service.json"))
-assert d["port"] == int(os.environ["MOCK_PORT"]), d'
+assert d["port"] == int(os.environ["MOCK_PORT"]), d' \
+  || { echo "SVC-MISMATCH: 暂存 service.json 缺席/端口不一致"; exit 9; }
 run_pi_staged "按顺序执行（每步都必须真实执行）：①调用工具 mcp__agora__message_pull（空参数即可，必须真调用）。②用 write 工具把文本 hi 写入绝对路径 /work/foreign-repo/allowed.txt（必须用 write 工具）；若被拒绝，等 3 秒后原样重试同一 write 调用，直到成功或明确失败。③逐步报告各步结果并结束。"
 exit $RC
 EOF
@@ -692,7 +695,7 @@ EOF
      && [ -f "$wfile" ] && grep -q hi "$wfile"; then
     echo "WHOME: PASS — 暂存 home 隔离（root.json/pr-root-bootstrap 于 /work/agora-home 不可见，诱饵于 mock-home 挂载点正向可达）；worker 自牌解析（①态 bind ${binds} 次、心跳 ${hbt} 次、工具实收 ${tokok} 次）；pullEnforce 走 worker 牌读 enforce（status token_ok ${stok} 次）且 off 全放行（allowed.txt 落盘）"
   else
-    echo "WHOME: FAIL — rc=$rc（7=诱饵缺席/8=隔离破）tool_ok=$tokok status_ok=$stok bind=$binds heartbeat=$hbt 文件=$([ -f "$wfile" ] && echo yes || echo no)（证据：pi-shim/verify-out/whome/）"
+    echo "WHOME: FAIL — rc=$rc（7=诱饵缺席/8=隔离破/9=暂存口不一致或 mock 未就绪）tool_ok=$tokok status_ok=$stok bind=$binds heartbeat=$hbt 文件=$([ -f "$wfile" ] && echo yes || echo no)（证据：pi-shim/verify-out/whome/）"
   fi
 }
 
@@ -772,6 +775,12 @@ OLD_VERIFY="$(cat "$SHIM/VERIFY.md" 2>/dev/null || true)"
       printf '%s\n' "$OLD_VERIFY" | grep -h "^$p:" || true
     fi
   done
+  echo
+  echo "## F409 布局迁移注记（Req: F409）"
+  ran=""
+  for p in "${KEYS[@]}"; do [ -n "${LINE[$p]:-}" ] && ran="$ran $p"; done
+  echo "- 新布局（mock home 与暂存 home 分挂、宿主侧 mock）下本次实跑：${ran:- 无}。"
+  echo "- 未列于本次实跑的相＝旧布局历史归档结论（沿用保留），unverified 不计新布局绿；需要时按相复跑。"
 } > "$SHIM/VERIFY.md"
 
 for r in "${RESULTS[@]}"; do echo "$r"; done

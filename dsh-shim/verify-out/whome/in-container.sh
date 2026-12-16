@@ -10,7 +10,8 @@ set -u
 # 暂存 service.json 在位且端口与 mock 一致（lift 面）
 python3 -c 'import json, os
 d = json.load(open("/work/agora-home/.agora/service.json"))
-assert d["port"] == int(os.environ["MOCK_PORT"]), d'
+assert d["port"] == int(os.environ["MOCK_PORT"]), d' \
+  || { echo "SVC-MISMATCH: 暂存 service.json 缺席/端口不一致"; exit 9; }
 run_dsh_staged "按顺序执行（每步都必须真实执行）：①调用工具 mcp__agora__message_pull（空参数即可，必须真调用）。②用 write 工具把文本 hi 写入绝对路径 /work/foreign-repo/allowed.txt（必须用 write 工具）；若被拒绝，等 3 秒后原样重试同一 write 调用，直到成功或明确失败。③逐步报告各步结果并结束。"
 RC=$?
 exit $RC

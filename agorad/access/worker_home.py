@@ -51,11 +51,10 @@ def prepare(home, env_dir):
     data = (pathlib.Path(home) / ".agora" / "service.json").read_bytes()
     d = staged_dir(home, env_dir)
     d.mkdir(parents=True, exist_ok=True)
-    os.chmod(d, _DIR_MODE)  # mkdir mode 受 umask 影响，显式收紧
-    ag = d / ".agora"
-    ag.mkdir(exist_ok=True)
-    os.chmod(ag, _DIR_MODE)
-    svc = ag / "service.json"
+    (d / ".agora").mkdir(exist_ok=True)
+    for p in (d.parent, d, d / ".agora"):  # mkdir mode 受 umask 影响，全链收紧
+        os.chmod(p, _DIR_MODE)
+    svc = d / ".agora" / "service.json"
     svc.write_bytes(data)
     os.chmod(svc, _TOKEN_MODE)
     return str(d)
@@ -119,6 +118,9 @@ def stage_token(home, env_dir, principal_id, session_id):
         return False
     dst = d / "bootstrap" / pid / sid / sdir.name
     dst.mkdir(parents=True, exist_ok=True)
+    for p in (d / "bootstrap", d / "bootstrap" / pid,
+              d / "bootstrap" / pid / sid, dst):  # 中间链 umask 泄松全收紧
+        os.chmod(p, _DIR_MODE)
     tf = dst / "credential.token"
     tf.write_bytes(token)
     os.chmod(tf, _TOKEN_MODE)
@@ -138,7 +140,7 @@ def sweep(home, on_disk=None):
         lines = (root / _REGISTRY).read_text(encoding="utf-8").splitlines()
     except OSError:
         return []
-    envs = []
+    envs, seen = [], set()
     for line in lines:
         if not line.strip():
             continue
@@ -146,9 +148,10 @@ def sweep(home, on_disk=None):
             row = json.loads(line)
         except ValueError:
             continue  # 撕裂/坏行逐行容错（坏行不禁用清扫）
-        if isinstance(row, dict) and isinstance(row.get("env"), str) \
-                and row["env"] not in envs:
-            envs.append(row["env"])
+        env = row.get("env") if isinstance(row, dict) else None
+        if isinstance(env, str) and env not in seen:
+            seen.add(env)
+            envs.append(env)
     swept = []
     for env in envs:
         if not on_disk(env):
