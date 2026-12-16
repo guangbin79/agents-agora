@@ -34,6 +34,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import secrets
 import sys
 import time
@@ -61,8 +62,10 @@ def enforce_on() -> bool:
 
 def approval_verdict(aid):
     """mockctl/approval_<id> 两字段「state match|mismatch」（Req: F406 判定文件
-    可控）；缺席/坏形＝pending fail-closed。返回 (state, match)。"""
-    if not isinstance(aid, str) or not aid:
+    可控）；缺席/坏形＝pending fail-closed。返回 (state, match)。
+    aid 白名单（评审 C 册：请求可控名直接拼路径＝读 oracle/穿越面，验签后只用
+    单段安全字符）。"""
+    if not isinstance(aid, str) or not re.fullmatch(r"[A-Za-z0-9._-]{1,64}", aid):
         return "pending", False
     try:
         with open(os.path.join(args.home, "mockctl", f"approval_{aid}"),
@@ -127,9 +130,11 @@ class Handler(BaseHTTPRequestHandler):
             return {}
         raw = self.rfile.read(n)
         try:
-            return json.loads(raw.decode("utf-8"))
+            d = json.loads(raw.decode("utf-8"))
         except (ValueError, UnicodeDecodeError):
             return {}
+        return d if isinstance(d, dict) else {}  # 非对象体（array/str/num）按空体安全向——
+        # 桩面 body.get 不再 AttributeError 断连（评审 B 册）
 
     def _bearer(self) -> str:
         v = self.headers.get("Authorization", "")
@@ -178,7 +183,8 @@ class Handler(BaseHTTPRequestHandler):
         log("http", method="POST", path=self.path)  # Req: F406 每请求一行账
         if self.path == "/mock/stage-credential":  # 测试控制面：按 sid 投递 v4 凭据
             sid = body.get("sid")
-            if not isinstance(sid, str) or not sid:
+            # sid 白名单（评审 C 册：请求可控段拼路径＝定点落盘穿越面）
+            if not isinstance(sid, str) or not re.fullmatch(r"[A-Za-z0-9._-]{1,128}", sid):
                 self._send(400, {"error": "sid required"})
                 return
             form = body.get("form") or "pointer"

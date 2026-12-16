@@ -428,7 +428,7 @@ EOF
   binds="$(PY mockcount "$d/agora-home/mock-agorad.jsonl" bind)"
   ok="$(PY mock "$d/agora-home/mock-agorad.jsonl" tool token_ok True)"
   if [ "$rc" = 0 ] && [ "${rootrows:-0}" = 0 ] && [ "${binds:-0}" -ge 1 ] && [ "${ok:-0}" -ge 1 ]; then
-    echo "RACE: PASS — 竞窗后恢复：首次解析 unknown（零 root 牌请求＝AGORA_WORKER 闸拒容器 root 回退），投递后经①态 bind 重解析 worker（bind ${binds} 次、成功工具调用 ${ok} 次）"
+    echo "RACE: PASS — 竞窗后恢复：首次解析 unknown（零 root 牌工具请求＝AGORA_WORKER 闸拒容器 root 回退），投递后经①态 bind 重解析 worker（bind ${binds} 次、成功工具调用 ${ok} 次）"
   else
     echo "RACE: FAIL — rc=$rc root牌请求=$rootrows bind=$binds ok=$ok（证据：dsh-shim/verify-out/race/）"
   fi

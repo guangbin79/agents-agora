@@ -1,12 +1,12 @@
-{"kind": "listening", "ts": 1797400571.5039136, "port": 38555, "env_dir": "/work/task-env", "enforce": "on", "not_worker": false, "home": "/work/agora-home"}
-{"kind": "http", "ts": 1797400573.0529246, "method": "GET", "path": "/api/v4/catalog"}
-{"kind": "http", "ts": 1797400576.3559716, "method": "GET", "path": "/"}
-{"kind": "http", "ts": 1797400576.3570411, "method": "GET", "path": "/"}
-{"kind": "http", "ts": 1797400576.3581772, "method": "POST", "path": "/api/v4/system/status"}
-{"kind": "http", "ts": 1797400576.401147, "method": "GET", "path": "/"}
-{"kind": "http", "ts": 1797400579.133064, "method": "GET", "path": "/"}
-{"kind": "http", "ts": 1797400579.134853, "method": "POST", "path": "/api/v4/system/status"}
-{"kind": "http", "ts": 1797400579.135771, "method": "GET", "path": "/"}
-{"kind": "http", "ts": 1797400584.0025475, "method": "GET", "path": "/"}
-{"kind": "http", "ts": 1797400584.0039175, "method": "POST", "path": "/api/v4/system/status"}
-{"kind": "http", "ts": 1797400584.0046096, "method": "GET", "path": "/"}
+{"kind": "listening", "ts": 1797402999.146028, "port": 42675, "env_dir": "/work/task-env", "enforce": "on", "not_worker": false, "home": "/work/agora-home"}
+{"kind": "http", "ts": 1797403000.7866116, "method": "GET", "path": "/api/v4/catalog"}
+{"kind": "http", "ts": 1797403002.9641657, "method": "GET", "path": "/"}
+{"kind": "http", "ts": 1797403002.965188, "method": "GET", "path": "/"}
+{"kind": "http", "ts": 1797403002.9662066, "method": "POST", "path": "/api/v4/system/status"}
+{"kind": "http", "ts": 1797403003.0092425, "method": "GET", "path": "/"}
+{"kind": "http", "ts": 1797403006.2192562, "method": "GET", "path": "/"}
+{"kind": "http", "ts": 1797403006.2203765, "method": "POST", "path": "/api/v4/system/status"}
+{"kind": "http", "ts": 1797403006.2213717, "method": "GET", "path": "/"}
+{"kind": "http", "ts": 1797403008.794857, "method": "GET", "path": "/"}
+{"kind": "http", "ts": 1797403008.7961009, "method": "POST", "path": "/api/v4/system/status"}
+{"kind": "http", "ts": 1797403008.796672, "method": "GET", "path": "/"}

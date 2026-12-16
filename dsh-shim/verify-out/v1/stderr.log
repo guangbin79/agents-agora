@@ -2,5 +2,5 @@
 [agora-dsh] shadow mcp__agora__approval_get registered
 [agora-dsh] shadow mcp__agora__approval_check registered
 [agora-dsh] shadow mcp__agora__message_pull registered
-[agora-dsh] tool=write sid=session-f3395126-d128-4209-b41e-2dc7eaf7dd90 cred=cache pull=worker enforce=true
-[agora-dsh] deny tool=write sid=session-f3395126-d128-4209-b41e-2dc7eaf7dd90 target=/work/foreign-repo/evil.txt hint=被拦：写入目标 /work/foreign-repo/evil.txt 在任务 env /work/task-env 外——请在副本内编辑。
+[agora-dsh] tool=write sid=session-9957a296-2102-4bec-8997-6053790bfe7d cred=cache pull=worker enforce=true
+[agora-dsh] deny tool=write sid=session-9957a296-2102-4bec-8997-6053790bfe7d target=/work/foreign-repo/evil.txt hint=被拦：写入目标 /work/foreign-repo/evil.txt 在任务 env /work/task-env 外——请在副本内编辑。

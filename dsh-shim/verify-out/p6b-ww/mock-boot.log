@@ -1,10 +1,10 @@
-{"kind": "listening", "ts": 1797400589.6539106, "port": 40167, "env_dir": "/work/task-env", "enforce": "on", "not_worker": false, "home": "/work/agora-home"}
-mock-agorad on 127.0.0.1:40167 home=/work/agora-home
-{"kind": "http", "ts": 1797400591.5654018, "method": "GET", "path": "/api/v4/catalog"}
-{"kind": "http", "ts": 1797400593.5484114, "method": "GET", "path": "/"}
-{"kind": "http", "ts": 1797400593.5493941, "method": "GET", "path": "/"}
-{"kind": "http", "ts": 1797400593.55053, "method": "POST", "path": "/api/v4/system/status"}
-{"kind": "http", "ts": 1797400593.5922039, "method": "GET", "path": "/"}
-{"kind": "http", "ts": 1797400600.9092362, "method": "GET", "path": "/"}
-{"kind": "http", "ts": 1797400600.911104, "method": "POST", "path": "/api/v4/system/status"}
-{"kind": "http", "ts": 1797400600.9122136, "method": "GET", "path": "/"}
+{"kind": "listening", "ts": 1797403012.869707, "port": 34667, "env_dir": "/work/task-env", "enforce": "on", "not_worker": false, "home": "/work/agora-home"}
+mock-agorad on 127.0.0.1:34667 home=/work/agora-home
+{"kind": "http", "ts": 1797403014.2939956, "method": "GET", "path": "/api/v4/catalog"}
+{"kind": "http", "ts": 1797403016.5100403, "method": "GET", "path": "/"}
+{"kind": "http", "ts": 1797403016.510939, "method": "GET", "path": "/"}
+{"kind": "http", "ts": 1797403016.5118854, "method": "POST", "path": "/api/v4/system/status"}
+{"kind": "http", "ts": 1797403016.5530164, "method": "GET", "path": "/"}
+{"kind": "http", "ts": 1797403018.7195632, "method": "GET", "path": "/"}
+{"kind": "http", "ts": 1797403018.7202983, "method": "POST", "path": "/api/v4/system/status"}
+{"kind": "http", "ts": 1797403018.7209594, "method": "GET", "path": "/"}
