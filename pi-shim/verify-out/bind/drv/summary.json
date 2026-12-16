@@ -6,19 +6,19 @@
   "extensions": [
     "/work/repo/pi-shim/agora-pi-shim.ts"
   ],
-  "sessionId": "01a27e21-8732-76ce-b263-f0b4355b89ed",
+  "sessionId": "01a27e39-d1ff-72b3-94ad-7355b17079b7",
   "prompts": 1,
   "settledEvents": 1,
   "calls": [
     {
       "tool": "mcp__agora__message_pull",
-      "toolCallId": "call_5475c4aef8c540e4ae004ca5",
+      "toolCallId": "call_bc63f62334e54f5e819da7ca",
       "parentToolCallId": null,
       "argsHasToken": false
     },
     {
       "tool": "mcp__agora__task_complete",
-      "toolCallId": "call_a54fb21ad8a94c30a4058e02",
+      "toolCallId": "call_a7947e0b531f4c54b5446a34",
       "parentToolCallId": null,
       "argsHasToken": false
     }
@@ -26,18 +26,18 @@
   "results": [
     {
       "tool": "mcp__agora__message_pull",
-      "toolCallId": "call_5475c4aef8c540e4ae004ca5",
+      "toolCallId": "call_bc63f62334e54f5e819da7ca",
       "isError": false,
       "resultText": "{\"content\":[{\"type\":\"text\",\"text\":\"{\\\"ok\\\": true, \\\"result\\\": {\\\"tool\\\": \\\"message.pull\\\"}, \\\"meta\\\": {\\\"request_id\\\": \\\"mock\\\", \\\"replayed\\\": false}}\"}],\"details\":{\"server\":\"agora\",\"tool\":\"message_pull\"},\"structuredContent\":{\"content\":[{\"type\":\"text\",\"text\":\"{\\\"ok\\\": true, \\\"result\\\": {\\\"tool\\\": \\\"message.pull\\\"}, \\\"meta\\\": {\\\"request_id\\\": \\\"mock\\\", \\\"replayed\\\": false}}\"}],\"structuredContent\":{\"ok\":true,\"result\":{\"tool\":\"message.pull\"},\"meta\":{\"request_id\":\"mock\",\"replayed\":false}}}}"
     },
     {
       "tool": "mcp__agora__task_complete",
-      "toolCallId": "call_a54fb21ad8a94c30a4058e02",
+      "toolCallId": "call_a7947e0b531f4c54b5446a34",
       "isError": false,
       "resultText": "{\"content\":[{\"type\":\"text\",\"text\":\"{\\\"ok\\\": true, \\\"result\\\": {\\\"tool\\\": \\\"task.complete\\\"}, \\\"meta\\\": {\\\"request_id\\\": \\\"mock\\\", \\\"replayed\\\": false}}\"}],\"details\":{\"server\":\"agora\",\"tool\":\"task_complete\"},\"structuredContent\":{\"content\":[{\"type\":\"text\",\"text\":\"{\\\"ok\\\": true, \\\"result\\\": {\\\"tool\\\": \\\"task.complete\\\"}, \\\"meta\\\": {\\\"request_id\\\": \\\"mock\\\", \\\"replayed\\\": false}}\"}],\"structuredContent\":{\"ok\":true,\"result\":{\"tool\":\"task.complete\"},\"meta\":{\"request_id\":\"mock\",\"replayed\":false}}}}"
     }
   ],
   "uiRequests": [],
   "exitCode": null,
-  "stderrTail": "[agora-pi] tool=mcp__agora__message_pull sid=01a27e21-8732-76ce-b263-f0b4355b89ed cred=cache pull=worker enforce=false\n[agora-pi] tool=mcp__agora__task_complete sid=01a27e21-8732-76ce-b263-f0b4355b89ed cred=cache pull=- enforce=false\n"
+  "stderrTail": "[agora-pi] tool=mcp__agora__message_pull sid=01a27e39-d1ff-72b3-94ad-7355b17079b7 cred=cache pull=worker enforce=false\n[agora-pi] tool=mcp__agora__task_complete sid=01a27e39-d1ff-72b3-94ad-7355b17079b7 cred=cache pull=- enforce=false\n"
 }
