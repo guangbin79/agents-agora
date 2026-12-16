@@ -1,0 +1,2 @@
+agorad-v4 ready port=37771 api=4
+agorad exit signal=SIGHUP

@@ -862,14 +862,19 @@ check(code == 403 and st["enforce"]["value"] == pre["value"]
 #      内联重建 env 名带随机尾→同任务可累积第二 env。驱动侧逐仓扫净让残留
 #      断言仍测净态，F403.md 对账）----
 # 清场先删 worker 会话（run2 实证：recovery 另建的 env 被活会话 cwd 占用，
-# 不删会话 worktree remove 不净——F410 对账）
+# 不删会话 worktree remove 不净——F410 对账）。扫会话 id 层（bootstrap
+# 布局 <principal>/<sid>/s<digest>——B 册 F-1：顶层是 principal id，
+# DELETE /api/session/pr-* 恒 400 被 except 吞＝no-op）
 _bsroot = Path(PLAZA) / "bootstrap"
 if _bsroot.is_dir():
-    for _sess in _bsroot.iterdir():
-        try:
-            api(f"/session/{_sess.name}", method="DELETE")
-        except Exception:
-            pass
+    for _pid in _bsroot.iterdir():
+        if not _pid.is_dir() or _pid.name == "pr-root-bootstrap":
+            continue
+        for _sess in _pid.iterdir():
+            try:
+                api(f"/session/{_sess.name}", method="DELETE")
+            except Exception:
+                pass
     time.sleep(3)  # opencode 释放 cwd 句柄窗（run2d：1.5s 后 remove 仍偶发占用）
 for repo in ("proj", "repoX", "repoY", "repoZ"):
     repo_dir = f"{WORK}/{repo}"
