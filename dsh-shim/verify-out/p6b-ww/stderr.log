@@ -1,3 +1,3 @@
 [agora-dsh] shadow mcp__agora__message_pull registered
-[agora-dsh] tool=bash sid=session-deb77bad-d4f3-4859-9241-b38d5a6a5b8d cred=miss pull=- enforce=true
-[agora-dsh] tool=read sid=session-deb77bad-d4f3-4859-9241-b38d5a6a5b8d cred=miss pull=- enforce=true
+[agora-dsh] tool=bash sid=session-a06daee4-6edb-467e-9b75-3cf5fdc8f23e cred=miss pull=- enforce=true
+[agora-dsh] tool=bash sid=session-a06daee4-6edb-467e-9b75-3cf5fdc8f23e cred=miss pull=- enforce=true

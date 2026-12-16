@@ -1,4 +1,4 @@
-{"kind": "listening", "ts": 1797385258.796741, "port": 46839, "env_dir": "/work/task-env", "enforce": "on", "not_worker": false, "home": "/work/agora-home"}
-mock-agorad on 127.0.0.1:46839 home=/work/agora-home
-{"kind": "stage", "ts": 1797385261.967753, "sid": "session-de563ae3-3872-40df-ad32-9c5751f7533b", "token_file": "/bootstrap/pr-worker-mock/session-de563ae3-3872-40df-ad32-9c5751f7533b/s1cad7aaf27795f41/credential.token"}
-{"kind": "tool", "ts": 1797385265.2883973, "tool": "message.pull", "x_agora_token": "mock-worker-16752f71b2391393", "x_agora_sid": "session-de563ae3-3872-40df-ad32-9c5751f7533b", "token_ok": true}
+{"kind": "listening", "ts": 1797388444.195588, "port": 34529, "env_dir": "/work/task-env", "enforce": "on", "not_worker": false, "home": "/work/agora-home"}
+mock-agorad on 127.0.0.1:34529 home=/work/agora-home
+{"kind": "stage", "ts": 1797388448.7476277, "sid": "session-4806291c-1f9b-4adc-81f9-fef144d51c60", "token_file": "/bootstrap/pr-worker-mock/session-4806291c-1f9b-4adc-81f9-fef144d51c60/s02229e65d109542c/credential.token"}
+{"kind": "tool", "ts": 1797388452.0893273, "tool": "message.pull", "x_agora_token": "mock-worker-dcbe63d64758b94a", "x_agora_sid": "session-4806291c-1f9b-4adc-81f9-fef144d51c60", "token_ok": true}

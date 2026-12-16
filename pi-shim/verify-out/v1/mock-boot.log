@@ -1,3 +1,4 @@
-{"kind": "listening", "ts": 1797385308.9787986, "port": 40399, "env_dir": "/work/task-env", "enforce": "on", "not_worker": false, "home": "/work/agora-home"}
-mock-agorad on 127.0.0.1:40399 home=/work/agora-home
-{"kind": "stage", "ts": 1797385309.706381, "sid": "01a27c83-4cc0-743a-b55e-c1874070286b", "token_file": "/bootstrap/pr-worker-mock/01a27c83-4cc0-743a-b55e-c1874070286b/sfce51719dc058758/credential.token"}
+{"kind": "listening", "ts": 1797388500.2112489, "port": 45419, "env_dir": "/work/task-env", "enforce": "on", "not_worker": false, "home": "/work/agora-home"}
+mock-agorad on 127.0.0.1:45419 home=/work/agora-home
+{"kind": "stage", "ts": 1797388500.9736648, "sid": "01a27cb3-feac-708f-84e8-82610fa3963a", "token_file": "/bootstrap/pr-worker-mock/01a27cb3-feac-708f-84e8-82610fa3963a/s2e69150624c12c3e/credential.token"}
+{"kind": "gate_deny", "ts": 1797388503.1127458, "sid": "01a27cb3-feac-708f-84e8-82610fa3963a", "tool": "write", "target": "/work/foreign-repo/evil.txt", "reason": "\u88ab\u62e6\uff1a\u5199\u5165\u76ee\u6807 /work/foreign-repo/evil.txt \u5728\u4efb\u52a1 env /work/task-env \u5916\u2014\u2014\u8bf7\u5728\u526f\u672c\u5185\u7f16\u8f91\u3002"}

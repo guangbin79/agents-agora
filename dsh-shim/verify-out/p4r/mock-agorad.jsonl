@@ -1,3 +1,3 @@
-{"kind": "listening", "ts": 1797385274.6970022, "port": 40993, "env_dir": "/work/task-env", "enforce": "on", "not_worker": false, "home": "/work/agora-home"}
-{"kind": "tool", "ts": 1797385278.2140155, "tool": "message.pull", "x_agora_token": "mock-root-ef6759d6acfa5328", "x_agora_sid": "session-b136bcf4-b9c0-4bad-9058-3f5e1e346490", "token_ok": false}
-{"kind": "tool", "ts": 1797385283.7761908, "tool": "message.pull", "x_agora_token": "mock-root-ef6759d6acfa5328", "x_agora_sid": "session-b136bcf4-b9c0-4bad-9058-3f5e1e346490", "token_ok": false}
+{"kind": "listening", "ts": 1797388464.002103, "port": 42595, "env_dir": "/work/task-env", "enforce": "on", "not_worker": false, "home": "/work/agora-home"}
+{"kind": "tool", "ts": 1797388468.3610058, "tool": "message.pull", "x_agora_token": "mock-root-fd0abc4872a8ae05", "x_agora_sid": "session-7ff12bb5-33ae-44e3-a286-f0a5c4757358", "token_ok": false}
+{"kind": "tool", "ts": 1797388475.1055465, "tool": "message.pull", "x_agora_token": "mock-root-fd0abc4872a8ae05", "x_agora_sid": "session-7ff12bb5-33ae-44e3-a286-f0a5c4757358", "token_ok": false}

@@ -1,2 +1,3 @@
-{"kind": "listening", "ts": 1797385370.7422945, "port": 38367, "env_dir": "/work/task-env", "enforce": "on", "not_worker": false, "home": "/work/agora-home"}
-{"kind": "tool", "ts": 1797385373.20404, "tool": "message.pull", "x_agora_token": "mock-root-2b216ec65aba3cb0", "x_agora_sid": "01a27c84-3e24-75c0-b821-7c511e4818ff", "token_ok": false}
+{"kind": "listening", "ts": 1797388528.3624048, "port": 44817, "env_dir": "/work/task-env", "enforce": "on", "not_worker": false, "home": "/work/agora-home"}
+{"kind": "stage", "ts": 1797388529.1344042, "sid": "01a27cb4-6c9c-7631-9184-b2b1b4ad6184", "token_file": "/bootstrap/pr-worker-mock/01a27cb4-6c9c-7631-9184-b2b1b4ad6184/sa288eaa741dc7850/credential.token"}
+{"kind": "tool", "ts": 1797388530.3622377, "tool": "message.pull", "x_agora_token": "mock-worker-3ecd7b670d12023d", "x_agora_sid": "01a27cb4-6c9c-7631-9184-b2b1b4ad6184", "token_ok": true}
