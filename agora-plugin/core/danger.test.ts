@@ -13,6 +13,7 @@ import {
   APPROVAL_ENV, approvalRefOf, commandOf, dangerCategory, notifyApprovalExecuted, specOf, verifyApproval,
 } from "./danger.ts";
 import { serveStub } from "../tests/httpstub.ts";
+import type { Cred } from "./cred.ts";
 
 let home: string; // $AGORA_HOME 夹具（名册文件落 .agora/）
 let savedEnv: string | undefined;
@@ -145,34 +146,44 @@ describe("specOf——送服务比对的 spec 归一（_-键剥离＋引用前�
     expect(specOf("bash", { command: "git push" }))
       .toEqual({ tool: "bash", input: { command: "git push" } });
   });
+
+  test("Req: F399——_meta.agora 附牌位不进审批 spec（hash 绑定不含凭据面）", () => {
+    const spec = specOf("agora_task_dispatch", {
+      _meta: { agora: { token: "tok-secret", session_id: "ses-1" } },
+      task_id: "ag-t1", expected_version: 3,
+    });
+    expect(spec.input).toEqual({ task_id: "ag-t1", expected_version: 3 });
+    expect(JSON.stringify(spec)).not.toContain("tok-secret");
+  });
 });
 
-describe("verifyApproval——服务查询腿（权威状态＋hash 匹配；无本地缓存）", () => {
-  test("approved＋match→放行判据；不匹配/非 approved→拒判据；不可达→null fail-closed", async () => {
-    const state = { status: "approved", match: true };
+describe("verifyApproval——v4 approval.check 服务查询腿（Req: F399：携调用者凭据＋权威状态＋hash 匹配；无本地缓存）", () => {
+  const worker: Cred = { token: "tok-w", sid: "ses-w", role: "worker" };
+
+  test("state=approved＋allowed→放行判据；非 approved/失配→拒判据；不可达→null fail-closed", async () => {
+    const state = { state: "approved", match: true, allowed: true };
     let hits = 0;
     const srv = await serveStub({
       port: 0,
       fetch(req) {
         hits++;
-        if (req.url.endsWith("/approval_check")) {
-          return Response.json({ approval: "ap-1", task: "ag-t", ...state });
+        if (req.url.endsWith("/api/v4/approval/check")) {
+          return Response.json({ ok: true, result: { approval: "ap-1", task: "ag-t", ...state } });
         }
         return new Response("{}", { status: 404 });
       },
     });
     try {
       const spec = specOf("bash", { command: "git push origin main" });
-      const r = await verifyApproval(srv.port, "ap-1", "ag-t", spec);
-      expect(r).toEqual({ approval: "ap-1", task: "ag-t", status: "approved", match: true });
-      state.match = false;
-      expect((await verifyApproval(srv.port, "ap-1", "ag-t", spec))?.match).toBe(false);
-      state.status = "pending";
-      state.match = true;
-      expect((await verifyApproval(srv.port, "ap-1", "ag-t", spec))?.status).toBe("pending");
-      state.status = "approved";
-      state.match = true;
-      const again = await verifyApproval(srv.port, "ap-1", "ag-t", spec); // 幂等：同引用重复查询
+      const r = await verifyApproval(srv.port, worker, "ap-1", "ag-t", spec);
+      expect(r).toEqual({ approval: "ap-1", status: "approved", task: "ag-t", match: true });
+      state.allowed = state.match = false;
+      expect((await verifyApproval(srv.port, worker, "ap-1", "ag-t", spec))?.match).toBe(false);
+      state.state = "pending";
+      state.allowed = state.match = true;
+      expect((await verifyApproval(srv.port, worker, "ap-1", "ag-t", spec))?.status).toBe("pending");
+      state.state = "approved";
+      const again = await verifyApproval(srv.port, worker, "ap-1", "ag-t", spec); // 幂等：同引用重复查询
       expect(again?.match).toBe(true);
       expect(hits).toBe(4); // 每次判定都走服务——零本地缓存（崩溃恢复象限）
     } finally {
@@ -183,34 +194,39 @@ describe("verifyApproval——服务查询腿（权威状态＋hash 匹配；无
     const port = dead.port;
     dead.stop();
     const spec = specOf("bash", { command: "git push" });
-    expect(await verifyApproval(port, "ap-1", "ag-t", spec)).toBe(null);
-    // tid 缺失（半条缓存形态）：null fail-closed（任务绑定不可判）
-    expect(await verifyApproval(1, "ap-1", undefined, spec)).toBe(null);
+    expect(await verifyApproval(port, worker, "ap-1", "ag-t", spec)).toBe(null);
+    // 无凭据（半条缓存形态）：null fail-closed（认证主体不可判）
+    expect(await verifyApproval(1, null, "ap-1", "ag-t", spec)).toBe(null);
+    // tid 缺失：null fail-closed（任务绑定不可判）
+    expect(await verifyApproval(1, worker, "ap-1", undefined, spec)).toBe(null);
     // 坏形状应答：null（异常安全向）
-    const bad = await serveStub({ port: 0, fetch: () => Response.json({ approval: 7 }) });
+    const bad = await serveStub({ port: 0, fetch: () => Response.json({ ok: true, result: 7 }) });
     try {
-      expect(await verifyApproval(bad.port, "ap-1", "ag-t", spec)).toBe(null);
+      expect(await verifyApproval(bad.port, worker, "ap-1", "ag-t", spec)).toBe(null);
     } finally {
       bad.stop();
     }
   });
 
-  test("请求形状：POST /approval_check 携 approval/task/spec 嵌套形（服务契约单源同形）", async () => {
+  test("请求形状：POST /api/v4/approval/check 携 Bearer 调用者凭据＋params={approval_id,task_id,spec}（v4 信封）", async () => {
     let seen: any = null;
     const srv = await serveStub({
       port: 0,
       fetch: async (req) => {
-        seen = { url: req.url, method: req.method, body: await req.json() };
-        return Response.json({ approval: "ap-9", status: "approved", task: "ag-t", match: true });
+        seen = { url: req.url, method: req.method, headers: Object.fromEntries(req.headers), body: await req.json() };
+        return Response.json({ ok: true, result: { approval: "ap-9", state: "approved", task: "ag-t", match: true, allowed: true } });
       },
     });
     try {
       const spec = specOf("bash", { command: "git push origin main", timeout: 10 });
-      await verifyApproval(srv.port, "ap-9", "ag-t", spec);
+      await verifyApproval(srv.port, worker, "ap-9", "ag-t", spec);
       expect(seen.method).toBe("POST");
-      expect(seen.url).toContain("/approval_check");
-      expect(seen.body).toEqual({ // 嵌套形＝serverv3 _approval_check 契约（跨语言形状互证）
-        approval: "ap-9", task: "ag-t",
+      expect(seen.url).toContain("/api/v4/approval/check");
+      expect(seen.headers["authorization"]).toBe("Bearer tok-w"); // 调用者凭据
+      expect(seen.headers["x-agora-session-id"]).toBe("ses-w");
+      expect(seen.body.operation_id).toBeUndefined(); // 只读零 operation
+      expect(seen.body.params).toEqual({ // v4 params 形（非 v3 顶层 approval/task）
+        approval_id: "ap-9", task_id: "ag-t",
         spec: { tool: "bash", input: { command: "git push origin main", timeout: 10 } },
       });
     } finally {
@@ -218,13 +234,13 @@ describe("verifyApproval——服务查询腿（权威状态＋hash 匹配；无
     }
   });
 
-  test("404 引用不存在→伪状态 not_found（拒因分流引导重新登记非误导重试）", async () => {
+  test("404（not_found 信封）→伪状态 not_found（拒因分流引导重新登记非误导重试）", async () => {
     const srv = await serveStub({
       port: 0,
-      fetch: () => new Response(JSON.stringify({ error: "approval ap-x 不存在" }), { status: 404 }),
+      fetch: () => Response.json({ ok: false, error: { code: "not_found", message: "approval 不存在" } }, { status: 404 }),
     });
     try {
-      const r = await verifyApproval(srv.port, "ap-x", "ag-t", specOf("bash", { command: "git push" }));
+      const r = await verifyApproval(srv.port, worker, "ap-x", "ag-t", specOf("bash", { command: "git push" }));
       expect(r).toEqual({ approval: "ap-x", status: "not_found", task: "ag-t", match: false });
     } finally {
       srv.stop();
@@ -232,41 +248,81 @@ describe("verifyApproval——服务查询腿（权威状态＋hash 匹配；无
   });
 });
 
-describe("notifyApprovalExecuted——代执行写回（ag-1488c5：批准方携引用执行的闭环上报）", () => {
-  test("fire-and-forget POST /approval_execute 携 approval/spec/sid；task 可缺（主会话无绑定）", async () => {
+describe("notifyApprovalExecuted——v4 两跳（Req: F399：先 get 取 expected_version 再 execute，尽力而为）", () => {
+  test("两跳：GET 版本→POST /api/v4/approval/execute 携 expected_version＋operation_id＋凭据", async () => {
     const seen: any[] = [];
     let release!: () => void;
     const gate = new Promise<void>((r) => { release = r; });
+    const approver: Cred = { token: "tok-appr", sid: "ses-appr", role: "root" };
     const srv = await serveStub({
       port: 0,
       fetch: async (req) => {
-        seen.push({ url: req.url, method: req.method, body: await req.json() });
+        const url = new URL(req.url);
+        const body = await req.json();
+        seen.push({ url: url.pathname, method: req.method, headers: Object.fromEntries(req.headers), body });
+        if (url.pathname === "/api/v4/approval/get") {
+          return Response.json({ ok: true, result: { id: "ap-1", version: 7, state: "approved" } });
+        }
         release();
-        return Response.json({ approval: "ap-1", status: "executed", match: true, executed: true });
+        return Response.json({ ok: true, result: { approval: {}, match: true, executed: true } });
       },
     });
     try {
-      notifyApprovalExecuted(srv.port, "ap-1", undefined,
-        specOf("bash", { command: "AGORA_APPROVAL=ap-1 git push origin main" }), "ses-main-1");
+      notifyApprovalExecuted(srv.port, approver, "ap-1", "ag-t",
+        specOf("bash", { command: "AGORA_APPROVAL=ap-1 git push origin main" }));
       await gate; // 上报异步在途——等服务端收讫再断言（不阻塞调用方）
-      expect(seen[0].method).toBe("POST");
-      expect(seen[0].url).toContain("/approval_execute");
-      expect(seen[0].body).toEqual({ // 嵌套形＝serverv3 _approval_execute 契约（跨语言形状互证）
-        approval: "ap-1", spec: { tool: "bash", input: { command: "git push origin main" } },
-        sid: "ses-main-1",
+      expect(seen).toHaveLength(2);
+      expect(seen[0].url).toBe("/api/v4/approval/get"); // 第一跳：取 expected_version
+      expect(seen[0].headers["authorization"]).toBe("Bearer tok-appr");
+      expect(seen[0].body.params).toEqual({ approval_id: "ap-1" });
+      expect(seen[1].url).toBe("/api/v4/approval/execute"); // 第二跳
+      expect(seen[1].body.operation_id).toMatch(/^approval-exec-[0-9a-f]+$/); // 无冒号
+      expect(seen[1].body.params).toEqual({
+        approval_id: "ap-1", expected_version: 7, task_id: "ag-t",
+        spec: { tool: "bash", input: { command: "git push origin main" } },
       });
     } finally {
       srv.stop();
     }
   });
 
-  test("port null（lift 败态）零 HTTP；服务不可达静默吞（F54：不断工具调用链）", async () => {
-    notifyApprovalExecuted(null, "ap-1", "ag-t",
-      specOf("bash", { command: "git push" }), "s-1"); // 不抛即过
+  test("get 落空（not_found/不可达/无 version）→零 execute；task 缺（get 行亦无绑定）→零 execute；凭据缺/port null 零 HTTP；失败静默", async () => {
+    let gets = 0;
+    let execs = 0;
+    const srv = await serveStub({
+      port: 0,
+      fetch(req) {
+        if (new URL(req.url).pathname === "/api/v4/approval/get") gets++;
+        else execs++;
+        return Response.json({ ok: false, error: { code: "not_found", message: "x" } }, { status: 404 });
+      },
+    });
+    const worker: Cred = { token: "t", sid: "s", role: "worker" };
+    try {
+      notifyApprovalExecuted(srv.port, worker, "ap-x", "ag-t",
+        specOf("bash", { command: "git push" })); // get not_found→不 execute
+      await new Promise((r) => setTimeout(r, 30));
+      expect(gets).toBe(1);
+      expect(execs).toBe(0);
+      notifyApprovalExecuted(srv.port, worker, "ap-1", undefined,
+        specOf("bash", { command: "git push" })); // task 缺＋get 404 行无 task_id→零 execute
+      await new Promise((r) => setTimeout(r, 30));
+      expect(gets).toBe(2);
+      expect(execs).toBe(0);
+      notifyApprovalExecuted(null, worker, "ap-1", "ag-t",
+        specOf("bash", { command: "git push" })); // port null 零 HTTP
+      notifyApprovalExecuted(srv.port, null, "ap-1", "ag-t",
+        specOf("bash", { command: "git push" })); // 无凭据零 HTTP
+      await new Promise((r) => setTimeout(r, 30));
+      expect(gets).toBe(2);
+      expect(execs).toBe(0);
+    } finally {
+      srv.stop();
+    }
     const dead = await serveStub({ port: 0, fetch: () => new Response("{}", { status: 500 }) });
     const port = dead.port;
     dead.stop();
-    notifyApprovalExecuted(port, "ap-1", "ag-t",
-      specOf("bash", { command: "git push" }), "s-1"); // 不可达：静默吞不抛
+    notifyApprovalExecuted(port, worker, "ap-1", "ag-t",
+      specOf("bash", { command: "git push" })); // 不可达：静默吞不抛
   });
 });

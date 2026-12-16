@@ -11,6 +11,7 @@
  * 直载通吃；dsh/pi 两家装载桥（ts-hooks 扩展名补全＋meta.dir 改写＋Bun polyfill）因此退役。
  */
 import { spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -168,8 +169,70 @@ export function resetLift(): void {
 
 export const LIFT_RECOVER = "agorad 不可达已 memo（每进程一次）：救活服务后经 doctor resetLift 恢复，无需重启会话";
 
-/** agorad 回环面共用寻址＋超时（拉旗 pullEnforce／拉凭据 pullCredential 同源防漂移）。 */
+/** agorad 回环面共用寻址＋超时（拉旗 pullEnforce／凭据解析/v4 动作同源防漂移）。 */
 export const AGORAD_TIMEOUT_MS = 2000;
 export function agoradUrl(port: number, path: string): string {
   return `http://127.0.0.1:${port}${path}`;
+}
+
+/** Req: F399 v4 信封共用客户端：POST /api/v4/<resource>/<action>，body
+ * {request_id, operation_id?, params}，可选 Bearer＋X-Agora-Session-Id。
+ * 返回 null＝不可达/坏信封（调用方 fail-closed）；ok=false 携 error（含
+ * code——not_found 等拒因分流需要）；ok=true 携 result。 */
+export async function v4Call(
+  port: number,
+  resource: string,
+  action: string,
+  params: Record<string, unknown>,
+  opts: { token?: string; sid?: string; operationId?: string } = {},
+): Promise<{ ok: true; result: Record<string, unknown> } | { ok: false; error: { code: string; message: string } } | null> {
+  try {
+    const r = await fetch(agoradUrl(port, `/api/v4/${resource}/${action}`), {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        ...(opts.token ? { Authorization: `Bearer ${opts.token}` } : {}),
+        ...(opts.sid ? { "X-Agora-Session-Id": opts.sid } : {}),
+      },
+      body: JSON.stringify({
+        request_id: `${resource}-${action}-${randomUUID()}`,
+        ...(opts.operationId ? { operation_id: opts.operationId } : {}),
+        params,
+      }),
+      signal: AbortSignal.timeout(AGORAD_TIMEOUT_MS),
+    });
+    const d = (await r.json().catch(() => null)) as
+      | { ok?: unknown; result?: unknown; error?: { code?: unknown; message?: unknown } }
+      | null;
+    if (d === null || typeof d !== "object" || typeof d.ok !== "boolean") return null;
+    if (d.ok === true && d.result !== null && typeof d.result === "object") {
+      return { ok: true, result: d.result as Record<string, unknown> };
+    }
+    if (d.ok === false && d.error !== null && typeof d.error === "object"
+        && typeof (d.error as any).code === "string") {
+      return { ok: false, error: { code: (d.error as any).code, message: String((d.error as any).message ?? "") } };
+    }
+    return null; // 形状缺＝异常安全向
+  } catch {
+    return null;
+  }
+}
+
+/** Req: F399 只读探针：报告宿主 opencode.json 已注册的 agora MCP 命令是否
+ * v4 壳（agora_mcp_v4 / agora-mcp 入口）。零写宿主配置；缺注册/缺文件＝
+ * {registered:false, v4:false}（安全向）。 */
+export function probeMcpShell(
+  cfgPath = join(homedir(), ".config", "opencode", "opencode.json"),
+): { registered: boolean; v4: boolean } {
+  try {
+    const cfg = JSON.parse(readFileSync(cfgPath, "utf8")) as {
+      mcp?: { agora?: { command?: unknown } };
+    };
+    const cmd = cfg?.mcp?.agora?.command;
+    if (!Array.isArray(cmd)) return { registered: false, v4: false };
+    const joined = cmd.filter((c) => typeof c === "string").join(" ");
+    return { registered: true, v4: /agora_mcp_v4|agora-mcp\b/.test(joined) };
+  } catch {
+    return { registered: false, v4: false };
+  }
 }

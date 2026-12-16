@@ -120,12 +120,13 @@ export function wrongDoorHint(envDir: string, cwd: string, targetPath?: string):
 /**
  * 判定链（F1）：返回引导文案＝拒，null＝放行。
  * 凭据"活动"的本地代理＝持牌＋envDir＋cwd∈envDir；活动任务终审在服务侧（T5 接线对齐）。
- * pull＝本次拉取拒因（F27，缺省 null）：404（not_worker）＝服务侧无在飞 worker 绑定本会话，
- * 单用户模型下即主会话（root 牌从不入插件缓存，404 是主会话的唯一可判据——裁定 A）。
- * readish 面：404→按「主会话例外」放行；worker 凭据/不可达/节流→READ_HINT（fail-closed）。
- * write 面（F27 收殓残留 finding，裁定 A 镜像）：404→DISPATCH_HINT（主会话直改的正确指引
- * ＝派任务，替代生产不可达的 root 缓存死条文路由）；200→已填缓存按 worker env 判定；
- * 不可达/节流→NO_CRED_HINT（fail-closed，未知身份不给主会话指引）。
+ * pull＝本次解析判据（Req: F399 root/worker/unknown，缺省 null）：root＝root.json
+ * 解析证实主会话；worker＝bootstrap 解析命中（cred 已入缓存）；unknown＝两路皆缺/
+ * bind 被拒（安全向）。
+ * readish 面：root→按「主会话例外」放行；worker 凭据/unknown→READ_HINT（fail-closed）。
+ * write 面（F27 收殓残留 finding，裁定 A 镜像）：root→DISPATCH_HINT（主会话直改的正确指引
+ * ＝派任务）；worker 命中已填缓存按 worker env 判定；unknown→NO_CRED_HINT（fail-closed，
+ * 未知身份不给主会话指引）。
  */
 export function shouldBlock(
   tool: string,
@@ -140,7 +141,7 @@ export function shouldBlock(
   if (READISH_TOOLS.has(tool)) {
     if (!under(join(agoraHome(), "state"), target)) return null; // events/wiki/其余裸读开放
     if (cred?.role === "root") return null; // 主会话例外全开
-    if (pull === "not_worker") return null; // F27 裁定 A：非在飞 worker＝可信主类，放行
+    if (pull === "root") return null; // F399：解析证实主会话，放行
     return READ_HINT;
   }
   if (!WRITE_TOOLS.has(tool)) return null;
@@ -153,14 +154,14 @@ export function shouldBlock(
   }
   if (cred?.token && cred.envDir && under(cred.envDir, cwd)
       && under(cred.envDir, target)) return null;
-  // 拒因分流：缓存命中 root 牌＝防御位（生产不入缓存）维持 DISPATCH_HINT；无凭据按拉取
-  // 判据路由（F27 收殓残留 finding，裁定 A 镜像）——404（not_worker）＝主会话直改→
-  // DISPATCH_HINT（「静待重注入」对主会话是死路，正确指引是派任务）；200 命中已填缓存
-  // 走上行 worker env 判定；不可达/节流＝未知身份维持 NO_CRED_HINT fail-closed。
+  // 拒因分流：缓存命中 root 牌＝主会话本尊（F399 root.json 解析产物）维持 DISPATCH_HINT；
+  // 无凭据按解析判据路由——root＝主会话直改→DISPATCH_HINT（「静待重注入」对主会话是死路，
+  // 正确指引是派任务）；worker 命中已填缓存走上行 worker env 判定；unknown＝未知身份
+  // 维持 NO_CRED_HINT fail-closed。
   // 服务不可达默认拒由 index 在 lift 败态时拼 LIFT_RECOVER 附着，不在此分支。
   if (cred?.role === "root") return DISPATCH_HINT;
   if (!cred?.token || !cred.envDir) {
-    if (pull === "not_worker") return DISPATCH_HINT; // F27 裁定 A 镜像：救活写面死条文路由
+    if (pull === "root") return DISPATCH_HINT; // F399 路由镜像：救活写面死条文路由
     return NO_CRED_HINT;
   }
   return wrongDoorHint(cred.envDir, cwd, target);
@@ -185,8 +186,8 @@ export const APPROVAL_UNREACHABLE_HINT =
   "被拦：危险类工具调用无法核验身份/审批状态（服务不可达或凭据缺失）——安全向拒；稍后重试，若持续请经 post(kind=question) 报派发方。";
 
 /** F225 姊妹腿同步判定（纯函数；服务查询异步核验归 index 接线）：
- * 类目外/非 worker（含拉取证实的主会话）→放行；worker＋危险＋引用→verify；
- * worker＋危险＋无引用→APPROVAL_HINT；身份未知（无 cred 且拉取未证实 not_worker）
+ * 类目外/非 worker（含解析证实的 root 主会话）→放行；worker＋危险＋引用→verify；
+ * worker＋危险＋无引用→APPROVAL_HINT；身份未知（无 cred 且解析未证实 root）
  * →fail-closed。pull 参数与 shouldBlock 同口径（PullReason｜null）。 */
 export type DangerVerdict =
   | { kind: "pass" }
@@ -205,8 +206,8 @@ export function dangerGate(
       ? { kind: "verify", approval: approvalRef }
       : { kind: "deny", hint: APPROVAL_HINT };
   }
-  if (cred) return { kind: "pass" }; // dispatcher/root＝批准方，不受辖
-  if (pull === "not_worker") return { kind: "pass" }; // 拉取证实非在飞 worker＝主会话
+  if (cred) return { kind: "pass" }; // root/dispatcher＝批准方，不受辖
+  if (pull === "root") return { kind: "pass" }; // 解析证实主会话（Req: F399 pull=root）
   return { kind: "deny", hint: APPROVAL_UNREACHABLE_HINT }; // 未知身份 fail-closed
 }
 
@@ -215,7 +216,7 @@ export function dangerGate(
  * not_found）→点名状态＋换 key 指引（同 approval_key 幂等返原行——终态后
  * 重登须换新 key 或不带 key）；hash 不匹配→spec 绑定点名（须按原 spec 逐字
  * 重发或重新登记）。三态均回流 approval_request 协议引导。 */
-/** Req: F282 check 失配对照（服务 approvalsvc.check 回放——值不回传只回名字）。 */
+/** Req: F282 check 失配对照（v4 approval.check 回放 detail——值不回传只回名字）。 */
 export interface ApprovalSpecDiff {
   reason?: string;
   tool_registered?: string;

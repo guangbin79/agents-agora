@@ -1,6 +1,8 @@
 /**
  * inject 事件处理（F4）：session.prompt 钩子（T5 实证形状：event {sessionID, messageID,
  * prompt:{text}, delivery}）→BOOT 环境位登记＋credential 消息提取→cred 缓存填充。
+ * v4 已无生产者（Req: F399：凭据投递改 v4 bootstrap 落盘＋插件双态 boot 解析，
+ * 本模块只留存量消息库兼容面）。
  * 消息文本形状与 agorad 侧对齐（task.py dispatch 序）：BOOT 先行（"env: {env}" 登记环境位）、
  * credential 后至，envDir 取缓存既有值合流；亦收单消息双标记形态（issue-agent 单 prompt 发牌）。
  * credential 两形态（F43）：指针形态 "[agora] credential {tid}\nfile: {牌文件}"——hook 进程内

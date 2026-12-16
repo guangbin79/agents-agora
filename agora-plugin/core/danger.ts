@@ -13,17 +13,22 @@
  * $AGORA_HOME/.agora/dangerous-tools 一行一条子串模式（ignore.roster 先例
  * ——热载即改即生效；空行/# 注释跳过；名册只增不减——默认集收紧走代码）。
  *
- * 批准引用两通道（_token/_sid 先例＋bash 不可携额外字段的兜底）：
+ * 批准引用两通道（_meta.agora/_approval 先例＋bash 不可携额外字段的兜底）：
  * ①input._approval 字段（MCP 工具直通形态）；②bash 命令前缀
  * AGORA_APPROVAL=<id>（env 赋值段，含引号形态）。引用是门元数据不是命令
  * 语义——specOf 送服务比对前剥离（服务侧 _norm_spec 双面同规镜像）。
- * 查询腿 POST /approval_check（serverv3 插件拉取面——回环单用户无鉴权
- * 先例）；match 恒服务权威计算，调用方文本不作数。
+ * 查询腿（Req: F399 v4 面）：POST /api/v4/approval/check 携调用者凭据
+ * （Bearer＋X-Agora-Session-Id），params={approval_id,task_id,spec}；match
+ * 恒服务权威计算（allowed＝approved∧match），调用方文本不作数。
+ * 代执行写回（ag-1488c5）＝两跳：先 approval.get 取 expected_version（与
+ * task 绑定），再 approval.execute——尽力而为 fire-and-forget。
  */
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { agoradUrl, AGORAD_TIMEOUT_MS } from "./lift.ts";
+import { randomUUID } from "node:crypto";
+import { agoradUrl, v4Call, AGORAD_TIMEOUT_MS } from "./lift.ts";
 import { agoraHome } from "./hook.ts";
+import type { Cred } from "./cred.ts";
 
 export const APPROVAL_ENV = "AGORA_APPROVAL"; // bash 命令前缀形态的引用通道名
 
@@ -156,74 +161,74 @@ export function specOf(tool: string, input: Record<string, unknown>): {
   return { tool, input: clean };
 }
 
-/** 服务查询腿：POST /approval_check → {approval,status,task,match}｜null。
- * 请求信封＝{approval, task, spec: {tool, input}}（嵌套形——与服务面
- * _approval_check/approvalsvc.check 契约单源同形，跨语言形状由两侧测试
- * 各自锁死＋Python HTTP 面测试同形互证）。
- * null＝不可达/坏形状/tid 缺（任务绑定不可判）——调用方一律按 fail-closed 拒
- * （写闸 NO_CRED_HINT 同哲学）；非 null 时放行判据＝status==="approved"
- * ∧match（合成归调用方）。404（引用不存在）回伪状态 not_found——拒因
- * 分流引导重新登记而非误导重试。无本地缓存——每次判定走服务（崩溃恢复
+/** 服务查询腿（Req: F399 v4）：POST /api/v4/approval/check 携调用者凭据
+ * （Bearer token＋X-Agora-Session-Id），params={approval_id, task_id,
+ * spec:{tool,input}}——actor 恒取服务端认证主体（凭据即身份）。
+ * 返回投影 {approval,status,task,match,detail?}：status＝v4 state；
+ * match＝v4 allowed（approved∧match 合成——放行判据单一来源）。
+ * null＝不可达/坏信封/无凭据（任务绑定不可判）——调用方一律按 fail-closed 拒
+ * （写闸 NO_CRED_HINT 同哲学）。404（not_found 信封）回伪状态 not_found——
+ * 拒因分流引导重新登记而非误导重试。无本地缓存——每次判定走服务（崩溃恢复
  * 零漂移面）。 */
 export async function verifyApproval(
   port: number,
+  cred: Cred | null | undefined,
   approval: string,
   task: string | undefined,
   spec: { tool: string; input: Record<string, unknown> },
 ): Promise<{ approval: string; status: string; task: string; match: boolean;
   detail?: import("./hook").ApprovalSpecDiff } | null> {
-  if (!task) return null;
-  try {
-    const r = await fetch(agoradUrl(port, "/approval_check"), {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        approval, task: task, spec: { tool: spec.tool, input: spec.input },
-      }),
-      signal: AbortSignal.timeout(AGORAD_TIMEOUT_MS),
-    });
-    if (r.status === 404) {
-      return { approval, status: "not_found", task, match: false };
-    }
-    if (!r.ok) return null;
-    const d = (await r.json()) as Record<string, unknown>;
-    if (typeof d.approval !== "string" || typeof d.status !== "string"
-        || typeof d.task !== "string" || typeof d.match !== "boolean") {
-      return null; // 形状缺＝异常安全向
-    }
-    return d as { approval: string; status: string; task: string; match: boolean;
-      detail?: import("./hook").ApprovalSpecDiff };
-  } catch {
-    return null;
+  if (!task || !cred?.token) return null;
+  const r = await v4Call(port, "approval", "check",
+    { approval_id: approval, task_id: task, spec: { tool: spec.tool, input: spec.input } },
+    { token: cred.token, sid: cred.sid });
+  if (r === null) return null;
+  if (r.ok === false) {
+    return r.error.code === "not_found"
+      ? { approval, status: "not_found", task, match: false }
+      : null; // 其余错误码＝异常安全向
   }
+  const d = r.result as { approval?: unknown; state?: unknown; task?: unknown;
+    allowed?: unknown; detail?: unknown };
+  if (typeof d.approval !== "string" || typeof d.state !== "string"
+      || typeof d.task !== "string" || typeof d.allowed !== "boolean") {
+    return null; // 形状缺＝异常安全向
+  }
+  return { approval: d.approval, status: d.state, task: d.task,
+    match: d.allowed, detail: d.detail as import("./hook").ApprovalSpecDiff | undefined };
 }
 
-/** 代执行写回（ag-1488c5）：dispatcher/root/主会话携引用执行危险动作——门放行
- * （批准方不受辖）之外，尽力上报服务侧 pending→executed＋outcome 回流登记方
- * （HXNativeApp 三案根因：代执行零服务交互，登记方永等回流）。fire-and-forget
- * 不 await 不阻塞放行、失败静默（回流缺失有 stale nag/手工解卡兜底）；task 可缺
- * （主会话无凭据绑定——服务侧以 approval 行自绑）。服务只可能关 pending 并
- * 通知，不产生放行资格——上报无提权面。
+/** 代执行写回（ag-1488c5，Req: F399 两跳）：批准方（root/主会话）携引用执行
+ * 危险动作——门放行（批准方不受辖）之外，尽力上报服务侧 pending→executed＋
+ * outcome 回流登记方。第一跳 approval.get 取 expected_version＋task 绑定
+ * （主会话无凭据绑定时 task 绑定随 get 行回供），第二跳 approval.execute。
+ * fire-and-forget 不 await 不阻塞放行、失败静默（回流缺失有 stale nag/手工
+ * 解卡兜底）；get 落空/无 version/task 缺（get 行与凭据皆无绑定）→零第二跳。
+ * 服务只可能关 pending 并通知，不产生放行资格——上报无提权面。
  * shortcut: 上报时机＝execute.before（宿主仅此钩子面）——命令后续真败仍记
  * executed 的漂移窗与 F225「不保批了必执行」同口径，等 execute.after 钩子面
  * 出现再升级。 */
 export function notifyApprovalExecuted(
   port: number | null,
+  cred: Cred | null | undefined,
   approval: string,
   task: string | undefined,
   spec: { tool: string; input: Record<string, unknown> },
-  sid: string,
 ): void {
-  if (port === null) return;
-  void fetch(agoradUrl(port, "/approval_execute"), {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      approval,
-      ...(task ? { task } : {}),
+  if (port === null || !cred?.token) return;
+  void (async (): Promise<void> => {
+    const g = await v4Call(port, "approval", "get", { approval_id: approval },
+      { token: cred.token, sid: cred.sid });
+    if (g === null || g.ok === false) return; // get 落空：尽力而为，零第二跳
+    const version = g.result.version;
+    const execTask = (typeof g.result.task_id === "string" && g.result.task_id)
+      || task; // 服务行绑定权威；凭据绑定兜底
+    if (typeof version !== "number" || !execTask) return;
+    await v4Call(port, "approval", "execute", {
+      approval_id: approval,
+      expected_version: version,
+      task_id: execTask,
       spec: { tool: spec.tool, input: spec.input },
-      sid,
-    }),
-    signal: AbortSignal.timeout(AGORAD_TIMEOUT_MS),
-  }).catch(() => {}); // 尽力而为（F54 口径）：不断工具调用链
+    }, { token: cred.token, sid: cred.sid, operationId: `approval-exec-${randomUUID().replaceAll("-", "")}` });
+  })().catch(() => {}); // 尽力而为（F54 口径）：不断工具调用链
 }

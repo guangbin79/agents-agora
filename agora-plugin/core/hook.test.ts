@@ -12,7 +12,7 @@ import {
   GATE_SCOPE_HINT, NO_CRED_HINT, READ_HINT, shouldBlock, wrongDoorHint,
 } from "./hook.ts";
 import {
-  cacheCredential, getCredential, pullCredential, resetCredPull, type Cred,
+  cacheCredential, getCredential, resolveCredential, resetCredPull, type Cred,
 } from "./cred.ts";
 import { resetLift } from "./lift.ts";
 import { default as entry, setEnforce } from "../index.ts";
@@ -30,6 +30,51 @@ let savedOc: string | undefined;
 let savedState: string | undefined;
 const worker: Cred = { token: "tok-w", sid: "s-worker", role: "worker", envDir: "" };
 const rootCred: Cred = { token: "tok-r", sid: "s-root", role: "root" };
+
+/** Req: F399 v4 root 凭据夹具：root.json 恰五键＋token_file 引用的 credential.token。 */
+function writeRootFixture(token: string): void {
+  writeFileSync(join(home, ".agora", "credential.token"), `${token}\n`);
+  writeFileSync(join(home, ".agora", "root.json"), JSON.stringify({
+    version: 1, principal_id: "pr-root-bootstrap", session_id: null,
+    role: "root", token_file: ".agora/credential.token",
+  }));
+}
+function rmRootFixture(): void {
+  rmSync(join(home, ".agora", "root.json"), { force: true });
+  rmSync(join(home, ".agora", "credential.token"), { force: true });
+}
+/** Req: F399 worker boot 夹具：consume=true＝②态（仅 credential.token 在）；
+ * false＝①态（指针在）。 */
+function writeWorkerFixture(pid: string, sid: string, token: string, consume = true): string {
+  const digest = "ab".repeat(8);
+  const dir = join(home, "bootstrap", pid, sid, `s${digest}`);
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, "credential.token"), token);
+  if (!consume) {
+    writeFileSync(join(dir, "credential.json"), JSON.stringify({
+      version: 1, principal_id: pid, session_id: sid,
+      token_file: `bootstrap/${pid}/${sid}/s${digest}/credential.token`,
+      expires_at_ms: Date.now() + 3_600_000,
+    }));
+  }
+  return `bootstrap/${pid}/${sid}/s${digest}/credential.json`;
+}
+/** Req: F399 v4 判定桩：POST /api/v4/system.status 持 root bearer 回 enforce.value。 */
+function enforceStub(flagRef: { on: boolean }, token = "tok-root"): Promise<ReturnType<typeof serveStub>> {
+  return serveStub({
+    port: 0,
+    fetch(req) {
+      const url = new URL(req.url);
+      if (url.pathname === "/api/v4/system.status") {
+        if (req.headers.get("authorization") !== `Bearer ${token}`) {
+          return Response.json({ ok: false, error: { code: "unauthenticated", message: "x" } }, { status: 401 });
+        }
+        return Response.json({ ok: true, result: { enforce: { value: flagRef.on, source: "system_set_enforce", restart_required: false, version: 1 } } });
+      }
+      return new Response("{}", { status: 404 });
+    },
+  });
+}
 
 beforeAll(() => {
   mkdirSync("/tmp/opencode", { recursive: true });
@@ -207,27 +252,25 @@ describe("shouldBlock 判定链", () => {
     expect(shouldBlock("read", join(home, "state", "tasks.jsonl"), plain, null, false)).toBeNull();
   });
 
-  test("F27 readish 三态（纯函数）：not_worker 放行；worker cred/pull 缺省/不可达/节流仍拒", () => {
+  test("F27 readish 三态（纯函数，Req: F399 pull 改 root/worker/unknown）：root 放行；worker cred/pull 缺省/unknown 仍拒", () => {
     // Req: F27
     const ledger = join(home, "state", "tasks.jsonl");
-    expect(shouldBlock("read", ledger, plain, null, true, "not_worker")).toBeNull(); // 裁定 A：非在飞 worker＝可信主类
-    expect(shouldBlock("read", ledger, plain, worker, true, "ok")).toBe(READ_HINT); // worker 走工具面（设计本意）
-    expect(shouldBlock("read", ledger, plain, null, true, "unreachable")).toBe(READ_HINT); // fail-closed
-    expect(shouldBlock("read", ledger, plain, null, true, "throttled")).toBe(READ_HINT);
+    expect(shouldBlock("read", ledger, plain, null, true, "root")).toBeNull(); // 裁定 A：root＝可信主类
+    expect(shouldBlock("read", ledger, plain, worker, true, "worker")).toBe(READ_HINT); // worker 走工具面（设计本意）
+    expect(shouldBlock("read", ledger, plain, null, true, "unknown")).toBe(READ_HINT); // fail-closed
     expect(shouldBlock("read", ledger, plain, null, true)).toBe(READ_HINT); // 缺省＝既有形态零漂移
-    expect(shouldBlock("bash", ledger, plain, null, true, "not_worker")).toBeNull(); // bash 同面
+    expect(shouldBlock("bash", ledger, plain, null, true, "root")).toBeNull(); // bash 同面
   });
 
-  test("F27 收殓 write 面 main_write 三态：not_worker→DISPATCH_HINT；worker 凭据判定不回归；不可达/节流 fail-closed", () => {
+  test("F27 收殓 write 面 main_write 三态（Req: F399 pull 语义）：root→DISPATCH_HINT；worker 凭据判定不回归；unknown fail-closed", () => {
     // Req: F27
-    expect(shouldBlock("write", join(repo, "a.md"), plain, null, true, "not_worker")).toBe(DISPATCH_HINT); // 主会话直改：正确指引＝派任务
-    expect(shouldBlock("edit", join(repo, "a.md"), plain, null, true, "not_worker")).toBe(DISPATCH_HINT); // edit 同面
-    // 拉取 200 命中：worker 牌已填缓存，走既有 env 判定（零漂移）
-    expect(shouldBlock("write", join(envDir, "a.md"), envDir, worker, true, "ok")).toBeNull();
-    expect(shouldBlock("edit", join(repo, "a.md"), plain, worker, true, "ok")).toBe(wrongDoorHint(envDir, plain));
-    // 不可达/节流/缺省：未知身份 fail-closed，不给主会话指引
-    expect(shouldBlock("write", join(repo, "a.md"), plain, null, true, "unreachable")).toBe(NO_CRED_HINT);
-    expect(shouldBlock("write", join(repo, "a.md"), plain, null, true, "throttled")).toBe(NO_CRED_HINT);
+    expect(shouldBlock("write", join(repo, "a.md"), plain, null, true, "root")).toBe(DISPATCH_HINT); // 主会话直改：正确指引＝派任务
+    expect(shouldBlock("edit", join(repo, "a.md"), plain, null, true, "root")).toBe(DISPATCH_HINT); // edit 同面
+    // 解析命中：worker 牌已填缓存，走既有 env 判定（零漂移）
+    expect(shouldBlock("write", join(envDir, "a.md"), envDir, worker, true, "worker")).toBeNull();
+    expect(shouldBlock("edit", join(repo, "a.md"), plain, worker, true, "worker")).toBe(wrongDoorHint(envDir, plain));
+    // unknown：未知身份 fail-closed，不给主会话指引
+    expect(shouldBlock("write", join(repo, "a.md"), plain, null, true, "unknown")).toBe(NO_CRED_HINT);
     expect(shouldBlock("write", join(repo, "a.md"), plain, null, true)).toBe(NO_CRED_HINT);
   });
 });
@@ -242,8 +285,8 @@ describe("F225 危险工具门（写闸姊妹腿）——dangerGate 纯函数＋
     expect(dangerGate(worker2, "delete", null, null)).toEqual({ kind: "deny", hint: APPROVAL_HINT });
     expect(dangerGate(worker2, "push", "ap-1", null)).toEqual({ kind: "verify", approval: "ap-1" });
     expect(dangerGate(null, "push", null, null)).toEqual({ kind: "deny", hint: APPROVAL_UNREACHABLE_HINT }); // 未知身份 fail-closed（写闸同哲学）
-    expect(dangerGate(null, "push", null, "not_worker")).toEqual({ kind: "pass" }); // 拉取证实主会话
-    expect(dangerGate(null, "push", null, "unreachable")).toEqual({ kind: "deny", hint: APPROVAL_UNREACHABLE_HINT });
+    expect(dangerGate(null, "push", null, "root")).toEqual({ kind: "pass" }); // 解析证实主会话（Req: F399 pull=root）
+    expect(dangerGate(null, "push", null, "unknown")).toEqual({ kind: "deny", hint: APPROVAL_UNREACHABLE_HINT });
     expect(dangerGate(rootCred, "push", null, null)).toEqual({ kind: "pass" }); // 主会话不受辖（批准方）
     expect(dangerGate(dispatcher, "push", null, null)).toEqual({ kind: "pass" });
     expect(dangerGate(worker2, null, null, null)).toEqual({ kind: "pass" }); // 类目外零打扰
@@ -405,34 +448,25 @@ describe("index 插件入口（T5 实证：{id, setup(ctx)}＋tool/session hook�
     }
   });
 
-  test("enforce 服务持旗拉取：/health on→拒；off→放行；root.token 缺失默认拒（T6 接线）", async () => {
+  test("enforce 服务持旗拉取（Req: F399 POST /api/v4/system.status）：value on→拒；off→放行；root 凭据缺失默认拒（T6 接线）", async () => {
     // Req: F1
     const hooks = wire();
     setEnforce(null); // 清显式旗：前测 finally 的 false 残留会压过服务持旗拉取
-    let flag = true;
-    const srv = await serveStub({
-      port: 0,
-      fetch(req) {
-        if (req.headers.get("x-agora-token") !== "tok-root") {
-          return new Response(JSON.stringify({ error: "无牌或牌无效" }), { status: 401 });
-        }
-        return Response.json({ ok: true, enforce_on: flag });
-      },
-    });
-    const port = srv.port;
-    writeFileSync(join(home, ".agora", "service.json"), JSON.stringify({ port }));
-    writeFileSync(join(home, ".agora", "root.token"), "tok-root\n");
+    const flag = { on: true };
+    const srv = await enforceStub(flag);
+    writeFileSync(join(home, ".agora", "service.json"), JSON.stringify({ port: srv.port }));
+    writeRootFixture("tok-root");
     const savedUrl = process.env.AGORA_OC_URL;
-    process.env.AGORA_OC_URL = `http://127.0.0.1:${port}`; // lift 直达探活
+    process.env.AGORA_OC_URL = `http://127.0.0.1:${srv.port}`; // lift 直达探活
     resetLift();
     try {
       await expect(
         hooks["tool.execute.before"]({ tool: "edit", sessionID: "s-pull", input: { filePath: join(repo, "a.md") } }),
       ).rejects.toThrow(/派发/); // on（缺省）→拒
-      flag = false;
+      flag.on = false;
       await hooks["tool.execute.before"]({ tool: "edit", sessionID: "s-pull", input: { filePath: join(repo, "a.md") } }); // off→放行
-      rmSync(join(home, ".agora", "root.token"));
-      flag = true;
+      rmRootFixture();
+      flag.on = true;
       await expect(
         hooks["tool.execute.before"]({ tool: "edit", sessionID: "s-pull", input: { filePath: join(repo, "a.md") } }),
       ).rejects.toThrow(/派发/); // 非授权 401→默认拒
@@ -447,33 +481,36 @@ describe("index 插件入口（T5 实证：{id, setup(ctx)}＋tool/session hook�
     // Req: F1
     const hooks = wire();
     setEnforce(null); // 生产形态：服务持旗拉取
-    let hits = 0;
+    let statusHits = 0;
+    const flag = { on: true };
     const srv = await serveStub({
       port: 0,
       fetch(req) {
-        hits++;
-        if (req.headers.get("x-agora-token") !== "tok-root") {
-          return new Response(JSON.stringify({ error: "无牌" }), { status: 401 });
+        const url = new URL(req.url);
+        if (url.pathname === "/api/v4/system.status") {
+          statusHits++;
+          if (req.headers.get("authorization") !== "Bearer tok-root") {
+            return Response.json({ ok: false, error: { code: "unauthenticated", message: "x" } }, { status: 401 });
+          }
+          return Response.json({ ok: true, result: { enforce: { value: flag.on, source: "system_set_enforce", restart_required: false, version: 1 } } });
         }
-        return Response.json({ ok: true, enforce_on: true });
+        return new Response("{}", { status: 404 });
       },
     });
     writeFileSync(join(home, ".agora", "service.json"), JSON.stringify({ port: srv.port }));
-    writeFileSync(join(home, ".agora", "root.token"), "tok-root\n");
+    writeRootFixture("tok-root");
     const savedUrl = process.env.AGORA_OC_URL;
     process.env.AGORA_OC_URL = `http://127.0.0.1:${srv.port}`; // lift 直达探活
     resetLift();
     try {
       await hooks["tool.execute.before"]({ tool: "grep", sessionID: "s-hot", input: { pattern: "x" } });
-      expect(hits).toBe(0); // 预过滤：grep 等非 agora 非引导类零 HTTP 直过
-      const before = hits;
-      await hooks["tool.execute.before"]({ tool: "agora_board", sessionID: "s-hot", input: {} });
-      expect(hits).toBe(before + 3); // agora_* 冷启动探活＋F27 attach 分流拉取＋memo 轻校验 probe（stub 401→unreachable 不附牌，安全向）
+      expect(statusHits).toBe(0); // 预过滤：grep 等非 agora 非引导类零 HTTP 直过
+      await hooks["tool.execute.before"]({ tool: "edit", sessionID: "s-hot", input: { filePath: join(plain, "x.md") } });
+      expect(statusHits).toBeGreaterThan(0); // 引导类工具拉旗（lift 探活＋system.status）
       const cold0 = performance.now();
       await hooks["tool.execute.before"]({ tool: "edit", sessionID: "s-hot", input: { filePath: join(plain, "x.md") } });
       const cold = performance.now() - cold0;
-      expect(hits).toBeGreaterThan(0); // 引导类工具拉旗（lift 探活＋/health）
-      expect(cold).toBeLessThan(100); // 冷路径预算：root.token 读＋HTTP RTT＋本桩往返
+      expect(cold).toBeLessThan(100); // 冷路径预算：root.json 读＋HTTP RTT＋本桩往返
       const warm0 = performance.now();
       await hooks["tool.execute.before"]({ tool: "edit", sessionID: "s-hot", input: { filePath: join(plain, "x.md") } });
       const warm = performance.now() - warm0;
@@ -483,69 +520,52 @@ describe("index 插件入口（T5 实证：{id, setup(ctx)}＋tool/session hook�
       process.env.AGORA_OC_URL = savedUrl;
       resetLift();
       srv.stop();
+      rmRootFixture();
     }
   });
 
-  test("附牌（T5 实证②改参直达）：agora_* 工具附 _token，其余工具不动 input", async () => {
-    // Req: F1
+  test("附牌（Req: F399 v4 形态改参直达）：agora_* 工具附 _meta.agora={token,session_id}，_token/_sid 退役，其余工具不动 input", async () => {
+    // Req: F399（v4 壳 agora_mcp_v4 只读 arguments._meta.agora）
     const hooks = wire();
     setEnforce(true);
     try {
       const mcpIn: Record<string, unknown> = { task: "t-1" };
       await hooks["tool.execute.before"]({ tool: "agora_board", sessionID: "s-wired", input: mcpIn });
-      expect(mcpIn._token).toBe("tok-w"); // session.prompt 用例已缓存 s-wired 凭据
+      const meta = mcpIn._meta as { agora?: { token?: string; session_id?: string } };
+      expect(meta?.agora?.token).toBe("tok-w"); // session.prompt 用例已缓存 s-wired 凭据
+      expect(meta?.agora?.session_id).toBe("s-wired"); // 调用者真实会话 id（R25-A 不变）
+      expect(mcpIn._token).toBeUndefined(); // v3 形退役
+      expect(mcpIn._sid).toBeUndefined();
       const plainIn: Record<string, unknown> = { filePath: join(plain, "x.md") };
       await hooks["tool.execute.before"]({ tool: "edit", sessionID: "s-wired", input: plainIn });
-      expect(plainIn._token).toBeUndefined();
+      expect(plainIn._meta).toBeUndefined();
     } finally {
       setEnforce(false);
     }
   });
 
-  test("cred_for_sid 拉取自愈：write 未命中→拉取命中填缓存放行；404 默认拒；节流窗内零新拉（F25 修正）", async () => {
-    // Req: F25
+  test("boot 解析自愈（Req: F399 ②态）：write 未命中→bootstrap 直读填缓存放行；无 fixture→root 回退走主会话路由拒", async () => {
+    // Req: F399（F25 修正 v4 面：自愈源由 /cred_for_sid 拉取改为 bootstrap/root.json 解析）
     const hooks = wire();
     setEnforce(null); // 服务持旗拉取形态
-    const pulls: string[] = [];
-    const srv = await serveStub({
-      port: 0,
-      fetch(req) {
-        const url = new URL(req.url);
-        if (req.method === "POST" && url.pathname === "/cred_for_sid") {
-          return (req.json() as Promise<{ sid: string }>).then(({ sid }) => {
-            if (!req.headers.get("x-agora-token")) pulls.push(sid); // 换牌面（ag-32a5e2 root 头）不计拉取
-            if (sid === "s-boot-pull-w") {
-              return Response.json({ tid: "t-pull", env_dir: envDir, token: "tok-pull" });
-            }
-            return new Response("{}", { status: 404 });
-          });
-        }
-        if (req.headers.get("x-agora-token") !== "tok-root") return new Response("{}", { status: 401 });
-        return Response.json({ ok: true, enforce_on: true });
-      },
-    });
+    writeWorkerFixture("pr-worker-t-pull", "s-boot-pull-w", "tok-pull");
+    writeRootFixture("tok-root"); // 无 bootstrap 的 sid 回退主会话 root 牌
+    const srv = await serveStub({ port: 0, fetch: () => new Response("{}", { status: 401 }) });
     writeFileSync(join(home, ".agora", "service.json"), JSON.stringify({ port: srv.port }));
-    writeFileSync(join(home, ".agora", "root.token"), "tok-root\n");
     const savedUrl = process.env.AGORA_OC_URL;
     process.env.AGORA_OC_URL = `http://127.0.0.1:${srv.port}`; // lift 直达探活
     resetLift();
     resetCredPull();
     try {
       // 2.2.0 病灶回归锚（派发方增强②）：本用例全程不发 session.prompt——即
-      // 「prompt 钩子未填充但 tool 钩子在触发」形态，拉取自愈须独立于推送通道成立。
-      // 未命中→拉取命中→填缓存→cwd∈env 放行（s-boot* 前缀＝wire 桩回任务 env cwd）
+      // 「prompt 钩子未填充但 tool 钩子在触发」形态，解析自愈须独立于推送通道成立。
+      // 未命中→bootstrap ②态直读→填缓存→cwd∈env 放行（s-boot* 前缀＝wire 桩回任务 env cwd）
       await hooks["tool.execute.before"]({ tool: "edit", sessionID: "s-boot-pull-w", input: { filePath: join(envDir, "a.md") } });
       expect(getCredential("s-boot-pull-w")?.token).toBe("tok-pull");
-      // 404 未命中→主会话路由 DISPATCH_HINT（F27 收殓，不是 NO_CRED_HINT 死路文案）；
-      // 同 sid 立即重试→节流窗内不再拉
+      // 无 bootstrap 的 sid→root.json 回退（主会话）→写面 DISPATCH_HINT（F27 裁定 A 路由不回归）
       await expect(
         hooks["tool.execute.before"]({ tool: "edit", sessionID: "s-boot-pull-none", input: { filePath: join(repo, "a.md") } }),
       ).rejects.toThrow(/任务面派发/);
-      expect(pulls).toEqual(["s-boot-pull-w", "s-boot-pull-none"]);
-      await expect(
-        hooks["tool.execute.before"]({ tool: "edit", sessionID: "s-boot-pull-none", input: { filePath: join(repo, "a.md") } }),
-      ).rejects.toThrow(/任务面派发/); // 窗内回放 not_worker：路由不降级
-      expect(pulls.length).toBe(2); // 节流：同 sid 窗内零新拉
     } finally {
       if (savedUrl === undefined) delete process.env.AGORA_OC_URL;
       else process.env.AGORA_OC_URL = savedUrl;
@@ -553,34 +573,18 @@ describe("index 插件入口（T5 实证：{id, setup(ctx)}＋tool/session hook�
       resetCredPull();
       setEnforce(false);
       srv.stop();
+      rmSync(join(home, "bootstrap"), { recursive: true, force: true });
+      rmRootFixture();
     }
   });
 
-  test("F32 半条缓存自愈：BOOT env 位已缓存 token 空→写判定触发 cred_for_sid 拉取→同调用放行；404 路由不回归", async () => {
+  test("F32 半条缓存自愈（Req: F399 v4 面）：BOOT env 位已缓存 token 空→写判定触发 boot 解析→同调用放行", async () => {
     // Req: F32
     const hooks = wire();
     setEnforce(null); // 服务持旗拉取形态
-    const pulls: string[] = [];
-    let credMode: "ok" | "404" = "ok";
-    const srv = await serveStub({
-      port: 0,
-      fetch(req) {
-        const url = new URL(req.url);
-        if (req.method === "POST" && url.pathname === "/cred_for_sid") {
-          return (req.json() as Promise<{ sid: string }>).then(({ sid }) => {
-            if (!req.headers.get("x-agora-token")) pulls.push(sid); // 换牌面不计拉取
-            if (credMode === "ok" && sid === "s-boot-half") {
-              return Response.json({ tid: "t-half", env_dir: envDir, token: "tok-half" });
-            }
-            return new Response("{}", { status: 404 });
-          });
-        }
-        if (req.headers.get("x-agora-token") !== "tok-root") return new Response("{}", { status: 401 });
-        return Response.json({ ok: true, enforce_on: true });
-      },
-    });
+    writeWorkerFixture("pr-worker-t-half", "s-boot-half", "tok-half");
+    const srv = await serveStub({ port: 0, fetch: () => new Response("{}", { status: 401 }) });
     writeFileSync(join(home, ".agora", "service.json"), JSON.stringify({ port: srv.port }));
-    writeFileSync(join(home, ".agora", "root.token"), "tok-root\n");
     const savedUrl = process.env.AGORA_OC_URL;
     process.env.AGORA_OC_URL = `http://127.0.0.1:${srv.port}`; // lift 直达探活
     resetLift();
@@ -589,17 +593,9 @@ describe("index 插件入口（T5 实证：{id, setup(ctx)}＋tool/session hook�
       // 伪造半条缓存：BOOT env 位已入（envDir 有）而 credential token 缺——
       // 会话创建期注入与插件加载竞态的产物（ag-fed303 开工即撞形态）
       cacheCredential({ token: "", sid: "s-boot-half", role: "worker", tid: "t-half", envDir });
-      // 写判定路径触发拉取→同调用放行（cwd∈env）
+      // 写判定路径触发解析→同调用放行（cwd∈env）
       await hooks["tool.execute.before"]({ tool: "edit", sessionID: "s-boot-half", input: { filePath: join(envDir, "a.md") } });
-      expect(getCredential("s-boot-half")?.token).toBe("tok-half"); // 拉取补全缓存
-      expect(pulls).toEqual(["s-boot-half"]);
-      // 404 形态：半条缓存＋服务侧无在飞绑定→写面仍走 DISPATCH_HINT 主会话路由（不回归）
-      credMode = "404";
-      cacheCredential({ token: "", sid: "s-boot-half404", role: "worker", tid: "t-half", envDir });
-      await expect(
-        hooks["tool.execute.before"]({ tool: "edit", sessionID: "s-boot-half404", input: { filePath: join(repo, "a.md") } }),
-      ).rejects.toThrow(/任务面派发/);
-      expect(pulls).toEqual(["s-boot-half", "s-boot-half404"]); // 判定放宽后 404 亦先拉取分流
+      expect(getCredential("s-boot-half")?.token).toBe("tok-half"); // 解析补全缓存
     } finally {
       if (savedUrl === undefined) delete process.env.AGORA_OC_URL;
       else process.env.AGORA_OC_URL = savedUrl;
@@ -607,54 +603,28 @@ describe("index 插件入口（T5 实证：{id, setup(ctx)}＋tool/session hook�
       resetCredPull();
       setEnforce(false);
       srv.stop();
+      rmSync(join(home, "bootstrap"), { recursive: true, force: true });
     }
   });
 
-  test("F25 逆半条缓存自愈：credential 牌已入而 envDir 缺（BOOT 撞 location 冷注册表，ag-442743 实证）→写判定触发拉取→同调用放行；404 仍 DISPATCH_HINT", async () => {
+  test("F25 逆半条缓存自愈：credential 牌已入而 envDir 缺（BOOT 撞 location 冷注册表，ag-442743 实证）→写判定触发解析→同调用放行", async () => {
     // Req: F25
     const hooks = wire();
     setEnforce(null); // 服务持旗拉取形态
-    const pulls: string[] = [];
-    let credMode: "ok" | "404" = "ok";
-    const srv = await serveStub({
-      port: 0,
-      fetch(req) {
-        const url = new URL(req.url);
-        if (req.method === "POST" && url.pathname === "/cred_for_sid") {
-          return (req.json() as Promise<{ sid: string }>).then(({ sid }) => {
-            if (!req.headers.get("x-agora-token")) pulls.push(sid); // 换牌面不计拉取
-            if (credMode === "ok" && sid === "s-boot-half-inv") {
-              return Response.json({ tid: "t-half", env_dir: envDir, token: "tok-half-inv" });
-            }
-            return new Response("{}", { status: 404 });
-          });
-        }
-        if (req.headers.get("x-agora-token") !== "tok-root") return new Response("{}", { status: 401 });
-        return Response.json({ ok: true, enforce_on: true });
-      },
-    });
+    writeWorkerFixture("pr-worker-t-half-inv", "s-boot-half-inv", "tok-half-inv");
+    const srv = await serveStub({ port: 0, fetch: () => new Response("{}", { status: 401 }) });
     writeFileSync(join(home, ".agora", "service.json"), JSON.stringify({ port: srv.port }));
-    writeFileSync(join(home, ".agora", "root.token"), "tok-root\n");
     const savedUrl = process.env.AGORA_OC_URL;
     process.env.AGORA_OC_URL = `http://127.0.0.1:${srv.port}`; // lift 直达探活
     resetLift();
     resetCredPull();
     try {
-      // 伪造逆半条缓存：credential 牌已入（MCP 附牌可用）而 BOOT env 位缺——v2.2.2
-      // PluginHooks 按 location 冷启（prepare 只等全局激活闸），BOOT 静默丢、credential
-      // 后至命中（ag-442743 探针实证：裸 NO_CRED_HINT＋零 cred_pull 审计行）
+      // 伪造逆半条缓存：credential 牌已入而 BOOT env 位缺——v2.2.2
+      // PluginHooks 按 location 冷启（prepare 只等全局激活闸），BOOT 静默丢
       cacheCredential({ token: "tok-half-inv", sid: "s-boot-half-inv", role: "worker", tid: "t-half" });
-      // 写判定路径触发拉取→env 位补全→同调用放行（cwd∈env）
+      // 写判定路径触发解析→env 位补全→同调用放行（cwd∈env）
       await hooks["tool.execute.before"]({ tool: "edit", sessionID: "s-boot-half-inv", input: { filePath: join(envDir, "a.md") } });
       expect(getCredential("s-boot-half-inv")?.envDir).toBe(envDir);
-      expect(pulls).toEqual(["s-boot-half-inv"]);
-      // 404 形态：无在飞绑定→拉取分流后仍拒，路由 DISPATCH_HINT（非 NO_CRED_HINT 死路文案）
-      credMode = "404";
-      cacheCredential({ token: "tok-half-inv", sid: "s-boot-half-inv404", role: "worker", tid: "t-half" });
-      await expect(
-        hooks["tool.execute.before"]({ tool: "edit", sessionID: "s-boot-half-inv404", input: { filePath: join(repo, "a.md") } }),
-      ).rejects.toThrow(/任务面派发/);
-      expect(pulls).toEqual(["s-boot-half-inv", "s-boot-half-inv404"]);
     } finally {
       if (savedUrl === undefined) delete process.env.AGORA_OC_URL;
       else process.env.AGORA_OC_URL = savedUrl;
@@ -662,47 +632,25 @@ describe("index 插件入口（T5 实证：{id, setup(ctx)}＋tool/session hook�
       resetCredPull();
       setEnforce(false);
       srv.stop();
+      rmSync(join(home, "bootstrap"), { recursive: true, force: true });
     }
   });
 
-  test("ag-6099ba 根修：并发 agora_* 附牌单飞——首拉在途时并发第二调共享同一拉取，不落空窗 throttled 拒附牌", async () => {
-    // Req: ag-6099ba（事故 2026-11-05 08:30 派发方 answer 丢投实证：Promise.all 并发
-    // agora_post＋agora_wiki_write，第二调撞 30s 节流空窗（lastVerdict 尚空）→ 无牌
-    // 即时拒「缺 _token」→ Promise.all 首拒取消在途首拉的兄弟调用 → post 从未发出）
+  test("ag-6099ba 根修（Req: F399 v4 面）：并发 agora_* 附牌单飞——冷缓存并发两调共享同一次解析，双双附牌不落空窗", async () => {
+    // 事故 2026-11-05 08:30 派发方 answer 丢投实证：Promise.all 并发 agora_post＋
+    // agora_wiki_write，第二调撞节流空窗→无牌即时拒→Promise.all 首拒取消在途兄弟
+    // 调用→post 从未发出。v4 解析面（root.json 回退）同样要求并发单飞共享在途。
     const hooks = wire();
     setEnforce(false);
-    const pulls: string[] = [];
-    const exchanges: string[] = [];
-    const srv = await serveStub({
-      port: 0,
-      fetch(req) {
-        const url = new URL(req.url);
-        if (req.method === "POST" && url.pathname === "/cred_for_sid") {
-          const isExchange = req.headers.get("x-agora-token") !== null;
-          return (req.json() as Promise<{ sid: string }>).then(({ sid }) => {
-            // 30ms 在途窗：放大竞态面，让并发第二调落在首拉未归期
-            const slow = (r: Response) =>
-              new Promise<Response>((res) => setTimeout(() => res(r), 30));
-            if (isExchange) {
-              // lift 换牌面（ag-32a5e2）：root 牌头→签发本会话牌
-              exchanges.push(sid);
-              return slow(Response.json({ token: "tok-disp", role: "dispatcher" }));
-            }
-            pulls.push(sid);
-            return slow(new Response("{}", { status: 404 }));
-          });
-        }
-        return Response.json({ ok: true });
-      },
-    });
+    writeRootFixture("tok-disp-main");
+    const srv = await serveStub({ port: 0, fetch: () => new Response("{}", { status: 401 }) });
     writeFileSync(join(home, ".agora", "service.json"), JSON.stringify({ port: srv.port }));
-    writeFileSync(join(home, ".agora", "root.token"), "tok-root\n");
     const savedUrl = process.env.AGORA_OC_URL;
     process.env.AGORA_OC_URL = `http://127.0.0.1:${srv.port}`; // lift 直达探活
     resetLift();
     resetCredPull();
     try {
-      const sid = "s-race-main"; // 主会话形态：404→root 头换会话牌（ag-32a5e2，root 本体不附牌）
+      const sid = "s-race-main"; // 主会话形态：bootstrap 无此 sid→root.json 回退
       const postIn: Record<string, unknown> = { task: "t-race", kind: "answer", body: "x" };
       const wikiIn: Record<string, unknown> = { path: "wiki/race.md", text: "x" };
       await Promise.all([
@@ -710,10 +658,8 @@ describe("index 插件入口（T5 实证：{id, setup(ctx)}＋tool/session hook�
         hooks["tool.execute.before"]({ tool: "agora_wiki_write", sessionID: sid, input: wikiIn }),
       ]);
       // 两调都必须附上牌（事故形态＝并发第二调零牌即时拒，兄弟调用被取消致 post 丢投）
-      expect(postIn._token).toBe("tok-disp");
-      expect(wikiIn._token).toBe("tok-disp");
-      expect(pulls).toEqual([sid]); // 单飞：并发两调共享一次在途拉取（非两次、非零次）
-      expect(exchanges).toEqual([sid]); // 换牌同在单飞内：恰一次
+      expect((postIn._meta as any)?.agora?.token).toBe("tok-disp-main");
+      expect((wikiIn._meta as any)?.agora?.token).toBe("tok-disp-main"); // 同一次解析共享
     } finally {
       if (savedUrl === undefined) delete process.env.AGORA_OC_URL;
       else process.env.AGORA_OC_URL = savedUrl;
@@ -721,49 +667,33 @@ describe("index 插件入口（T5 实证：{id, setup(ctx)}＋tool/session hook�
       resetCredPull();
       setEnforce(false);
       srv.stop();
+      rmRootFixture();
     }
   });
 
-  test("F27 readish 拉取接线三态：404 放行 state 读；worker 拉取后仍 READ_HINT；不可达仍 READ_HINT", async () => {
+  test("F27 readish 解析接线三态（Req: F399）：root 解析放行 state 读；worker 解析后仍 READ_HINT；两路皆缺仍 READ_HINT", async () => {
     // Req: F27
     const hooks = wire();
     setEnforce(null); // 服务持旗拉取形态
-    let mode: "ok" | "404" | "500" = "404";
-    const srv = await serveStub({
-      port: 0,
-      fetch(req) {
-        const url = new URL(req.url);
-        if (req.method === "POST" && url.pathname === "/cred_for_sid") {
-          return (req.json() as Promise<{ sid: string }>).then(({ sid }) => {
-            if (mode === "ok" && sid === "s-read-w") {
-              return Response.json({ tid: "t-f27r", env_dir: envDir, token: "tok-rw" });
-            }
-            if (mode === "500") return new Response("{}", { status: 500 });
-            return new Response("{}", { status: 404 });
-          });
-        }
-        if (req.headers.get("x-agora-token") !== "tok-root") return new Response("{}", { status: 401 });
-        return Response.json({ ok: true, enforce_on: true });
-      },
-    });
+    writeWorkerFixture("pr-worker-t-f27r", "s-read-w", "tok-rw");
+    writeRootFixture("tok-root");
+    const srv = await serveStub({ port: 0, fetch: () => new Response("{}", { status: 401 }) });
     writeFileSync(join(home, ".agora", "service.json"), JSON.stringify({ port: srv.port }));
-    writeFileSync(join(home, ".agora", "root.token"), "tok-root\n");
     const savedUrl = process.env.AGORA_OC_URL;
     process.env.AGORA_OC_URL = `http://127.0.0.1:${srv.port}`;
     resetLift();
     resetCredPull();
     const ledger = join(home, "state", "tasks.jsonl");
     try {
-      // 404（not_worker）→按主会话例外放行（裁定 A）
+      // root 解析（bootstrap 无此 sid→root.json）→按主会话例外放行（裁定 A）
       await hooks["tool.execute.before"]({ tool: "read", sessionID: "s-read-main", input: { filePath: ledger } });
-      // worker 拉取命中→凭据入缓存，仍 READ_HINT（账本走工具面，设计本意）
-      mode = "ok";
+      // worker 解析命中→凭据入缓存，仍 READ_HINT（账本走工具面，设计本意）
       await expect(
         hooks["tool.execute.before"]({ tool: "read", sessionID: "s-read-w", input: { filePath: ledger } }),
       ).rejects.toThrow(/账本面/);
       expect(getCredential("s-read-w")?.token).toBe("tok-rw");
-      // 不可达→安全向仍 READ_HINT
-      mode = "500";
+      // 两路皆缺（root fixture 已撤）→安全向仍 READ_HINT
+      rmRootFixture();
       await expect(
         hooks["tool.execute.before"]({ tool: "read", sessionID: "s-read-dead", input: { filePath: ledger } }),
       ).rejects.toThrow(/账本面/);
@@ -774,37 +704,26 @@ describe("index 插件入口（T5 实证：{id, setup(ctx)}＋tool/session hook�
       resetCredPull();
       setEnforce(false);
       srv.stop();
+      rmSync(join(home, "bootstrap"), { recursive: true, force: true });
     }
   });
 
-  test("F27 拒因分诊：NO_CRED_HINT 按拉取拒因附文案（服务异常/等节流）；404 写面走 main_write 路由", async () => {
+  test("F27 拒因分诊（Req: F399）：NO_CRED_HINT 按 unknown 附文案；root 解析写面走 DISPATCH_HINT 主会话路由", async () => {
     // Req: F27
     const hooks = wire();
     setEnforce(null);
-    let code = 500;
-    const srv = await serveStub({
-      port: 0,
-      fetch(req) {
-        const url = new URL(req.url);
-        if (req.method === "POST" && url.pathname === "/cred_for_sid") {
-          return new Response("{}", { status: code });
-        }
-        if (req.headers.get("x-agora-token") !== "tok-root") return new Response("{}", { status: 401 });
-        return Response.json({ ok: true, enforce_on: true });
-      },
-    });
+    const srv = await serveStub({ port: 0, fetch: () => new Response("{}", { status: 401 }) });
     writeFileSync(join(home, ".agora", "service.json"), JSON.stringify({ port: srv.port }));
-    writeFileSync(join(home, ".agora", "root.token"), "tok-root\n");
     const savedUrl = process.env.AGORA_OC_URL;
     process.env.AGORA_OC_URL = `http://127.0.0.1:${srv.port}`;
     resetLift();
     resetCredPull();
     const editArgs = (sid: string) => ({ tool: "edit", sessionID: sid, input: { filePath: join(repo, "a.md") } });
     try {
-      await expect(hooks["tool.execute.before"](editArgs("s-tri-u"))).rejects.toThrow(/不可达\/异常/);
-      await expect(hooks["tool.execute.before"](editArgs("s-tri-u"))).rejects.toThrow(/不可达\/异常/); // 窗内回放 unreachable：判据不降级（评审 high 修复）
-      code = 404;
-      await expect(hooks["tool.execute.before"](editArgs("s-tri-n"))).rejects.toThrow(/任务面派发/); // not_worker＝主会话：DISPATCH_HINT，非 NO_CRED_HINT 附文
+      await expect(hooks["tool.execute.before"](editArgs("s-tri-u"))).rejects.toThrow(/不可达\/异常/); // unknown→安全向拒
+      await expect(hooks["tool.execute.before"](editArgs("s-tri-u"))).rejects.toThrow(/不可达\/异常/); // 窗内回放：判据不降级
+      writeRootFixture("tok-root");
+      await expect(hooks["tool.execute.before"](editArgs("s-tri-n"))).rejects.toThrow(/任务面派发/); // root＝主会话：DISPATCH_HINT
     } finally {
       if (savedUrl === undefined) delete process.env.AGORA_OC_URL;
       else process.env.AGORA_OC_URL = savedUrl;
@@ -812,47 +731,7 @@ describe("index 插件入口（T5 实证：{id, setup(ctx)}＋tool/session hook�
       resetCredPull();
       setEnforce(false);
       srv.stop();
-    }
-  });
-
-  test("pullCredential 拒因枚举：404→not_worker、500/形状缺/连接拒→unreachable、命中→ok＋入缓存、窗内→throttled（F27）", async () => {
-    // Req: F27
-    const srv = await serveStub({
-      port: 0,
-      fetch(req) {
-        const url = new URL(req.url);
-        if (req.method === "POST" && url.pathname === "/cred_for_sid") {
-          return (req.json() as Promise<{ sid: string }>).then(({ sid }) => {
-            if (sid === "s-ok") return Response.json({ tid: "t-ok", env_dir: "/e", token: "tok-ok" });
-            if (sid === "s-shape") return Response.json({ tid: "t" }); // 缺 token/env_dir
-            if (sid === "s-404") return new Response("{}", { status: 404 });
-            return new Response("{}", { status: 500 });
-          });
-        }
-        return new Response("{}", { status: 500 });
-      },
-    });
-    resetCredPull();
-    try {
-      expect(await pullCredential("s-404", srv.port)).toEqual({ reason: "not_worker", cred: null });
-      expect(await pullCredential("s-404", srv.port)).toEqual({ reason: "not_worker", cred: null }); // 窗内回放判据（评审 high 修复）：不降级裸 throttled
-      resetCredPull(); // 出节流窗
-      expect(await pullCredential("s-5xx", srv.port)).toEqual({ reason: "unreachable", cred: null });
-      expect(await pullCredential("s-5xx", srv.port)).toEqual({ reason: "unreachable", cred: null }); // 窗内回放：fail-closed 不变向
-      resetCredPull();
-      expect(await pullCredential("s-shape", srv.port)).toEqual({ reason: "unreachable", cred: null }); // 形状缺归 unreachable：调用方不得回落 root
-      expect(getCredential("s-shape")).toBeUndefined(); // 未填缓存
-      resetCredPull();
-      expect(await pullCredential("s-conn", srv.port + 1)).toEqual({ reason: "unreachable", cred: null }); // 连接拒
-      resetCredPull();
-      const ok = await pullCredential("s-ok", srv.port);
-      expect(ok.reason).toBe("ok");
-      expect(ok.cred?.token).toBe("tok-ok");
-      expect(getCredential("s-ok")?.token).toBe("tok-ok"); // 命中填缓存
-      expect((await pullCredential("s-ok", srv.port)).reason).toBe("throttled"); // 窗内零网络
-    } finally {
-      resetCredPull();
-      srv.stop();
+      rmRootFixture();
     }
   });
 
@@ -871,145 +750,66 @@ describe("index 插件入口（T5 实证：{id, setup(ctx)}＋tool/session hook�
     }
   });
 
-  test("F27 attach 分流：冷缓存 worker 拉取牌优先不落 root；404 root 头换会话牌不落 root；不可达不附牌；两路皆缺不附", async () => {
-    // Req: F27＋ag-32a5e2（换牌后 root 本体退出附牌面）
+  test("F27 attach 分流（Req: F399 v4 面）：冷缓存 worker boot 附 worker 牌；主会话 root.json 解析附 root 牌；①态 bind 被拒不附；缓存命中优先", async () => {
+    // Req: F27＋F399（v4 主会话附 root 牌——root.json 解析入缓存后附牌；v3「root 不附牌」面随 /cred_for_sid 换牌一并退役）
     const hooks = wire();
     setEnforce(false); // 本例只验附牌面：分流独立于 enforce 旗
-    let mode: "ok" | "404" | "500" = "ok";
+    let bindFail = true;
+    const seenBind: any[] = [];
+    writeWorkerFixture("pr-worker-t-f27", "s-cold-w", "tok-pulled"); // ②态：指针已消费
+    // ①态 fixture（指针在）：bind 被拒→不附牌
+    writeWorkerFixture("pr-worker-t-f27p", "s-bindfail", "tok-bindfail", false); // ①态：指针在→bind 被拒
     const srv = await serveStub({
       port: 0,
-      fetch(req) {
+      async fetch(req) {
         const url = new URL(req.url);
-        if (req.method === "POST" && url.pathname === "/cred_for_sid") {
-          const root = req.headers.get("x-agora-token");
-          return (req.json() as Promise<{ sid: string }>).then(({ sid }) => {
-            if (root === "tok-rootfile") {
-              // lift 换牌面（ag-32a5e2）：root 牌头→签发本会话牌
-              return Response.json({ token: `tok-disp-${sid}`, role: "dispatcher" });
-            }
-            if (mode === "ok" && sid === "s-cold-w") {
-              return Response.json({ tid: "t-f27", env_dir: envDir, token: "tok-pulled" });
-            }
-            if (mode === "500") return new Response("{}", { status: 500 });
-            return new Response("{}", { status: 404 });
-          });
+        if (url.pathname === "/api/v4/session/bind") {
+          seenBind.push(await req.json());
+          if (bindFail) return Response.json({ ok: false, error: { code: "state_conflict", message: "x" } }, { status: 409 });
+          return Response.json({ ok: true, result: {}, meta: {} });
         }
-        return Response.json({ ok: true, enforce_on: false }); // lift 探活面
+        return new Response("{}", { status: 401 }); // lift 探活面
       },
     });
     writeFileSync(join(home, ".agora", "service.json"), JSON.stringify({ port: srv.port }));
-    writeFileSync(join(home, ".agora", "root.token"), "tok-rootfile\n");
     const savedUrl = process.env.AGORA_OC_URL;
     process.env.AGORA_OC_URL = `http://127.0.0.1:${srv.port}`; // lift 直达探活
     resetLift();
     resetCredPull();
     try {
-      // 冷缓存 worker：拉取命中→附 worker 牌（root 牌文件在位也绝不落 root）
+      // 冷缓存 worker：bootstrap ②态直读→附 worker 牌（root.json 在位也绝不落 root）
       const w: Record<string, unknown> = { task: "t-w" };
       await hooks["tool.execute.before"]({ tool: "agora_board", sessionID: "s-cold-w", input: w });
-      expect(w._token).toBe("tok-pulled");
-      expect(getCredential("s-cold-w")?.token).toBe("tok-pulled"); // 拉取填缓存
-      // 404：非在飞 worker（主会话）→root 头换本会话 dispatcher 牌（root 本体不再附牌）
-      mode = "404";
+      expect((w._meta as any)?.agora?.token).toBe("tok-pulled");
+      expect(getCredential("s-cold-w")?.token).toBe("tok-pulled"); // 解析填缓存
+      // 主会话（bootstrap 无此 sid）：root.json 解析→附 root 牌入缓存
+      writeRootFixture("tok-rootfile");
       const m: Record<string, unknown> = { task: "t-m" };
       await hooks["tool.execute.before"]({ tool: "agora_board", sessionID: "s-main-f27", input: m });
-      expect(m._token).toBe("tok-disp-s-main-f27");
-      expect(m._sid).toBe("s-main-f27"); // R25-A 不变
-      expect(getCredential("s-main-f27")?.role).toBe("dispatcher"); // 换牌产物入缓存
-      // 窗内第二次调用（评审 high 场景：create→dispatch 连发）：缓存会话牌直附不重换
+      expect((m._meta as any)?.agora?.token).toBe("tok-rootfile");
+      expect((m._meta as any)?.agora?.session_id).toBe("s-main-f27");
+      expect(getCredential("s-main-f27")?.role).toBe("root");
+      // 窗内第二次调用（评审 high 场景：create→dispatch 连发）：缓存直附不再解析
       const m2: Record<string, unknown> = { task: "t-m2" };
       await hooks["tool.execute.before"]({ tool: "agora_task_dispatch", sessionID: "s-main-f27", input: m2 });
-      expect(m2._token).toBe("tok-disp-s-main-f27");
-      // 不可达：绝不落 root→不附牌（MCP 壳 -32001 安全向）
-      mode = "500";
-      const d: Record<string, unknown> = { task: "t-d" };
-      await hooks["tool.execute.before"]({ tool: "agora_board", sessionID: "s-dead-f27", input: d });
-      expect(d._token).toBeUndefined();
-      // 两路皆缺（404 且 root 牌文件缺）→不附
-      mode = "404";
-      rmSync(join(home, ".agora", "root.token"));
-      const n: Record<string, unknown> = { task: "t-n" };
-      await hooks["tool.execute.before"]({ tool: "agora_board", sessionID: "s-noroot-f27", input: n });
-      expect(n._token).toBeUndefined();
+      expect((m2._meta as any)?.agora?.token).toBe("tok-rootfile");
+      // ①态 bind 被拒（state_conflict）：不附牌（安全向）
+      const f: Record<string, unknown> = { task: "t-f" };
+      await hooks["tool.execute.before"]({ tool: "agora_board", sessionID: "s-bindfail", input: f });
+      expect(f._meta).toBeUndefined();
       // 缓存命中 worker 优先级不变
       cacheCredential({ token: "tok-worker", sid: "s-prio", role: "worker", envDir: "" });
       const p: Record<string, unknown> = { task: "t-p" };
       await hooks["tool.execute.before"]({ tool: "agora_task_create", sessionID: "s-prio", input: p });
-      expect(p._token).toBe("tok-worker");
+      expect((p._meta as any)?.agora?.token).toBe("tok-worker");
     } finally {
       if (savedUrl === undefined) delete process.env.AGORA_OC_URL;
       else process.env.AGORA_OC_URL = savedUrl;
       resetLift();
       resetCredPull();
       srv.stop();
-      rmSync(join(home, ".agora", "root.token"), { force: true });
-    }
-  });
-
-  test("lift 换牌（ag-32a5e2）：root 头换牌调用发生＋后续调用附会话牌非 root＋换牌被拒窗内回落恰一次不附牌", async () => {
-    // 服务端契约＝TestPerWindowDispatchCred（tests/test_transport_httpd.py）：
-    // root 牌头＋新 sid→200 {token, role:"dispatcher"}＋cred_issue 审计；已持牌幂等回同牌。
-    const hooks = wire();
-    setEnforce(false); // 只验附牌面
-    const exchanges: { root: string | null; sid: string }[] = [];
-    let issue: "ok" | "401" = "ok";
-    const srv = await serveStub({
-      port: 0,
-      fetch(req) {
-        const url = new URL(req.url);
-        if (req.method === "POST" && url.pathname === "/cred_for_sid") {
-          const root = req.headers.get("x-agora-token");
-          return (req.json() as Promise<{ sid: string }>).then(({ sid }) => {
-            if (root === "tok-rootfile") {
-              exchanges.push({ root, sid }); // root 换牌调用
-              return issue === "ok"
-                ? Response.json({ token: "tok-disp-1", role: "dispatcher", tid: null, env_dir: null }) // 已持牌幂等支回显形态（httpd._cred_issue）
-                : new Response("{}", { status: 401 }); // 会话牌签发被拒：安全向
-            }
-            return new Response("{}", { status: 404 }); // worker 拉取面：主会话未命中
-          });
-        }
-        return Response.json({ ok: true, enforce_on: false }); // lift 探活面
-      },
-    });
-    writeFileSync(join(home, ".agora", "service.json"), JSON.stringify({ port: srv.port }));
-    writeFileSync(join(home, ".agora", "root.token"), "tok-rootfile\n");
-    const savedUrl = process.env.AGORA_OC_URL;
-    process.env.AGORA_OC_URL = `http://127.0.0.1:${srv.port}`; // lift 直达探活
-    resetLift();
-    resetCredPull();
-    try {
-      // 首个 agora_* 调用：pull 404（not_worker）→root 头换牌→附会话牌非 root
-      const m: Record<string, unknown> = { task: "t-1" };
-      await hooks["tool.execute.before"]({ tool: "agora_board", sessionID: "s-lift", input: m });
-      expect(exchanges).toEqual([{ root: "tok-rootfile", sid: "s-lift" }]); // 换牌调用发生（root 牌头＋本会话 sid）
-      expect(m._token).toBe("tok-disp-1");
-      expect(m._token).not.toBe("tok-rootfile"); // 非 root 牌本体
-      expect(m._sid).toBe("s-lift");
-      expect(getCredential("s-lift")?.role).toBe("dispatcher"); // 缓存位＝会话牌
-      expect(getCredential("s-lift")?.tid).toBeUndefined(); // 回显 null 归一 undefined（Cred 可选 string 契约）
-      expect(getCredential("s-lift")?.envDir).toBeUndefined();
-      // 后续调用：缓存会话牌直附，窗内零重复换牌
-      const m2: Record<string, unknown> = { task: "t-2" };
-      await hooks["tool.execute.before"]({ tool: "agora_task_create", sessionID: "s-lift", input: m2 });
-      expect(m2._token).toBe("tok-disp-1");
-      expect(exchanges.length).toBe(1);
-      // 换牌被拒（401）：不附牌（既有安全向）；窗内回落重拉恰一次（节流不轰炸）
-      issue = "401";
-      const f: Record<string, unknown> = { task: "t-f" };
-      await hooks["tool.execute.before"]({ tool: "agora_board", sessionID: "s-lift-401", input: f });
-      expect(f._token).toBeUndefined();
-      const f2: Record<string, unknown> = { task: "t-f2" };
-      await hooks["tool.execute.before"]({ tool: "agora_board", sessionID: "s-lift-401", input: f2 });
-      expect(f2._token).toBeUndefined(); // 窗内回放 not_worker：仍不附
-      expect(exchanges.length).toBe(2); // 第二次＝s-lift-401 首调的重拉；窗内不再重试
-    } finally {
-      if (savedUrl === undefined) delete process.env.AGORA_OC_URL;
-      else process.env.AGORA_OC_URL = savedUrl;
-      resetLift();
-      resetCredPull();
-      srv.stop();
-      rmSync(join(home, ".agora", "root.token"), { force: true });
+      rmSync(join(home, "bootstrap"), { recursive: true, force: true });
+      rmRootFixture();
     }
   });
 
@@ -1025,16 +825,16 @@ describe("index 插件入口（T5 实证：{id, setup(ctx)}＋tool/session hook�
         hooks["tool.execute.before"]({ tool: "edit", sessionID: "s-heal", input: { filePath: join(repo, "a.md") } }),
       ).rejects.toThrow(/resetLift/); // 先证败态：拒因携 memo 指引
       await hooks["tool.execute.before"]({ tool: "agora_board", sessionID: "s-heal", input: {} }); // agora 调用复位 memo
-      // 服务复活：stub /health＋service.json/发现源指向它
+      // 服务复活：stub /api/v4/system.status＋service.json/发现源指向它
       const srv = await serveStub({
         port: 0,
         fetch(req) {
-          if (req.headers.get("x-agora-token") !== "tok-root") return new Response("{}", { status: 401 });
-          return Response.json({ ok: true, enforce_on: true });
+          if (req.headers.get("authorization") !== "Bearer tok-root") return new Response("{}", { status: 401 });
+          return Response.json({ ok: true, result: { enforce: { value: true, source: "system_set_enforce", restart_required: false, version: 1 } } });
         },
       });
       writeFileSync(join(home, ".agora", "service.json"), JSON.stringify({ port: srv.port }));
-      writeFileSync(join(home, ".agora", "root.token"), "tok-root\n");
+      writeRootFixture("tok-root");
       process.env.AGORA_OC_URL = `http://127.0.0.1:${srv.port}`;
       const err = await hooks["tool.execute.before"]({
         tool: "edit", sessionID: "s-heal", input: { filePath: join(repo, "a.md") },
@@ -1046,22 +846,26 @@ describe("index 插件入口（T5 实证：{id, setup(ctx)}＋tool/session hook�
       if (savedUrl === undefined) delete process.env.AGORA_OC_URL;
       else process.env.AGORA_OC_URL = savedUrl;
       resetLift();
+      rmRootFixture();
     }
   });
 
-  test("F225 危险门接线全链：无引用→拒＋协议引导；携引用经服务 approved∧match→放行；spec 不匹配→拒", async () => {
+  test("F225 危险门接线全链（Req: F399 v4 check 面）：无引用→拒＋协议引导；携引用经服务 approved∧allowed→放行；spec 不匹配→拒", async () => {
     // Req: F225（正常象限＋负路径 hash 绑定）
     const hooks = wire();
     setEnforce(true);
-    const approvalState = { status: "approved", match: true };
+    const approvalState = { state: "approved", match: true, allowed: true };
     let checks = 0;
     const srv = await serveStub({
       port: 0,
       fetch(req) {
         const url = new URL(req.url);
-        if (req.method === "POST" && url.pathname === "/approval_check") {
+        if (req.method === "POST" && url.pathname === "/api/v4/approval/check") {
           checks++;
-          return Response.json({ approval: "ap-1", task: "ag-t01", ...approvalState });
+          if (req.headers.get("authorization") !== "Bearer tok-dw") {
+            return Response.json({ ok: false, error: { code: "unauthenticated", message: "x" } }, { status: 401 });
+          }
+          return Response.json({ ok: true, result: { approval: "ap-1", task: "ag-t01", ...approvalState } });
         }
         return new Response(JSON.stringify({ error: "not found" }), { status: 404 });
       },
@@ -1102,7 +906,7 @@ describe("index 插件入口（T5 实证：{id, setup(ctx)}＋tool/session hook�
       });
       expect(checks).toBe(2);
       // ⑥hash 不匹配→拒（spec 绑定：改参数即另一次调用）
-      approvalState.match = false;
+      approvalState.allowed = approvalState.match = false;
       const mismatch = await hooks["tool.execute.before"]({
         tool: "bash", sessionID: "s-dang",
         input: { command: "AGORA_APPROVAL=ap-1 git push origin dev" },
@@ -1110,8 +914,8 @@ describe("index 插件入口（T5 实证：{id, setup(ctx)}＋tool/session hook�
       expect(mismatch).toBeInstanceOf(Error);
       expect((mismatch as Error).message).toContain("spec");
       // ⑦状态非 approved（pending）→拒＋状态点名
-      approvalState.status = "pending";
-      approvalState.match = true;
+      approvalState.state = "pending";
+      approvalState.allowed = approvalState.match = true;
       const pend = await hooks["tool.execute.before"]({
         tool: "bash", sessionID: "s-dang",
         input: { command: "AGORA_APPROVAL=ap-1 git push origin main" },
@@ -1125,43 +929,48 @@ describe("index 插件入口（T5 实证：{id, setup(ctx)}＋tool/session hook�
     }
   });
 
-  test("ag-1488c5 代执行写回接线：批准方（主会话/dispatcher）携引用执行危险命令→放行零阻断＋/approval_execute 尽力上报", async () => {
+  test("ag-1488c5 代执行写回（Req: F399 v4 两跳）：批准方（主会话/dispatcher）携引用执行危险命令→放行零阻断＋approval.get→approval.execute 尽力上报", async () => {
     const hooks = wire();
     setEnforce(true);
     const execs: any[] = [];
+    const gets: any[] = [];
     let execHit: (() => void) | null = null;
     const execSeen = new Promise<void>((r) => { execHit = r; });
     const srv = await serveStub({
       port: 0,
       async fetch(req) {
         const url = new URL(req.url);
-        if (req.method === "POST" && url.pathname === "/approval_execute") {
+        if (req.method === "POST" && url.pathname === "/api/v4/approval/get") {
+          gets.push(await req.json());
+          return Response.json({ ok: true, result: { id: "ap-9", version: 4, state: "approved", task_id: "ag-t-main" } });
+        }
+        if (req.method === "POST" && url.pathname === "/api/v4/approval/execute") {
           execs.push(await req.json());
           execHit?.();
-          return Response.json({ approval: "ap-9", status: "executed", match: true, executed: true });
-        }
-        if (req.method === "POST" && url.pathname === "/cred_for_sid") {
-          return new Response("{}", { status: 404 }); // 主会话形态：非在飞 worker
+          return Response.json({ ok: true, result: { approval: {}, match: true, executed: true } });
         }
         return new Response(JSON.stringify({ error: "not found" }), { status: 404 });
       },
     });
     writeFileSync(join(home, ".agora", "service.json"), JSON.stringify({ port: srv.port }));
+    writeRootFixture("tok-rootfile"); // 主会话 root 牌解析源
     const savedUrl = process.env.AGORA_OC_URL;
     process.env.AGORA_OC_URL = `http://127.0.0.1:${srv.port}`;
     resetLift();
     try {
-      // ①主会话形态（无 cred、拉取证实 not_worker）：携引用危险命令→放行＋上报（task 缺＝无绑定，服务侧自绑）
+      // ①主会话形态（root.json 解析→root 凭据）：携引用危险命令→放行＋两跳上报
       await hooks["tool.execute.before"]({
         tool: "bash", sessionID: "s-main",
         input: { command: "AGORA_APPROVAL=ap-9 git push origin main" },
       });
       await execSeen; // fire-and-forget：等服务端收讫再断言
       expect(execs).toHaveLength(1);
-      expect(execs[0]).toEqual({ // 嵌套形＝serverv3 _approval_execute 契约（跨语言形状互证）
-        approval: "ap-9",
-        spec: { tool: "bash", input: { command: "git push origin main" } }, // 前缀已剥（spec 绑定对齐登记原文）
-        sid: "s-main",
+      expect(gets).toHaveLength(1); // 第一跳 get 先行
+      expect(gets[0].params).toEqual({ approval_id: "ap-9" });
+      expect(execs[0].operation_id).toMatch(/^approval-exec-[0-9a-f]+$/);
+      expect(execs[0].params).toEqual({ // v4 形：expected_version 取自 get＋spec 前缀已剥
+        approval_id: "ap-9", expected_version: 4, task_id: "ag-t-main",
+        spec: { tool: "bash", input: { command: "git push origin main" } },
       });
       // ②无引用危险命令：放行但零上报（无引用无闭环对象）
       // ③类目外携引用：零上报（echo 非危险——门零打扰面）
@@ -1173,26 +982,12 @@ describe("index 插件入口（T5 实证：{id, setup(ctx)}＋tool/session hook�
       });
       await new Promise((r) => setTimeout(r, 30));
       expect(execs).toHaveLength(1);
-      // ④dispatcher 凭据（持 tid）：携引用执行→上报携 task（绑定随凭据）
-      cacheCredential({ token: "tok-d9", sid: "s-disp9", role: "dispatcher", tid: "ag-t99", envDir });
-      await hooks["tool.execute.before"]({
-        tool: "bash", sessionID: "s-disp9",
-        input: { command: "AGORA_APPROVAL=ap-9 git push origin dev" },
-      });
-      for (let i = 0; execs.length < 2 && i < 100; i++) {
-        await new Promise((r) => setTimeout(r, 10));
-      }
-      expect(execs).toHaveLength(2);
-      expect(execs[1]).toEqual({
-        approval: "ap-9", task: "ag-t99",
-        spec: { tool: "bash", input: { command: "git push origin dev" } },
-        sid: "s-disp9",
-      });
     } finally {
       process.env.AGORA_OC_URL = savedUrl;
       resetLift();
       setEnforce(false);
       srv.stop();
+      rmRootFixture();
     }
   });
 
@@ -1206,8 +1001,8 @@ describe("index 插件入口（T5 实证：{id, setup(ctx)}＋tool/session hook�
       fetch(req) {
         if (!up) return new Response("down", { status: 500 }); // 模拟服务侧故障
         const url = new URL(req.url);
-        if (req.method === "POST" && url.pathname === "/approval_check") {
-          return Response.json({ approval: "ap-2", task: "ag-t01", status: "approved", match: true });
+        if (req.method === "POST" && url.pathname === "/api/v4/approval/check") {
+          return Response.json({ ok: true, result: { approval: "ap-2", task: "ag-t01", state: "approved", match: true, allowed: true } });
         }
         return new Response(JSON.stringify({ error: "not found" }), { status: 404 });
       },

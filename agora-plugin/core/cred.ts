@@ -1,15 +1,19 @@
 /**
- * cred 凭据管家（设计 §5.2）：会话牌缓存＋落盘读取，供 hook 判定链核验。
+ * cred 凭据管家（Req: F399 v4 面）：会话牌缓存＋v4 凭据解析，供 hook 判定链核验。
  * 牌随任务生死——cancel/重派即废（缓存清理由 inject 侧 T3 对齐）。
- * F25 修正推改拉：推送通道（inject_silent）证伪后，缓存未命中经 pullCredential
- * 主动向 agorad /cred_for_sid 拉取自愈（节流，失败安全向 null＝默认拒）。
- * ag-32a5e2 lift 换牌：主会话拉取 404 即以 root 牌头换本会话 dispatcher 牌入缓存
- * （root 牌本体自此退出附牌面——多窗口审计归各自 sid；幂等面窗内回同牌自愈）。
+ * v4 双态 boot 解析（无 /cred_for_sid 客户端——v3 pull/exchange 已删）：
+ * ①bootstrap/<pid>/<sid>/s<digest>/credential.json 在→零 bearer session.bind
+ * （expected_binding_version=0，operation_id=bind-pointer-<s目录>，与服务端
+ * bind_pointer 派生逐字一致；state_conflict 指针保留可重试）；
+ * ②指针已无而同目录 credential.token 在→服务端已绑，直读 token 跳过 bind。
+ * bootstrap 皆无→root.json 恰五键读 root 牌（主会话；零 v3 root.token 回退）。
+ * F298 缓存 TTL／peekCredentialRole／F43 旧文本注入面（inject.ts）保留。
  */
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
+import { readFileSync, readdirSync, statSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { randomUUID } from "node:crypto";
 import { agoraHome } from "./hook.ts";
-import { AGORAD_TIMEOUT_MS, agoradUrl } from "./lift.ts";
+import { AGORAD_TIMEOUT_MS, agoradUrl, v4Call } from "./lift.ts";
 
 export type AgoraRole = "root" | "dispatcher" | "worker";
 export type Cred = { token: string; sid: string; role: AgoraRole; tid?: string; envDir?: string; cachedAt?: number };
@@ -17,7 +21,7 @@ export type Cred = { token: string; sid: string; role: AgoraRole; tid?: string; 
 const cache = new Map<string, Cred>(); // sid → cred
 
 // Req: F298 缓存生命周期：条目超龄惰性逐出（留在 Map 供合并续 envDir/tid
-// 与防 role 翻转判定），下次判定走既有拉取路径自愈；fail-closed 窗 ≤1h。
+// 与防 role 翻转判定），下次判定走既有解析路径自愈；fail-closed 窗 ≤1h。
 const CACHE_TTL_MS = 3_600_000;
 
 export function cacheCredential(cred: Cred): void {
@@ -46,88 +50,183 @@ export function peekCredentialRole(sid: string): AgoraRole | undefined {
   return cache.get(sid)?.role;
 }
 
-// 拉取节流：每 sid 每窗至多一拉（未命中也计窗，保护 agorad）；按 sid 而非进程级
-// ——同宿主多 worker 会话共享插件进程，进程级窗口会让别家首拉被误堵一窗
+// 解析节流：每 sid 每窗至多一跑（未命中也计窗，保护 bind 端点与盘扫）；
+// 按 sid 而非进程级——同宿主多 worker 会话共享插件进程，进程级窗口会让
+// 别家首拉被误堵一窗
 const PULL_INTERVAL_MS = 30_000;
-const pullSeen = new Map<string, number>(); // sid->上次拉取时刻
-const lastVerdict = new Map<string, PullReason>(); // sid->窗内回放判据（评审 high 修复）
-const inFlight = new Map<string, Promise<PullResult>>(); // sid->在途拉取（ag-6099ba 单飞）
+const pullSeen = new Map<string, number>(); // sid->上次解析时刻
+const lastVerdict = new Map<string, PullReason>(); // sid->窗内回放判据
+const inFlight = new Map<string, Promise<PullResult>>(); // sid->在途解析（ag-6099ba 单飞）
 
 /** 测试注入口：清节流窗。 */
 export function resetCredPull(): void {
   pullSeen.clear();
   lastVerdict.clear();
   inFlight.clear();
+  heartbeatSeen.clear();
 }
 
-/** 拉取拒因四分支（F27）：ok＝命中；not_worker＝404 服务侧无在飞任务绑本会话（主会话常态，
- * cred 可为 lift 换牌产物＝本会话 dispatcher 牌）；unreachable＝连接拒/超时/5xx/形状缺（异常
- * 安全向）；throttled＝节流窗内零网络。 */
-export type PullReason = "ok" | "not_worker" | "unreachable" | "throttled";
+/** 解析判据三分支（Req: F399）：worker＝bootstrap 双态命中；root＝root.json
+ * 回退命中（主会话常态）；unknown＝两路皆缺/bind 被拒/文件坏形（安全向）。 */
+export type PullReason = "root" | "worker" | "unknown";
 export type PullResult = { reason: PullReason; cred: Cred | null };
 
-/** root 牌接管文件（F1 唯一落盘点，0600）；缺失/损坏返回 null（调用方按无牌走安全向）。
- * F159 两形读牌：v2 install 纯文本 / v3 authsvc JSON {token}（agora CLI/board_tui
- * 同形）；JSON 坏形/缺 token 键＝null（安全向，与 Python 面报错口径的差异＝本函数
- * 契约本就缺文件回落 null 而非抛错）。 */
-export function readRootToken(): string | null {
+// 附牌生产唯一入口在 index.ts：tool.execute.before 直接写 ev.input._meta.agora（v4 形）。
+
+/** home 相对路径白名单（插件侧 _safe_rel 镜像）：非空 str、禁绝对路径/..段/空段/反斜杠。 */
+function safeRel(p: unknown): p is string {
+  return typeof p === "string" && p.length > 0 && !p.startsWith("/")
+    && !p.includes("\\") && !p.split("/").some((seg) => seg === "" || seg === "." || seg === "..");
+}
+
+/** 插件侧指针校验（约 30 行重实现——TS 无法 import agorad.access.
+ * credential_files_v4；与 _validated_pointer 同闸：恰五键/version=1/
+ * 非空 principal/session/token_file 逐字＝指针同目录 credential.token/
+ * 未过期）。通过返回 principal_id（导出规则源），拒绝返回 null。 */
+function validatePointer(json: string, pointerFile: string): { principal_id: string; session_id: string } | null {
+  let d: any;
   try {
-    const raw = readFileSync(join(agoraHome(), ".agora", "root.token"), "utf8").trim();
-    if (!raw) return null;
-    if (!raw.startsWith("{")) return raw;
-    const t = (JSON.parse(raw) as { token?: unknown }).token;
-    return typeof t === "string" && t ? t : null;
+    d = JSON.parse(json);
   } catch {
     return null;
   }
+  if (d === null || typeof d !== "object" || Array.isArray(d)) return null;
+  if (new Set(Object.keys(d)).size !== 5
+      || !["version", "principal_id", "session_id", "token_file", "expires_at_ms"]
+        .every((k) => k in d)) return null;
+  if (d.version !== 1) return null;
+  if (typeof d.principal_id !== "string" || !d.principal_id) return null;
+  if (typeof d.session_id !== "string" || !d.session_id) return null;
+  if (typeof d.expires_at_ms !== "number" || d.expires_at_ms <= Date.now()) return null;
+  if (!safeRel(d.token_file)) return null;
+  const expected = join(dirname(pointerFile), "credential.token");
+  if (d.token_file !== expected) return null; // token_file 逐字白名单（F321 两形均合法）
+  return { principal_id: d.principal_id, session_id: d.session_id };
 }
 
-/** lift 换牌（ag-32a5e2，服务端签发面 ag-af96bb①）：root 牌头＋本会话 sid 经
- * /cred_for_sid 签发面换会话牌——新 sid 签发 dispatcher 牌（cred_issue 审计），
- * 已持牌幂等回同牌；坏/缺 root 头回落 worker 拉取面。仅在 404 判定后调用；
- * 非 200/形状缺/异常一律 null（既有 not_worker 安全向不动）。 */
-async function exchangeCredential(sid: string, port: number): Promise<Cred | null> {
-  const root = readRootToken();
-  if (!root) return null;
+/** bootstrap 定位（插件自导路径规则）：$AGORA_HOME/bootstrap/<pid>/<sid>/s<摘要>/
+ * 下找本 session 的凭据对。返回目录与 home 相对指针路径（指针可能已消费
+ * 缺席——principal_id 落目录名段）。 */
+function locateBootstrap(sid: string): {
+  pidSeg: string; sDir: string; pointerRel: string; tokenRel: string;
+} | null {
+  const root = join(agoraHome(), "bootstrap");
+  let pids: string[];
   try {
-    const r = await fetch(agoradUrl(port, "/cred_for_sid"), {
-      method: "POST",
-      headers: { "Content-Type": "application/json", "X-Agora-Token": root },
-      body: JSON.stringify({ sid }),
-      signal: AbortSignal.timeout(AGORAD_TIMEOUT_MS),
-    });
-    if (!r.ok) return null;
-    const d = (await r.json()) as { token?: string; role?: string; tid?: string; env_dir?: string };
-    if (!d.token || (d.role !== "dispatcher" && d.role !== "worker")) return null;
-    // tid/env_dir 归一 undefined：签发面已持牌幂等支回显 JSON null（httpd._cred_issue），
-    // Cred 类型契约是可选 string 非 null——直存会让缓存条目带 null 值（下游 truthy 守卫
-    // 今皆成立，但 === undefined 比对/序列化会踩）。
-    const cred: Cred = {
-      token: d.token, sid, role: d.role,
-      tid: d.tid ?? undefined, envDir: d.env_dir ?? undefined,
+    pids = readdirSync(root);
+  } catch {
+    return null;
+  }
+  for (const pid of pids) {
+    const sessDir = join(root, pid, sid);
+    let dirs: string[];
+    try {
+      dirs = readdirSync(sessDir).filter((d) => d.startsWith("s")
+        && statSync(join(sessDir, d)).isDirectory());
+    } catch {
+      continue; // 他 principal 段无此 session：继续扫
+    }
+    const sDir = dirs[0];
+    if (!sDir) continue;
+    return {
+      pidSeg: pid, sDir,
+      pointerRel: `bootstrap/${pid}/${sid}/${sDir}/credential.json`,
+      tokenRel: `bootstrap/${pid}/${sid}/${sDir}/credential.token`,
     };
-    cacheCredential(cred);
-    return cred;
+  }
+  return null;
+}
+
+/** root.json 恰五键 descriptor＋home 相对 token_file 读牌（零 v3 root.token
+ * 回退）；缺失/坏形/越白名单一律 null（调用方按无牌走安全向）。零 token
+ * 外泄——返回值仅供内存缓存/附牌，调用方禁日志。 */
+export function readRootCredential(): { principal_id: string; token: string } | null {
+  try {
+    const d = JSON.parse(readFileSync(join(agoraHome(), ".agora", "root.json"), "utf8"));
+    if (d === null || typeof d !== "object" || Array.isArray(d)) return null;
+    if (new Set(Object.keys(d)).size !== 5
+        || !["version", "principal_id", "session_id", "role", "token_file"]
+          .every((k) => k in d)) return null;
+    if (d.version !== 1 || d.role !== "root" || d.session_id !== null) return null;
+    if (typeof d.principal_id !== "string" || !d.principal_id) return null;
+    if (!safeRel(d.token_file)) return null;
+    const token = readFileSync(join(agoraHome(), d.token_file), "utf8").trim();
+    return token ? { principal_id: d.principal_id, token } : null;
   } catch {
     return null;
   }
 }
 
-/** 缓存未命中拉取自愈（F25 修正推改拉）：命中即填缓存并返回；其余按拒因枚举返回
- * cred=null＝走现有默认拒文案（例外：not_worker 可携 lift 换牌产物，见 PullReason）。
- * 单跳短超时 2s；404 路径拉取＋换牌两跳串行（换牌仅 404 判定后发），判定链最坏 ~2×2s。 */
-export async function pullCredential(sid: string, port: number): Promise<PullResult> {
-  // 单飞（ag-6099ba 根修，先于节流窗判）：并发同 sid 调用共享在途拉取——
-  // 否则第二调落节流空窗（lastVerdict 尚空）回放 throttled→零牌即时拒，
-  // Promise.all 首拒还会取消在途首拉的兄弟调用（2026-11-05 派发方 answer 丢投实证）
+/** worker tid 导出规则：principal_id 剥 pr-worker- 前缀（非前缀形原样）。 */
+function tidOf(pid: string): string {
+  return pid.startsWith("pr-worker-") ? pid.slice("pr-worker-".length) : pid;
+}
+
+/** v4 双态 boot 解析（Req: F399）：bootstrap ①bind／②直读；皆无→root.json。
+ * bind 复用同一 operation_id（bind-pointer-<s目录>，与服务端 bind_pointer
+ * 逐字一致）；state_conflict（指针保留）回 unknown 待窗后重试。cred 入缓存
+ * 即返回 worker 判据。port null（lift 败态）①态不可行，②态/ root 面照常。 */
+async function resolveInner(sid: string, cwd: string, port: number | null): Promise<PullResult> {
+  const loc = locateBootstrap(sid);
+  if (loc !== null) {
+    let pointer: string | null = null;
+    try {
+      pointer = readFileSync(join(agoraHome(), loc.pointerRel), "utf8");
+    } catch {
+      pointer = null; // ②态常态：派发效果链已消费指针
+    }
+    let pid: string | null = null;
+    if (pointer !== null) {
+      const v = validatePointer(pointer, loc.pointerRel);
+      if (v === null) return { reason: "unknown", cred: null }; // 伪/坏形/过期：拒读安全向
+      if (v.session_id !== sid) return { reason: "unknown", cred: null }; // 归属不符
+      pid = v.principal_id;
+      // ①态：指针在（派发 bind 效果未跑/等待）→零 bearer 自证绑定
+      if (port === null) return { reason: "unknown", cred: null };
+      const r = await v4Call(port, "session", "bind", {
+        principal_id: pid,
+        session_id: sid,
+        expected_binding_version: 0,
+        pointer_file: loc.pointerRel,
+      }, { operationId: `bind-pointer-${loc.sDir}` }); // 与服务端 bind_pointer 派生逐字一致
+      if (r === null || r.ok === false) return { reason: "unknown", cred: null }; // state_conflict＝指针保留可重试；余错同安全向
+    } else {
+      pid = loc.pidSeg; // ②态：principal_id 取目录段
+    }
+    let token = "";
+    try {
+      token = readFileSync(join(agoraHome(), loc.tokenRel), "utf8").trim();
+    } catch {
+      token = "";
+    }
+    if (!token) return { reason: "unknown", cred: null };
+    const cred: Cred = { token, sid, role: "worker", tid: tidOf(pid), envDir: cwd };
+    cacheCredential(cred);
+    return { reason: "worker", cred };
+  }
+  // 主会话回退：root.json 恰五键（零 v3 root.token 回退）；root 牌入缓存附牌。
+  // 防降级覆盖（F298 防 role 翻转 v4 镜像）：缓存已有 worker 牌（inject 旧文本
+  // 形等）→root.json 回退不得把它覆写成 root。
+  if (peekCredentialRole(sid) === "worker") return { reason: "unknown", cred: null };
+  const rc = readRootCredential();
+  if (rc !== null) {
+    const cred: Cred = { token: rc.token, sid, role: "root", tid: rc.principal_id };
+    cacheCredential(cred);
+    return { reason: "root", cred };
+  }
+  return { reason: "unknown", cred: null };
+}
+
+/** 缓存未命中解析自愈（Req: F399）：命中即填缓存并返回；其余按判据枚举返回
+ * cred=null＝走默认拒文案。单飞（ag-6099ba）＋30s 节流窗＋窗内判据回放。 */
+export async function resolveCredential(sid: string, cwd: string, port: number | null): Promise<PullResult> {
   const flight = inFlight.get(sid);
   if (flight) return flight;
   const now = Date.now();
   if (now - (pullSeen.get(sid) ?? 0) < PULL_INTERVAL_MS) {
-    // 窗内零网络但回放上次判据——裸 throttled 会把已知 not_worker 降级：主会话
-    // （dispatcher 换牌缓存）窗内第二次调用将误吃 READ_HINT/断写面路由
-    // （≤30s 陈旧度与节流设计同界）。
-    return { reason: lastVerdict.get(sid) ?? "throttled", cred: null };
+    // 窗内零盘扫但回放上次判据——裸 unknown 会把已知 root/worker 降级：
+    // 主会话窗内第二次调用将误吃 NO_CRED_HINT（≤30s 陈旧度与节流设计同界）。
+    return { reason: lastVerdict.get(sid) ?? "unknown", cred: null };
   }
   for (const [k, ts] of pullSeen) { // 出账：只留窗内活跃 sid，防常驻进程无界增长
     if (now - ts >= PULL_INTERVAL_MS) {
@@ -136,45 +235,11 @@ export async function pullCredential(sid: string, port: number): Promise<PullRes
     }
   }
   pullSeen.set(sid, now);
-  const p = (async (): Promise<PullResult> => {
-    try {
-      const r = await fetch(agoradUrl(port, "/cred_for_sid"), {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ sid }),
-        signal: AbortSignal.timeout(AGORAD_TIMEOUT_MS),
-      });
-      if (r.status === 404) {
-        lastVerdict.set(sid, "not_worker"); // 非在飞 worker：常态未命中（窗内回放防降级）
-        // F298 防 role 翻转：任务终态后服务端已删 worker 牌，仍存活的 worker
-        // 会话逐出重拉得 404——不换 dispatcher 牌（抬权），按取不到牌处理。
-        if (cache.get(sid)?.role === "worker") {
-          return { reason: "not_worker", cred: null };
-        }
-        // lift 换牌（ag-32a5e2）：主会话判定即以 root 头换本会话牌入缓存——后续 agorad
-        // 调用附会话牌（审计/邮件路由归各自 sid），root 牌本体退出附牌面。
-        const issued = await exchangeCredential(sid, port);
-        return { reason: "not_worker", cred: issued };
-      }
-      if (!r.ok) {
-        lastVerdict.set(sid, "unreachable");
-        return { reason: "unreachable", cred: null };
-      }
-      const d = (await r.json()) as { tid?: string; env_dir?: string; token?: string };
-      // 形状缺＝异常安全向（归 unreachable：调用方不得回落 root 附牌）
-      if (!d.token || !d.env_dir) {
-        lastVerdict.set(sid, "unreachable");
-        return { reason: "unreachable", cred: null };
-      }
-      const cred: Cred = { token: d.token, sid, role: "worker", tid: d.tid, envDir: d.env_dir };
-      cacheCredential(cred);
-      lastVerdict.delete(sid); // ok 判据随缓存生效（后续走缓存命中，不再进本函数）
-      return { reason: "ok", cred };
-    } catch {
-      lastVerdict.set(sid, "unreachable"); // 服务不可达/超时：默认拒（与判定链服务不可达同口径）
-      return { reason: "unreachable", cred: null };
-    }
-  })();
+  const p = resolveInner(sid, cwd, port).then((r) => {
+    if (r.reason === "unknown") lastVerdict.set(sid, "unknown");
+    else lastVerdict.delete(sid); // 命中判据随缓存生效（后续走缓存命中）
+    return r;
+  });
   inFlight.set(sid, p);
   try {
     return await p;
@@ -183,4 +248,27 @@ export async function pullCredential(sid: string, port: number): Promise<PullRes
   }
 }
 
-// 附牌生产唯一入口在 index.ts：tool.execute.before 直接写 ev.input._token（T5 实证）。
+// ---- heartbeat（Req: F399）：附牌点 fire-and-forget；客户端 ~5s 节流，
+// 服务端 5000ms 合并窗恒为频率权威；worker 牌才发（root session=None 发了必 401）。
+
+const HEARTBEAT_INTERVAL_MS = 5_000;
+const heartbeatSeen = new Map<string, number>(); // sid->上次发送时刻
+
+/** 心跳 fire-and-forget：POST /api/v4/session/heartbeat（Bearer＋X-Agora-Session-Id，
+ * 空 params，读操作零 operation_id）；一切败态静默吞——绝不影响判定链。 */
+export function heartbeatOnce(port: number, cred: Cred): void {
+  if (cred.role !== "worker" || !cred.token) return;
+  const now = Date.now();
+  if (now - (heartbeatSeen.get(cred.sid) ?? 0) < HEARTBEAT_INTERVAL_MS) return;
+  heartbeatSeen.set(cred.sid, now);
+  void fetch(agoradUrl(port, "/api/v4/session/heartbeat"), {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${cred.token}`,
+      "X-Agora-Session-Id": cred.sid,
+    },
+    body: JSON.stringify({ request_id: `hb-${randomUUID()}`, params: {} }),
+    signal: AbortSignal.timeout(AGORAD_TIMEOUT_MS),
+  }).catch(() => {}); // 尽力而为（F54 口径）
+}

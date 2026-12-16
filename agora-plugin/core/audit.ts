@@ -1,13 +1,19 @@
 /**
- * 拒绝审计异步上报（Req: F176）：shim 把判定链的拒绝事件 fire-and-forget 上报
- * agorad POST /gate_deny——插件侧拒绝事件归中央审计账本（opencode 接线层为
+ * 拒绝审计异步上报（Req: F176→F399 v4 面）：shim 把判定链的拒绝事件
+ * fire-and-forget 上报 agorad POST /api/v4/event/report（kind=gate_deny，
+ * MACHINE_KINDS 机器面）——插件侧拒绝事件归中央事件账本（opencode 接线层为
  * 第一件；pi/dsh 后续 shim 同源复用本模块）。
- * 契约：节流同 (sid,tool,reason) 键 30s 窗至多一条、首次必发；fetch 失败/不可达
- * 一律静默吞——禁在判定路径 await、不得改变拒因文案与任何既有判定语义；端口由
- * 接线层经 lift 既有机制探得传入（与 /cred_for_sid 同源），lift 败态零上报。
+ * 契约：节流同 (sid,tool,reason) 键 30s 窗至多一条、首次必发；operation_id
+ * 由节流键＋窗派生（同键同窗稳定＝服务端幂等键；无冒号白字符集）；actor 恒
+ * 取服务端认证主体（凭据即身份——载荷零 actor 字段，客户端伪造无效）；
+ * fetch 失败/不可达一律静默吞——禁在判定路径 await、不得改变拒因文案与任何
+ * 既有判定语义；无凭据（认证主体不可判）零上报；端口由接线层经 lift 既有
+ * 机制探得传入，lift 败态零上报。
  */
+import { createHash } from "node:crypto";
 import { fold } from "./hook.ts";
-import { AGORAD_TIMEOUT_MS, agoradUrl } from "./lift.ts";
+import { v4Call } from "./lift.ts";
+import type { Cred } from "./cred.ts";
 
 export interface DenyReport {
   sid: string;
@@ -40,10 +46,11 @@ function cap(s: string, n: number): string {
   return flatten(s).slice(0, n);
 }
 
-/** 拒绝上报（fire-and-forget）：窗内同键静默跳过；port null（lift 败态）零网络
- * 零占窗——lift 恢复后首次拒绝照常首发；fetch 一切败态（拒连/超时/非 2xx）吞掉。 */
-export function reportDeny(port: number | null, ev: DenyReport): void {
-  if (port === null) return;
+/** 拒绝上报（fire-and-forget，Req: F399 v4 event.report）：窗内同键静默跳过；
+ * port null（lift 败态）或无凭据（认证主体不可判）零网络零占窗——lift/凭据
+ * 恢复后首次拒绝照常首发；一切败态（拒连/超时/非 2xx/坏信封）吞掉。 */
+export function reportDeny(port: number | null, cred: Cred | null | undefined, ev: DenyReport): void {
+  if (port === null || !cred?.token) return;
   // 节流键与服务端同口径（压平＋截断后取键）——raw 键会因控制符/>256 尾部分裂
   // 占窗（服务端照丢＝客户端白发）；reason 可嵌模型可控 target 路径（wrongDoorHint）。
   const sid = cap(ev.sid, CAPS.sid);
@@ -59,14 +66,17 @@ export function reportDeny(port: number | null, ev: DenyReport): void {
   seen.set(key, now);
   // target 折叠口径与 index 拒绝日志一致：fold()（空目标不折叠——resolve("")＝cwd 假路径）
   const target = ev.target ? fold(ev.target) : "";
-  void fetch(agoradUrl(port, "/gate_deny"), {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      sid, tool,
-      target: cap(target, CAPS.target),
-      reason, ts: now,
-    }),
-    signal: AbortSignal.timeout(AGORAD_TIMEOUT_MS),
-  }).catch(() => {}); // 尽力而为：审计绝不负影响判定链
+  // operation_id 由节流键＋窗派生（同键同窗稳定＝服务端幂等键；hex 无冒号）。
+  const win = Math.floor(now / WINDOW_MS);
+  const digest = createHash("sha256").update(`${key}\x00${win}`).digest("hex").slice(0, 16);
+  void v4Call(port, "event", "report", {
+    kind: "gate_deny",
+    body: reason,
+    metadata: { sid, tool, target: cap(target, CAPS.target), reason },
+    // 零 actor 字段：actor 恒服务端认证主体（MACHINE_KINDS 防伪闸，客户端传入即拒）
+  }, {
+    token: cred.token,
+    sid: cred.sid,
+    operationId: `gate-deny-${digest}`,
+  }); // v4Call 永不 reject（尽力而为：审计绝不负影响判定链）
 }

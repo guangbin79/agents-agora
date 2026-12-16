@@ -11,7 +11,7 @@ import { serveStub } from "../tests/httpstub.ts";
 
 import { cacheCredential, getCredential } from "./cred.ts";
 import { onInject } from "./inject.ts";
-import { ensureOnce, ensureService, LiftTimeout, resetLift } from "./lift.ts";
+import { ensureOnce, ensureService, LiftTimeout, probeMcpShell, resetLift } from "./lift.ts";
 
 const STUB = fileURLToPath(new URL("../tests/stub_agorad.py", import.meta.url));
 const PLACEHOLDER_OC = "http://127.0.0.1:59999"; // 占位：桩不消费，只为过必传门
@@ -294,5 +294,24 @@ describe("lift 拉起脱会话契约（F27：macOS 无 setsid）", () => {
     const src = readFileSync(fileURLToPath(new URL("lift.ts", import.meta.url)), "utf8");
     expect(src).not.toContain('["setsid"');
     expect(src).toContain("detached: true");
+  });
+});
+
+describe("probeMcpShell 只读探针（Req: F399：报告已注册 MCP 命令是否 v4 壳；零写宿主配置）", () => {
+  test("agora_mcp_v4.py 命令→v4；agora_mcp.py→非 v4；无 mcp.agora 注册→registered=false", () => {
+    // Req: F399
+    const cfg = join(root, "oc-cfg.json");
+    writeFileSync(cfg, JSON.stringify({
+      mcp: { agora: { type: "local", command: ["python3", "/repo/agora_mcp_v4.py"] } },
+    }));
+    expect(probeMcpShell(cfg)).toEqual({ registered: true, v4: true });
+    writeFileSync(cfg, JSON.stringify({
+      mcp: { agora: { type: "local", command: ["python3", "/repo/agora_mcp.py"] } },
+    }));
+    expect(probeMcpShell(cfg)).toEqual({ registered: true, v4: false });
+    writeFileSync(cfg, JSON.stringify({ mcp: { other: {} } }));
+    expect(probeMcpShell(cfg)).toEqual({ registered: false, v4: false });
+    expect(probeMcpShell(join(root, "absent.json"))).toEqual({ registered: false, v4: false }); // 缺文件安全向
+    expect(readFileSync(cfg, "utf8")).toBe(JSON.stringify({ mcp: { other: {} } })); // 只读：零写宿主配置
   });
 });

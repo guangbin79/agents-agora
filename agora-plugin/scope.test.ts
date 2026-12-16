@@ -144,7 +144,7 @@ describe("index 休眠分支（R29：短路在 lift/拉旗/附牌/判定链之�
         hooks["tool.execute.before"]({ tool: "agora_board", sessionID: "s-dorm", input: board }),
       ).rejects.toThrow(/此仓未启用 agora/);
       expect(hits()).toBe(0); // agora_* 直接拒：不 ensureOnce
-      expect(board._token).toBeUndefined(); // 附牌短路（root.token 在位也不附）
+      expect(board._meta).toBeUndefined(); // 附牌短路（root.json 在位也不附，Req: F399 _meta.agora 形态）
     } finally {
       setEnforce(false);
       stopServer(srv);
