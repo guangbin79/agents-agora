@@ -6,8 +6,9 @@ F407 task.complete 目录项）：
   GET  /api/v4/catalog → 最小目录（message.pull＋approval 三动作＋task.
        complete——附牌证据面与审批桩/完成链路直调专用；真目录由
        agorad.api.catalog 单源，fixture 不复刻全量）
-  POST /api/v4/system.status （Bearer root）→ {ok,result.enforce.value}
-       enforce 旗经控制文件 <home>/mockctl/enforce_on 热切换（verify 两轮切换用）
+  POST /api/v4/system.status （Bearer root/worker）→ {ok,result.enforce.value}
+       enforce 旗经控制文件 <home>/mockctl/enforce_on 热切换（verify 两轮切换用）；
+       Req: F409 容器 worker 牌读 enforce（root 路径留给宿主会话），落账 kind=status
   POST /api/v4/session/heartbeat （Bearer root/worker）→ {ok,...}（插件 boot 解析
        的服务端核对面——伪牌 401）
   POST /api/v4/session/bind （零 bearer）→ {ok,...}（①态自证；落账 kind=bind）
@@ -84,7 +85,10 @@ def stage_credential(sid: str, form: str = "pointer") -> str:
     """按 v4 契约投递 worker 凭据：bootstrap/<pid>/<sid>/s<digest>/。
     form=token：只落 credential.token（指针已消费＝插件②态直读形）；
     form=pointer：credential.json 恰五键＋token 同落、不预消费（插件①态
-    零 bearer session.bind 自证，bind 落账）。principal 恒 pr-worker-mock。"""
+    零 bearer session.bind 自证，bind 落账）。principal 恒 pr-worker-mock。
+    --stage-home 在案时同步补拷进暂存 home（Req: F409 服务端替身写暂存面
+    ——容器只读挂载可见；①态形指针＋token 同拷保投递场景覆盖，②态只拷
+    token＝生产 bind 后暂存形）。"""
     digest = hashlib.sha256(args.worker_token.encode()).hexdigest()[:16]
     d = os.path.join(args.home, "bootstrap", "pr-worker-mock", sid, f"s{digest}")
     os.makedirs(d, exist_ok=True)
@@ -98,6 +102,23 @@ def stage_credential(sid: str, form: str = "pointer") -> str:
                        "session_id": sid, "token_file": os.path.relpath(tf, args.home),
                        "expires_at_ms": int((time.time() + 3600) * 1000)}, f)
         os.chmod(os.path.join(d, "credential.json"), 0o600)
+    if args.stage_home:
+        sd = os.path.join(args.stage_home, "bootstrap", "pr-worker-mock",
+                          sid, f"s{digest}")
+        os.makedirs(sd, exist_ok=True)
+        os.chmod(sd, 0o700)
+        stf = os.path.join(sd, "credential.token")
+        with open(stf, "w", encoding="utf-8") as f:
+            f.write(args.worker_token)
+        os.chmod(stf, 0o600)
+        if form == "pointer":
+            with open(os.path.join(sd, "credential.json"), "w",
+                      encoding="utf-8") as f:
+                json.dump({"version": 1, "principal_id": "pr-worker-mock",
+                           "session_id": sid,
+                           "token_file": os.path.relpath(stf, args.stage_home),
+                           "expires_at_ms": int((time.time() + 3600) * 1000)}, f)
+            os.chmod(os.path.join(sd, "credential.json"), 0o600)
     return tf
 
 
@@ -207,10 +228,13 @@ class Handler(BaseHTTPRequestHandler):
             log("stage", sid=sid, form=form, token_file=tf.replace(args.home, ""))
             self._send(200, {"ok": True})
             return
-        if self.path == "/api/v4/system/status":  # shim pullEnforce 面（root bearer）
-            if self._bearer() != args.root_token:
+        if self.path == "/api/v4/system/status":  # shim pullEnforce 面（root/worker
+            # bearer——Req: F409 容器 worker 牌读 enforce，root 路径留给宿主会话）
+            tok = self._bearer()
+            if tok not in (args.root_token, args.worker_token):
                 self._err("unauthenticated", "缺 bearer 或牌无效", 401)
                 return
+            log("status", token_ok=tok == args.worker_token)
             self._ok({"enforce": {"value": enforce_on(),
                                   "source": "system_set_enforce",
                                   "restart_required": False, "version": 1}})
@@ -305,6 +329,8 @@ def main() -> int:
     global args
     p = argparse.ArgumentParser()
     p.add_argument("--home", required=True, help="隔离 AGORA_HOME（模拟面全部状态驻此）")
+    p.add_argument("--stage-home", default=None,
+                   help="Req: F409 暂存 home（stage-credential 同步补拷 token 面）")
     p.add_argument("--env-dir", required=True, help="worker 凭据 env_dir（容器内路径）")
     p.add_argument("--enforce", choices=["on", "off"], default="on")
     p.add_argument("--not-worker", action="store_true", help="（v3 存量旗，保留兼容）")

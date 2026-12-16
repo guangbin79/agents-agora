@@ -13,6 +13,7 @@
      nested DTO harness=pi 路由/缺省 oc/worker 继承与拒。
 """
 import json
+import hashlib
 import os
 import queue
 import threading
@@ -27,8 +28,24 @@ from pathlib import Path
 import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from agorad.access import worker_home  # Req: F409 暂存 home
 from agorad.access.dsh import HarnessRouter  # noqa: E402
 from agorad.access.pi import Pi, PiUnavailable  # noqa: E402
+
+
+_DIGEST = hashlib.sha256(b"tok").hexdigest()[:16]  # 暂存测试牌摘要段
+
+_SVC = {"backend": "v4", "api_version": 4, "url": "http://127.0.0.1:9",
+        "port": 9, "pid": 1, "version": "t", "started_at_ms": 0}
+
+
+def _write_svc(home):
+    """七键 v4 service.json（F384 发现面恰键形；F409 暂存基座前置）。"""
+    p = Path(home) / ".agora" / "service.json"
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(json.dumps(_SVC) + "\n", encoding="utf-8")
+    os.chmod(p, 0o600)
+    return p
 
 
 # ---- A 段基件：进程内假 pi RPC 服务端（JSONL 帧） ----
@@ -165,6 +182,7 @@ class TestPiAdapter(unittest.TestCase):
         self.tmp = Path(tempfile.mkdtemp(prefix="pi-adapter-t-"))
         self.home = self.tmp / "agora-home"
         self.home.mkdir()
+        _write_svc(self.home)  # Req: F409 create 前置：暂存基座读 service.json
         self.env_dir = self.tmp / "env"
         self.env_dir.mkdir()
         self.proc_holder = {}
@@ -267,6 +285,28 @@ class TestPiAdapter(unittest.TestCase):
         argv = self._proc().argv
         self.assertIn("AGORA_WORKER=1", argv)
         self.assertEqual(argv[argv.index("AGORA_WORKER=1") - 1], "-e")
+
+    def test_create_mounts_staged_worker_home(self):  # Req: F409
+        """容器挂载收窄（dsh 同款）：/work/agora-home 只挂暂存 home（0700），
+        真实 home 不再出现在挂载面；挂载计数与挂载点不变；bind 后 token 由
+        compose_v4 面补拷（此处只钉 argv 与暂存基座）。"""
+        self.pi.create(str(self.env_dir), "boot")
+        argv = self._proc().argv
+        mounts = [argv[i + 1] for i, a in enumerate(argv) if a == "-v"]
+        staged = str(worker_home.staged_dir(self.home, self.env_dir))
+        self.assertIn(f"{staged}:/work/agora-home:ro", mounts)
+        self.assertNotIn(f"{self.home}:/work/agora-home:ro", mounts)
+        self.assertEqual(sum(1 for m in mounts
+                             if m.split(":")[1:2] == ["/work/agora-home"]), 1)
+        self.assertEqual(oct(os.stat(staged).st_mode & 0o777), "0o700")
+        svc = Path(staged) / ".agora" / "service.json"
+        self.assertEqual(json.loads(svc.read_text(encoding="utf-8")), _SVC)
+
+    def test_create_fails_without_service_json(self):  # Req: F409
+        """service.json 缺失＝暂存基座不可达（容器 lift 必败面）→诚实早拒。"""
+        (self.home / ".agora" / "service.json").unlink()
+        with self.assertRaises(PiUnavailable):
+            self.pi.create(str(self.env_dir), "boot")
 
     def test_pi_home_seed_and_tamper_overwrite(self):
         """四件预置（mk 形态）＋逐次重播种（W-1 补注：pi-home 经

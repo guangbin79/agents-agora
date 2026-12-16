@@ -89,21 +89,25 @@ function cwdOf(exec: { agent?: { session?: { header?: { cwd?: unknown } } } }): 
   return typeof cwd === "string" && cwd ? cwd : process.cwd()
 }
 
-/** enforce 旗拉取（§5.1 核验面，Req: F399 与 index.ts pullEnforce 逐字同源）：
- * lift 定端口→POST /api/v4/system.status 持 root bearer（root.json 恰五键
- * descriptor）读 enforce.value；不可达/坏信封一律 true＝默认拒（安全向）。
+/** enforce 旗拉取（§5.1 核验面，Req: F399 同源 index.ts；Req: F409 分叉）：
+ * lift 定端口→POST /api/v4/system.status 读 enforce.value。牌优先级＝本 sid
+ * 已解析的 worker 牌 → root.json 恰五键 descriptor（宿主会话路径；AGORA_WORKER=1
+ * 的容器 worker 禁落 root 面——暂存 home 本就无 root.json，闸使其显式）。
+ * 不可达/坏信封一律 true＝默认拒（安全向）。
  * 结果按 sid 记忆（off 记忆带 30s 窗——与 cred 解析节流同界）：供同步 guard
  * 兜底判 enforce off 放行面（V2）；窗外的陈旧 off 不作为放行依据（B 册 R1：
  * 旗翻回 on 且瀑布被旁路时，兜底面不得 fail-open），过期回落凭据核验。 */
 const ENFORCE_MEMO_TTL_MS = 30_000
 const enforceMemo = new Map<string, { on: boolean; at: number }>()
 
-async function pullEnforce(): Promise<boolean> {
+async function pullEnforce(sid: string): Promise<boolean> {
   const lift = await ensureOnce()
   if (!lift.ok) return true
-  const root = readRootCredential()
-  if (root === null) return true
-  const r = await v4Call(lift.port, "system", "status", {}, { token: root.token })
+  const w = getCredential(sid)
+  const token = (w?.role === "worker" && w.token) ? w.token
+    : (process.env.AGORA_WORKER === "1" ? null : readRootCredential()?.token ?? null)
+  if (!token) return true
+  const r = await v4Call(lift.port, "system", "status", {}, { token })
   if (r === null || r.ok === false) return true
   const v = (r.result as { enforce?: { value?: unknown } }).enforce?.value
   return v !== false
@@ -171,7 +175,7 @@ export function apply(ctx: unknown): void {
       ? (exec.arguments as Record<string, unknown>) : {})
     const dangerous = dangerCategory(tool, dInput)
     const relevant = enforceRelevant(mapped)
-    const on = (relevant || dangerous !== null) ? await pullEnforce() : false
+    const on = (relevant || dangerous !== null) ? await pullEnforce(sid) : false
     // memo 只记「真读数」（R2 ①）：非判定类工具的 false 短路不是旗读数——写入
     // 会让 guard 在 30s 窗内据假 off 放行；跳过写入＝guard 回落凭据核验（安全向）。
     if (relevant) enforceMemo.set(sid, { on, at: Date.now() })

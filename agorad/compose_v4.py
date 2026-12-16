@@ -45,6 +45,7 @@ import os
 import threading
 import time
 
+from agorad.access import worker_home  # Req: F409 暂存 home 组合根缝
 from agorad.access.completion_gate import CompletionGate
 from agorad.access.dsh import HarnessRouter
 from agorad.access.gate_resources import GateResources
@@ -218,6 +219,77 @@ class _ApprovalIdentityFace:
         )
 
 
+class _WorkerHomeSessions:
+    """sessions 面包装：create 登记 sid→env（内存映射＋worker_home 注册行）
+    并清扫 env 已消失的暂存条目（Req: F409 组合根缝）。清扫判据注入
+    gitx.env_on_disk（缺省同语义 is_dir）。alive/inject 等消费面
+    __getattr__ 直通（identity/response/review/timer/approval 同款共享）。"""
+
+    def __init__(self, inner, home, on_disk=None):
+        self._inner = inner
+        self._home = str(home)
+        self._on_disk = on_disk
+        self._map = {}
+        self._lock = threading.Lock()
+
+    def create(self, env, boot, model=None, harness=None):
+        with contextlib.suppress(OSError):  # 清扫 best-effort（不拦 dispatch）
+            worker_home.sweep(self._home, self._on_disk)
+        sid = self._inner.create(env, boot, model=model, harness=harness)
+        with contextlib.suppress(OSError):  # 登记失败只退化跨重启回退缝
+            worker_home.record_session(self._home, env, sid)
+        with self._lock:
+            self._map[sid] = os.path.realpath(env)
+        return sid
+
+    def env_of(self, sid):
+        with self._lock:
+            return self._map.get(sid)
+
+    def __getattr__(self, name):
+        if name == "_inner":  # copy/deepcopy 重建空实例时防递归
+            raise AttributeError(name)
+        return getattr(self._inner, name)
+
+
+class _WorkerHomeIdentityFace:
+    """bind 成功后补拷 worker 牌进暂存 home 的 identity 面（Req: F409 组合根
+    缝，_ApprovalIdentityFace 同构）。拦两缝：bind_pointer（dispatch bind 效果）
+    与 redispatch_worker_identity（recovery 重派内部 bind）；其余 __getattr__
+    透传（current_session/create_worker_identity 等 effect 消费面）。补拷
+    best-effort：bind 已提交账（operation 在案、重放零重执行——补拷失败再抛
+    只会炸掉已成功的 run），OSError 吞＝该 worker 解析落空走既有节流与
+    recovery 重派收敛。env 缺失回退 worker_home 注册行（跨重启重放缝）。"""
+
+    def __init__(self, identity, home, sessions_face):
+        self._identity = identity
+        self._home = str(home)
+        self._sessions_face = sessions_face
+
+    def bind_pointer(self, principal_id, session_id, pointer_file) -> dict:
+        out = self._identity.bind_pointer(principal_id, session_id, pointer_file)
+        self._stage(principal_id, session_id)
+        return out
+
+    def redispatch_worker_identity(self, task_id, new_session_id) -> dict:
+        out = self._identity.redispatch_worker_identity(task_id, new_session_id)
+        self._stage(out["credential"].principal_id, new_session_id)
+        return out
+
+    def _stage(self, principal_id, session_id):
+        env = self._sessions_face.env_of(session_id) \
+            or worker_home.session_env(self._home, session_id)
+        if env is None:
+            return
+        with contextlib.suppress(OSError):
+            worker_home.stage_token(self._home, env, principal_id, session_id)
+
+    def __getattr__(self, name):
+        if name == "_identity":
+            raise AttributeError(name)
+        return getattr(self._identity, name)
+
+
 class V4Stack:
     """v4 全栈组合根（P3 终态面）：单实例＝单 home；零常驻线程。"""
 
@@ -258,7 +330,11 @@ class V4Stack:
         # F403 生产接线：sessions 适配器整体 off-guard（UoW 守卫按线程换装，
         # 真网关 oc HTTP 须在 helper 线程跑——单实例包装保 identity/
         # dispatch/recovery/response/review/timer/approval 七处 assertIs 共享）
-        self.sessions = _OffGuard(SessionAdapter(face))
+        # Req: F409 外层再包 worker-home 缝：create 登记 sid→env＋清扫消失 env
+        self.sessions = _WorkerHomeSessions(
+            _OffGuard(SessionAdapter(face)), self.home,
+            on_disk=(getattr(gitx, "env_on_disk", None)
+                     if gitx is not None else None))
         # identity 走 join 代理＋专用 OperationService——effect uow 内真实
         # identity 调用（create_worker_identity/bind 各自开 uow）join 外层
         # 单事务而非嵌套（其余服务仍共享裸 store／同一 operations）
@@ -305,14 +381,17 @@ class V4Stack:
         )
         # Req: F382——identity 直喂 dispatch 的 bind 效果经 bind_pointer 缝
         # （identity 走 _JoinUowStore＋专用 OperationService：effect uow 内
-        # create_worker_identity/bind_pointer join 单事务，零嵌套 UoW）
+        # create_worker_identity/bind_pointer join 单事务，零嵌套 UoW）。
+        # Req: F409——bind 面走 worker-home 包装：bind 成功后补拷 worker 牌
+        # 进暂存 home（dispatch 与 recovery 共一包装实例）。
         self.dispatch = DispatchWorkflow(
             self.registry,
             self.tasks,
             self.operations,
             gitx=_OffGuard(gitx) if gitx is not None else None,
             sessions=self.sessions,
-            identity=self.identity,
+            identity=_WorkerHomeIdentityFace(self.identity, self.home,
+                                             self.sessions),
             clock=self.clock,
         )
         self.recovery = RecoveryWorkflow(
@@ -321,7 +400,8 @@ class V4Stack:
             self.operations,
             gitx=_OffGuard(gitx) if gitx is not None else None,
             sessions=self.sessions,
-            identity=self.identity,
+            identity=_WorkerHomeIdentityFace(self.identity, self.home,
+                                             self.sessions),
             clock=self.clock,
         )
         self.timer_workflow = TimerWorkflow(

@@ -58,6 +58,7 @@ import subprocess
 import threading
 import time
 
+from agorad.access import worker_home  # Req: F409 暂存 home（dsh 同款收窄）
 from agorad.access.dsh import _gitdir_mount, container_name  # Req: F187/F231 同源复用（禁拷贝）
 
 _DEFAULT_IMAGE = "opencode-agora/f189-pi-worker:1"  # pi-shim/Dockerfile（F189）
@@ -169,6 +170,10 @@ class Pi:
             raise PiUnavailable(f"env 不在盘: {env_dir}")
         if not agora_home or not os.path.isdir(agora_home):
             raise PiUnavailable(f"AGORA_HOME 不可用（{agora_home!r}）")
+        try:  # Req: F409 暂存 home（dsh 同款；真实 home 永不挂进容器）
+            staged = worker_home.prepare(agora_home, env_dir)
+        except OSError as e:
+            raise PiUnavailable(f"暂存 home 准备失败: {e}") from e
         key = self._glm_key()
         if not key:
             raise PiUnavailable(
@@ -187,7 +192,7 @@ class Pi:
         try:  # spawn 纳入契约 try（docker 缺失→PiUnavailable 而非裸
             # FileNotFoundError 穿透 OcUnavailable 同角色契约）
             w.proc = self._spawn(
-                self._argv(env_dir, pi_home, agora_home, route),
+                self._argv(env_dir, pi_home, staged, route),
                 stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 env={**os.environ, self._glm_key_env: key},
@@ -344,10 +349,11 @@ class Pi:
         for name, body in _AGENT_FILES.items():
             (agent / name).write_text(body, encoding="utf-8")
 
-    def _argv(self, env_dir, pi_home, agora_home, model):
+    def _argv(self, env_dir, pi_home, agora_mount, model):
+        """agora_mount＝暂存 home（Req: F409——容器只读挂它，真实 home 零挂载）。"""
         env_dir = os.path.realpath(env_dir)
         pi_home = os.path.realpath(pi_home)
-        agora_home = os.path.realpath(agora_home)
+        agora_mount = os.path.realpath(agora_mount)
         agent = "/work/pi-home/agent"
         argv = [self._docker_bin(), "run", "-i", "--rm",
                 "--name", container_name(env_dir, "agora-pi"),  # Req: F231
@@ -360,7 +366,7 @@ class Pi:
                 "-e", "AGORA_WORKER=1",  # Req: F407 容器 worker 环境闸（root 回退禁，dsh 同款）
                 "-v", f"{self.repo_root}:/work/repo:ro",
                 "-v", f"{env_dir}:/work/task-env",
-                "-v", f"{agora_home}:/work/agora-home:ro",
+                "-v", f"{agora_mount}:/work/agora-home:ro",
                 "-v", f"{pi_home}:/work/pi-home",
                 "-v", f"{pi_home}/agent/models.json:{agent}/models.json:ro",
                 "-v", f"{pi_home}/agent/settings.json:{agent}/settings.json:ro",

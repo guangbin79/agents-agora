@@ -1,0 +1,156 @@
+"""worker 容器暂存 home（Req: F409）——最小凭据面暂存（恰两样）。
+
+生产 AGORA_HOME 整树只读挂进容器＝root 牌（0600 同 uid）、他 worker 牌与账本
+全可读。容器只需两样，本模块把它们暂存到真实 home 的隔离子树
+``<home>/.agora/worker-home/<sha16(realpath(env))>/``（与容器名同派生，
+dsh.container_name 共用 env_key），以只读挂载顶替整 home 挂载——真实 home
+永不进容器：
+
+- ``.agora/service.json``：七键 v4 形整文件副本（F384 发现面恰七键 fail-closed，
+  两键形弄断容器 MCP 面；七键均无密钥）。每次 spawn 重拷，daemon 重启换口由此覆盖。
+- ``bootstrap/<pid>/<sid>/s<digest>/credential.token``：本 worker 自己的牌，
+  0600 普通文件副本（禁符号/硬链接），bind 成功后由 compose_v4 的 identity 面补拷。
+  只暂存 token 不暂存指针——指针残留会让容器恒走①态 bind 重放（operation 账
+  过期后重执行必败）。
+
+目录 0700、token 0600；真实 home 其余读取面（root.json/inactive-repos/
+dangerous-tools/email.json/state 子树）零暴露；禁放进任务 env 目录（env 可写
+挂载，worker 能改暂存 service.json 指向假 daemon）。会话登记行 sessions.jsonl
+（worker-home 根，容器不可见）＝sid→env 持久映射，供 bind 面回退查询与清扫。
+"""
+import hashlib
+import json
+import os
+import pathlib
+import shutil
+
+_DIR_MODE = 0o700
+_TOKEN_MODE = 0o600
+_ROOT_REL = ".agora/worker-home"
+_REGISTRY = "sessions.jsonl"
+
+
+def env_key(env_dir):
+    """sha256(realpath(env))[:16]——与 dsh.container_name 同派生（单源）。"""
+    return hashlib.sha256(
+        os.path.realpath(str(env_dir)).encode("utf-8")).hexdigest()[:16]
+
+
+def staged_dir(home, env_dir):
+    """暂存 home 绝对路径（真实 home 下隔离子树＝容器只读挂载点）。"""
+    return pathlib.Path(home) / _ROOT_REL / env_key(env_dir)
+
+
+def prepare(home, env_dir):
+    """spawn 前暂存基座：建目录（0700）＋service.json 每次重拷（0600，覆写
+    ＝daemon 重启换口由此进容器）。返回暂存路径 str；源缺失/盘错 OSError
+    穿透——调用方按不可用契约转译（DshUnavailable 等）。"""
+    data = (pathlib.Path(home) / ".agora" / "service.json").read_bytes()
+    d = staged_dir(home, env_dir)
+    d.mkdir(parents=True, exist_ok=True)
+    os.chmod(d, _DIR_MODE)  # mkdir mode 受 umask 影响，显式收紧
+    ag = d / ".agora"
+    ag.mkdir(exist_ok=True)
+    os.chmod(ag, _DIR_MODE)
+    svc = ag / "service.json"
+    svc.write_bytes(data)
+    os.chmod(svc, _TOKEN_MODE)
+    return str(d)
+
+
+def record_session(home, env_dir, sid):
+    """登记行追加（O_APPEND 单行原子；worker-home 根，容器不可见）。"""
+    row = json.dumps({"sid": str(sid), "env": os.path.realpath(str(env_dir))},
+                     sort_keys=True) + "\n"
+    root = pathlib.Path(home) / _ROOT_REL
+    root.mkdir(parents=True, exist_ok=True)
+    os.chmod(root, _DIR_MODE)
+    fd = os.open(root / _REGISTRY,
+                 os.O_WRONLY | os.O_CREAT | os.O_APPEND, _TOKEN_MODE)
+    with os.fdopen(fd, "a", encoding="utf-8") as f:
+        f.write(row)
+
+
+def session_env(home, sid):
+    """登记行回退查询（内存映射缺失——跨重启 bind 重放缝）。末次命中优先。"""
+    try:
+        with open(pathlib.Path(home) / _ROOT_REL / _REGISTRY,
+                  encoding="utf-8") as f:
+            env = None
+            for line in f:
+                try:
+                    row = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(row, dict) and row.get("sid") == str(sid):
+                    env = row.get("env")
+            return env
+    except OSError:
+        return None
+
+
+def _seg(name):
+    seg = str(name)
+    if not seg or seg in (".", "..") or "/" in seg or os.sep in seg:
+        raise ValueError(seg)
+    return seg
+
+
+def stage_token(home, env_dir, principal_id, session_id):
+    """bind 成功后补拷该 worker 自己的牌（0600 普通文件副本；多 s 目录取
+    mtime 最新，与插件 locateBootstrap 同判据）。暂存基座缺席（oc 会话等未
+    prepare 面）或源缺席→False no-op。"""
+    d = staged_dir(home, env_dir)
+    if not d.is_dir():
+        return False
+    try:
+        pid, sid = _seg(principal_id), _seg(session_id)
+        src_root = pathlib.Path(home) / "bootstrap" / pid / sid
+        sdirs = sorted(
+            (p for p in src_root.iterdir()
+             if p.name.startswith("s") and (p / "credential.token").is_file()),
+            key=lambda p: (p / "credential.token").stat().st_mtime, reverse=True)
+        sdir = sdirs[0]
+        token = (sdir / "credential.token").read_bytes()
+    except (OSError, IndexError, ValueError):
+        return False
+    dst = d / "bootstrap" / pid / sid / sdir.name
+    dst.mkdir(parents=True, exist_ok=True)
+    tf = dst / "credential.token"
+    tf.write_bytes(token)
+    os.chmod(tf, _TOKEN_MODE)
+    return True
+
+
+def sweep(home, on_disk=None):
+    """create() 时清扫 env 已消失的条目：rmtree 暂存目录＋注册行压缩（保留
+    在盘 env 的行，原子替换；并发 append 竞窗丢行＝回退查询落空走 recovery
+    收敛，可接受）。判据 on_disk 注入 gitx.env_on_disk（缺省同语义 is_dir，
+    F71）。返回清扫的 env 列表。"""
+    on_disk = on_disk or (lambda p: pathlib.Path(p).is_dir())
+    root = pathlib.Path(home) / _ROOT_REL
+    try:
+        lines = (root / _REGISTRY).read_text(encoding="utf-8").splitlines()
+        rows = [json.loads(l) for l in lines if l.strip()]
+    except (OSError, ValueError):
+        return []
+    envs = []
+    for r in rows:
+        if isinstance(r, dict) and isinstance(r.get("env"), str) \
+                and r["env"] not in envs:
+            envs.append(r["env"])
+    swept, keep = [], []
+    for env in envs:
+        if on_disk(env):
+            keep.extend(r for r in rows
+                        if isinstance(r, dict) and r.get("env") == env)
+        else:
+            swept.append(env)
+            shutil.rmtree(staged_dir(home, env), ignore_errors=True)
+    if swept:
+        tmp = root / (_REGISTRY + ".tmp")
+        tmp.write_text(
+            "".join(json.dumps(r, sort_keys=True) + "\n" for r in keep),
+            encoding="utf-8")
+        os.replace(tmp, root / _REGISTRY)
+    return swept

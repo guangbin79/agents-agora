@@ -45,7 +45,6 @@ HarnessRouter＝harness 分流面（create 按任务 harness 路由；注入/探
 共用本面，dispatch/health/messaging 由此分流）。
 """
 import collections
-import hashlib
 import itertools
 import json
 import os
@@ -55,6 +54,8 @@ import subprocess
 import threading
 import time
 import uuid
+
+from agorad.access import worker_home  # Req: F409 暂存 home（与容器名同派生单源）
 
 HARNESSES = ("opencode", "dsh", "pi")  # 权威值域在 contracts.HARNESSES（本处仅供
 # 文档注记；路由判定用字面 "dsh"——OCR round2 #15：消双源漂移）
@@ -75,10 +76,9 @@ def payload_root():
 def container_name(env_dir, prefix):
     """Req: F231 确定性容器名：``<prefix>-<sha256(realpath(env))[:16]>``——
     spawn（--name）/判死探针（docker inspect）/容器收割（rm -f）共一判据；
-    同 env 同名跨 agorad 重启稳定（探针/收割不依赖内存注册表）。"""
-    digest = hashlib.sha256(
-        os.path.realpath(str(env_dir)).encode("utf-8")).hexdigest()[:16]
-    return f"{prefix}-{digest}"
+    同 env 同名跨 agorad 重启稳定（探针/收割不依赖内存注册表）。摘要派生
+    单源 worker_home.env_key（Req: F409 暂存 home 同判据）。"""
+    return f"{prefix}-{worker_home.env_key(env_dir)}"
 
 
 def _read_gitdir_file(path):
@@ -213,6 +213,10 @@ class Dsh:
             raise DshUnavailable(f"env 不在盘: {env_dir}")
         if not agora_home or not os.path.isdir(agora_home):
             raise DshUnavailable(f"AGORA_HOME 不可用（{agora_home!r}）")
+        try:  # Req: F409 暂存 home（恰两样基座；真实 home 永不挂进容器）
+            staged = worker_home.prepare(agora_home, env_dir)
+        except OSError as e:
+            raise DshUnavailable(f"暂存 home 准备失败: {e}") from e
         key = self._glm_key()
         if not key:
             raise DshUnavailable(
@@ -235,7 +239,7 @@ class Dsh:
         w = _Worker(sid, env_dir, dsh_home, _now_ms())
         try:  # spawn 纳入契约 try（评审 B 册 S1：docker 缺失→DshUnavailable
             # 而非裸 FileNotFoundError 穿透 OcUnavailable 同角色契约）
-            w.proc = self._spawn(self._argv(env_dir, dsh_home, agora_home),
+            w.proc = self._spawn(self._argv(env_dir, dsh_home, staged),
                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                  stderr=subprocess.PIPE, text=True,
                                  encoding="utf-8", errors="replace",
@@ -371,10 +375,12 @@ class Dsh:
 
     # ---- 内部 ----
 
-    def _argv(self, env_dir, dsh_home, agora_home):
+    def _argv(self, env_dir, dsh_home, agora_mount):
+        """agora_mount＝暂存 home（Req: F409——容器只读挂它，真实 home 零挂载；
+        容器失去的读取面见 docs/reqs/entries/F409.md）。"""
         env_dir = os.path.realpath(env_dir)
         dsh_home = os.path.realpath(dsh_home)
-        agora_home = os.path.realpath(agora_home)
+        agora_mount = os.path.realpath(agora_mount)
         # dsh_bin 形态（复用 run-worker.sh）：写闸归 shim 判定链（F182 V1
         # 实证 danger-full-access 下越界写仍拒）＋headless worker 零交互。
         argv = [self._docker_bin(), "run", "-i", "--rm",
@@ -390,7 +396,7 @@ class Dsh:
                 "-e", "DSH_APPROVAL_POLICY=never",
                 "-v", f"{self.repo_root}:/work/repo:ro",
                 "-v", f"{env_dir}:/work/task-env",
-                "-v", f"{agora_home}:/work/agora-home:ro",
+                "-v", f"{agora_mount}:/work/agora-home:ro",
                 "-v", f"{dsh_home}:/work/dsh-home"]
         gitdir = _gitdir_mount(env_dir)
         if gitdir:  # Req: F187——主仓 .git 同绝对路径 rw 挂载（容器 git 面）

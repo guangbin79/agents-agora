@@ -11,18 +11,22 @@ keep<=0 在开 journal 前拒；SessionAdapter 四位置参→关键字对位（
 轮）；start() 仅 bootstrap_root＋started 旗。
 """
 
+import json
 import os
 import pathlib
 import threading
 import unittest
 from unittest import mock
 
+from agorad.access import worker_home
 from agorad.api import ApiError
 from agorad.compose_v4 import (
     ROOT_PRINCIPAL_ID,
     SessionAdapter,
     V4Stack,
     _ApprovalIdentityFace,
+    _WorkerHomeIdentityFace,
+    _WorkerHomeSessions,
     gate_max_concurrent_from_env,
 )
 from agorad.model import TaskCreateSpec, WorkflowName, worker_principal_for_task
@@ -194,12 +198,13 @@ class TestAssembly(_StackBase):
             s.review,
         ):
             self.assertIs(consumer._sessions, adapter, type(consumer))
-        for consumer in (
-            s.dispatch,
-            s.recovery,
-            s.response,
-            s.timer_workflow,
-        ):
+        # Req: F409——dispatch/recovery 的 bind 面走 worker-home 包装（委托
+        # 同一 identity，单实例共享不变）；response/timer 仍直喂。
+        for consumer in (s.dispatch, s.recovery):
+            self.assertIsInstance(consumer._identity, _WorkerHomeIdentityFace,
+                                  type(consumer))
+            self.assertIs(consumer._identity._identity, s.identity, type(consumer))
+        for consumer in (s.response, s.timer_workflow):
             self.assertIs(consumer._identity, s.identity, type(consumer))
         # approval 走 identity face（Protocol 注记「真实注入适配归装配侧」）：
         # face 委托同一 identity——current_session 直通、orphan 判定可跑
@@ -481,3 +486,136 @@ class TestHealthTick(_StackBase):
         self.assertEqual(
             self.stack.store.get_approval_v4("ap-0f6071a2b3c4d5e6")["state"], "orphaned"
         )
+
+
+class StagedFace(FakeFace):
+    """dsh/pi 容器 adapter 同效替身：create 时 prepare 暂存 home（Req: F409
+    ——compose 包装面单测只依赖「prepare 已建暂存基座」这一 adapter 行为）。"""
+
+    def __init__(self, home, alive_map=None):
+        super().__init__(alive_map)
+        self._home = str(home)
+
+    def create(self, env, boot, title=None, model=None, harness=None):
+        worker_home.prepare(self._home, env)
+        return super().create(env, boot, title=title, model=model, harness=harness)
+
+
+class TestWorkerHomeFaces(unittest.TestCase):
+    """Req: F409 组合根缝：sessions 面登记 sid→env＋清扫；identity 面在
+    bind 成功后补拷 worker 牌进暂存 home（内存映射缺失回退注册行）。"""
+
+    def setUp(self):
+        self.home = harness.TempAgoraHome()
+        self.addCleanup(self.home.cleanup)
+        _svc = pathlib.Path(self.home.path) / ".agora" / "service.json"
+        _svc.write_text(json.dumps({
+            "backend": "v4", "api_version": 4, "url": "http://127.0.0.1:9",
+            "port": 9, "pid": 1, "version": "t", "started_at_ms": 0}) + "\n",
+            encoding="utf-8")
+        self.gitx = FakeGitx()
+        self.gitx.env_on_disk = os.path.isdir  # 真 gitx 同语义判据（F71）
+        self.host = FakeHost()
+        self.threads_before = threading.active_count()
+        self.face = StagedFace(self.home.path)
+        with mock.patch.dict(os.environ):
+            os.environ.pop("AGORA_GATE_MAX_CONCURRENT", None)
+            self.stack = V4Stack(
+                self.home.path, host=self.host, oc=self.face, gitx=self.gitx
+            )
+        self.stack.start()
+
+    def _stage(self, env_name="env-t1"):
+        env = pathlib.Path(self.home.path) / env_name
+        env.mkdir(exist_ok=True)
+        return env, self.stack.sessions.create(str(env), "boot")
+
+    def test_sessions_face_records_sweeps_delegates(self):
+        env1, sid1 = self._stage("env-a")
+        self.assertEqual(sid1, "sess-new-1")
+        self.assertIsInstance(self.stack.sessions, _WorkerHomeSessions)
+        self.assertEqual(self.stack.sessions.env_of(sid1), os.path.realpath(env1))
+        self.assertEqual(
+            worker_home.session_env(self.home.path, sid1), os.path.realpath(env1)
+        )
+        self.assertEqual(self.stack.sessions.alive(sid1), True)  # __getattr__ 直通
+        env2, _ = self._stage("env-b")
+        import shutil
+
+        shutil.rmtree(env2)
+        self.stack.sessions.create(str(env1), "boot-2")  # 任一 create 触发清扫
+        self.assertFalse(worker_home.staged_dir(self.home.path, env2).exists())
+        self.assertTrue(worker_home.staged_dir(self.home.path, env1).exists())
+        self.assertEqual(self.stack.sessions.env_of(sid1), os.path.realpath(env1))
+        self.assertEqual(
+            worker_home.session_env(self.home.path, sid1), os.path.realpath(env1)
+        )
+
+    def test_bind_stages_worker_token(self):
+        env, sid = self._stage()
+        tid = "ag-wh1"
+        pid = worker_principal_for_task(tid)
+        view = self.stack.identity.create_worker_identity(tid, sid)
+        wrapper = self.stack.dispatch._identity
+        self.assertIsInstance(wrapper, _WorkerHomeIdentityFace)
+        wrapper.bind_pointer(pid, sid, view.pointer_file)
+        tokens = list(
+            worker_home.staged_dir(self.home.path, env)
+            .glob(f"bootstrap/{pid}/{sid}/s*/credential.token")
+        )
+        self.assertEqual(len(tokens), 1)
+        self.assertEqual(oct(os.stat(tokens[0]).st_mode & 0o777), "0o600")
+        self.assertEqual(
+            tokens[0].read_bytes(),
+            (pathlib.Path(self.home.path) / view.token_file).read_bytes(),
+        )
+        self.assertFalse((tokens[0].parent / "credential.json").exists())
+
+    def test_bind_stages_token_via_registry_fallback(self):
+        env, sid = self._stage()
+        tid = "ag-wh2"
+        pid = worker_principal_for_task(tid)
+        view = self.stack.identity.create_worker_identity(tid, sid)
+        # 模拟 daemon 重启：全新 stack（内存映射空）、同 home——注册行回退缝
+        with mock.patch.dict(os.environ):
+            os.environ.pop("AGORA_GATE_MAX_CONCURRENT", None)
+            s2 = V4Stack(self.home.path, host=self.host, oc=self.face, gitx=self.gitx)
+        s2.start()
+        self.assertIsNone(s2.sessions.env_of(sid))
+        s2.dispatch._identity.bind_pointer(pid, sid, view.pointer_file)
+        tokens = list(
+            worker_home.staged_dir(self.home.path, env)
+            .glob(f"bootstrap/{pid}/{sid}/s*/credential.token")
+        )
+        self.assertEqual(len(tokens), 1)
+        self.assertEqual(oct(os.stat(tokens[0]).st_mode & 0o777), "0o600")
+
+    def test_redispatch_stages_worker_token(self):
+        env, sid = self._stage()
+        tid = "ag-wh3"
+        pid = worker_principal_for_task(tid)
+        with self.stack.store.uow():
+            self.stack.store.put_principal(pid, "worker")
+        out = self.stack.dispatch._identity.redispatch_worker_identity(tid, sid)
+        self.assertEqual(out["credential"].principal_id, pid)
+        tokens = list(
+            worker_home.staged_dir(self.home.path, env)
+            .glob(f"bootstrap/{pid}/{sid}/s*/credential.token")
+        )
+        self.assertEqual(len(tokens), 1)
+        self.assertEqual(oct(os.stat(tokens[0]).st_mode & 0o777), "0o600")
+
+    def test_bind_without_staged_dir_is_noop(self):
+        # oc 会话（未 prepare 暂存基座）：bind 成功、补拷 no-op 不炸
+        tid = "ag-wh4"
+        pid = worker_principal_for_task(tid)
+        sid = "sess-plain-1"
+        view = self.stack.identity.create_worker_identity(tid, sid)
+        self.stack.dispatch._identity.bind_pointer(pid, sid, view.pointer_file)
+        self.assertFalse(
+            (pathlib.Path(self.home.path) / ".agora" / "worker-home").exists()
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()

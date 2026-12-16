@@ -63,15 +63,19 @@ function targetsOf(args: unknown): string[] {
   return direct ? [direct] : []
 }
 
-/** enforce 旗拉取（§5.1 核验面，Req: F399 与 index.ts pullEnforce 逐字同源）：
- * lift 定端口→POST /api/v4/system.status 持 root bearer（root.json 恰五键
- * descriptor）读 enforce.value；不可达/坏信封一律 true＝默认拒（安全向）。 */
-async function pullEnforce(): Promise<boolean> {
+/** enforce 旗拉取（§5.1 核验面，Req: F399 同源 index.ts；Req: F409 分叉）：
+ * lift 定端口→POST /api/v4/system.status 读 enforce.value。牌优先级＝本 sid
+ * 已解析的 worker 牌 → root.json 恰五键 descriptor（宿主会话路径；AGORA_WORKER=1
+ * 的容器 worker 禁落 root 面——暂存 home 本就无 root.json，闸使其显式）。
+ * 不可达/坏信封一律 true＝默认拒（安全向）。 */
+async function pullEnforce(sid: string): Promise<boolean> {
   const lift = await ensureOnce()
   if (!lift.ok) return true
-  const root = readRootCredential()
-  if (root === null) return true
-  const r = await v4Call(lift.port, "system", "status", {}, { token: root.token })
+  const w = getCredential(sid)
+  const token = (w?.role === "worker" && w.token) ? w.token
+    : (process.env.AGORA_WORKER === "1" ? null : readRootCredential()?.token ?? null)
+  if (!token) return true
+  const r = await v4Call(lift.port, "system", "status", {}, { token })
   if (r === null || r.ok === false) return true
   const v = (r.result as { enforce?: { value?: unknown } }).enforce?.value
   return v !== false
@@ -171,7 +175,7 @@ export default function (pi: PiApi): void {
       //（纯函数零 HTTP——命中才付 pullEnforce/解析开销）。
       const dangerous = dangerCategory(tool, input)
       const relevant = enforceRelevant(tool)
-      const on = (relevant || dangerous !== null) ? await pullEnforce() : false
+      const on = (relevant || dangerous !== null) ? await pullEnforce(sid) : false
       let lift: LiftResult | null = null
       if (on || ownAgora) lift = await ensureOnce()
       if (ownAgora && lift && !lift.ok) resetLift() // 冷启动自愈：败态即复位 memo（LIFT_RECOVER 承诺）

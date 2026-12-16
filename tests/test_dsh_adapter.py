@@ -11,6 +11,7 @@
      nested DTO harness、worker 继承/拒、路由。
 """
 import json
+import hashlib
 import os
 import queue
 import threading
@@ -24,6 +25,7 @@ from unittest import mock  # Req: F231 create 清残名锚（AGORA_DSH_DOCKER �
 import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from agorad.access import worker_home  # Req: F409 暂存 home
 from agorad.access.dsh import Dsh, DshUnavailable, HarnessRouter  # noqa: E402
 
 
@@ -145,6 +147,24 @@ def _event(etype, seq, ts, data):
     return {"type": etype, "seq": seq, "time": ts, "data": data}
 
 
+_SVC = {"backend": "v4", "api_version": 4, "url": "http://127.0.0.1:9",
+        "port": 9, "pid": 1, "version": "t", "started_at_ms": 0}
+
+_DIGEST = hashlib.sha256(b"tok").hexdigest()[:16]  # 暂存测试牌摘要段
+
+_SVC = {"backend": "v4", "api_version": 4, "url": "http://127.0.0.1:9",
+        "port": 9, "pid": 1, "version": "t", "started_at_ms": 0}
+
+
+def _write_svc(home):
+    """七键 v4 service.json（F384 发现面恰键形；F409 暂存基座前置）。"""
+    p = Path(home) / ".agora" / "service.json"
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(json.dumps(_SVC) + "\n", encoding="utf-8")
+    os.chmod(p, 0o600)
+    return p
+
+
 class TestDshAdapter(unittest.TestCase):
     """A 段：真适配器逻辑＋假传输（Req: F184 B1）。"""
 
@@ -153,6 +173,7 @@ class TestDshAdapter(unittest.TestCase):
         self.tmp = Path(tempfile.mkdtemp(prefix="dsh-adapter-t-"))
         self.home = self.tmp / "agora-home"
         self.home.mkdir()
+        _write_svc(self.home)  # Req: F409 create 前置：暂存基座读 service.json
         self.env_dir = self.tmp / "env"
         self.env_dir.mkdir()
         self.proc_holder = {}
@@ -242,6 +263,42 @@ class TestDshAdapter(unittest.TestCase):
         argv = self._proc().argv
         self.assertIn("AGORA_WORKER=1", argv)
         self.assertEqual(argv[argv.index("AGORA_WORKER=1") - 1], "-e")
+
+    def test_create_mounts_staged_worker_home(self):  # Req: F409
+        """容器挂载收窄：/work/agora-home 只挂暂存 home（恰两样基座，0700），
+        真实 home 不再出现在挂载面；挂载计数与挂载点不变。"""
+        sid = self.dsh.create(str(self.env_dir), "boot")
+        self.assertTrue(sid.startswith("session-"))
+        argv = self._proc().argv
+        mounts = [argv[i + 1] for i, a in enumerate(argv) if a == "-v"]
+        staged = str(worker_home.staged_dir(self.home, self.env_dir))
+        self.assertIn(f"{staged}:/work/agora-home:ro", mounts)
+        self.assertNotIn(f"{self.home}:/work/agora-home:ro", mounts)
+        self.assertEqual(sum(1 for m in mounts
+                             if m.split(":")[1:2] == ["/work/agora-home"]), 1)
+        self.assertEqual(oct(os.stat(staged).st_mode & 0o777), "0o700")
+        svc = Path(staged) / ".agora" / "service.json"
+        self.assertEqual(json.loads(svc.read_text(encoding="utf-8")), _SVC)
+        self.assertEqual(oct(os.stat(svc).st_mode & 0o777), "0o600")
+
+    def test_create_recopies_service_json_on_respawn(self):  # Req: F409
+        """daemon 重启换口覆盖面：真实 home service.json 变化在下一次 create
+        被拾取（暂存副本重拷）。"""
+        self.dsh.create(str(self.env_dir), "boot")
+        self.dsh.close()
+        p = self.home / ".agora" / "service.json"
+        p.write_text(json.dumps(dict(_SVC, port=8123)) + "\n", encoding="utf-8")
+        self.dsh.create(str(self.env_dir), "boot2")
+        staged = worker_home.staged_dir(self.home, self.env_dir)
+        svc = json.loads(
+            (staged / ".agora" / "service.json").read_text(encoding="utf-8"))
+        self.assertEqual(svc["port"], 8123)
+
+    def test_create_fails_without_service_json(self):  # Req: F409
+        """service.json 缺失＝暂存基座不可达（容器 lift 必败面）→诚实早拒。"""
+        (self.home / ".agora" / "service.json").unlink()
+        with self.assertRaises(DshUnavailable):
+            self.dsh.create(str(self.env_dir), "boot")
 
     def test_create_waits_initialize_receipt_before_prompt(self):
         """RC 实证口径：prompt 先于 initialize 应答＝协议拒（竞发被
@@ -432,6 +489,99 @@ class TestDshAdapter(unittest.TestCase):
         # 坏帧后注入通道照常（读线程活着）
         self._proc().server.requests.clear()
         self.assertTrue(self.dsh.inject(sid, "still-alive"))
+
+
+class TestWorkerHome(unittest.TestCase):
+    """Req: F409 暂存 home 模块单测：恰两样/0700/0600/登记行/清扫。"""
+
+    def setUp(self):
+        import tempfile
+        self.tmp = Path(tempfile.mkdtemp(prefix="worker-home-t-"))
+        self.home = self.tmp / "home"
+        _write_svc(self.home)
+        self.addCleanup(lambda: __import__("shutil").rmtree(
+            self.tmp, ignore_errors=True))
+
+    def _env(self, name="env"):
+        d = self.tmp / name
+        d.mkdir(parents=True, exist_ok=True)
+        return d
+
+    def _real_token(self, pid, sid, token="tok"):
+        """真实 home bootstrap 牌（服务端签发形；digest 派生目录）。返回 s 目录。"""
+        d = self.home / "bootstrap" / pid / sid / f"s{_DIGEST}"
+        d.mkdir(parents=True, exist_ok=True)
+        tf = d / "credential.token"
+        tf.write_text(token, encoding="utf-8")
+        os.chmod(tf, 0o600)
+        (d / "credential.json").write_text("{}", encoding="utf-8")
+        return d
+
+    def test_prepare_layout_and_modes(self):
+        env = self._env()
+        staged = worker_home.prepare(str(self.home), str(env))
+        self.assertEqual(staged, str(worker_home.staged_dir(self.home, env)))
+        self.assertEqual(oct(os.stat(staged).st_mode & 0o777), "0o700")
+        svc = Path(staged) / ".agora" / "service.json"
+        self.assertEqual(json.loads(svc.read_text(encoding="utf-8")), _SVC)
+        self.assertEqual(oct(os.stat(svc).st_mode & 0o777), "0o600")
+        (self.home / ".agora" / "service.json").unlink()
+        with self.assertRaises(OSError):
+            worker_home.prepare(str(self.home), str(self._env()))
+
+    def test_stage_token_copies_only_token_0600(self):
+        env = self._env()
+        worker_home.prepare(str(self.home), str(env))
+        self._real_token("pr-worker-t1", "session-x")
+        self.assertTrue(worker_home.stage_token(
+            str(self.home), str(env), "pr-worker-t1", "session-x"))
+        d = worker_home.staged_dir(self.home, env)
+        copies = list(d.glob("bootstrap/pr-worker-t1/session-x/s*/credential.token"))
+        self.assertEqual(len(copies), 1)
+        self.assertEqual(copies[0].read_text(encoding="utf-8"), "tok")
+        self.assertEqual(oct(os.stat(copies[0]).st_mode & 0o777), "0o600")
+        self.assertFalse((copies[0].parent / "credential.json").exists())
+        # 暂存基座缺席（未 prepare 的另一 env）＝no-op False
+        self.assertFalse(worker_home.stage_token(
+            str(self.home), str(self._env("env-unprepared")),
+            "pr-worker-t1", "session-x"))
+
+    def test_staged_home_exactly_two_files(self):
+        env = self._env()
+        worker_home.prepare(str(self.home), str(env))
+        self._real_token("pr-worker-t1", "session-x")
+        worker_home.stage_token(str(self.home), str(env), "pr-worker-t1", "session-x")
+        rel = sorted(
+            str(p.relative_to(worker_home.staged_dir(self.home, env)))
+            for p in worker_home.staged_dir(self.home, env).rglob("*")
+            if p.is_file())
+        self.assertEqual(
+            rel, [".agora/service.json",
+                  f"bootstrap/pr-worker-t1/session-x/s{_DIGEST}/credential.token"])
+
+    def test_record_session_and_env_lookup(self):
+        env = self._env()
+        worker_home.record_session(str(self.home), str(env), "session-x")
+        self.assertEqual(worker_home.session_env(str(self.home), "session-x"),
+                         os.path.realpath(env))
+        self.assertIsNone(worker_home.session_env(str(self.home), "session-y"))
+
+    def test_sweep_removes_vanished_env_entries(self):
+        import shutil
+        env1, env2 = self._env("env1"), self._env("env2")
+        worker_home.prepare(str(self.home), str(env1))
+        worker_home.prepare(str(self.home), str(env2))
+        worker_home.record_session(str(self.home), str(env1), "session-1")
+        worker_home.record_session(str(self.home), str(env2), "session-2")
+        shutil.rmtree(env2)
+        swept = worker_home.sweep(str(self.home))
+        self.assertEqual([os.path.basename(e) for e in swept], ["env2"])
+        self.assertFalse(worker_home.staged_dir(self.home, env2).exists())
+        self.assertTrue(worker_home.staged_dir(self.home, env1).exists())
+        self.assertIsNone(worker_home.session_env(str(self.home), "session-2"))
+        self.assertEqual(worker_home.session_env(str(self.home), "session-1"),
+                         os.path.realpath(env1))
+        self.assertEqual(worker_home.sweep(str(self.home)), [])  # 在盘 env 零误删
 
 
 # ---- B 段：HarnessRouter ----

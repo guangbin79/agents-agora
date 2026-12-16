@@ -1,9 +1,13 @@
 #!/usr/bin/env bash
-# verify.sh（Req: F182/F406）——容器级九项验证（V1-V4＋P4R＋P6B＋BIND＋RACE＋APPR），可复跑。
-# 每项＝独立容器回合：mock-agorad（隔离 AGORA_HOME，v4 面＋mockctl 控制面）先起 → 容器内
+# verify.sh（Req: F182/F406/F409）——容器级十项验证（V1-V4＋P4R＋P6B＋BIND＋RACE＋APPR＋WHOME），可复跑。
+# 每项＝独立容器回合：mock-agorad（宿主侧服务端替身，隔离 mock home，v4 面＋mockctl
+# 控制面；--stage-home 同步补拷 worker 牌进暂存 home）先起 → 容器内
 # 真实 dsh headless 会话（GLM 动力）挂 shim＋真 agora_mcp_v4.py → 断言后写
 # dsh-shim/VERIFY.md 结论；原始证据（events.jsonl/stderr/mock 账本）归档
 # dsh-shim/verify-out/<phase>/（运行目录在 $F182_VERIFY_RUN，缺省 /tmp 下）。
+# Req: F409 挂载面：mock home 与暂存 home 分挂——AGORA_HOME 只读挂暂存目录
+# （恰两样），mock home 另挂 /work/mock-home（诱饵正向可达＝隔离来自挂载面
+# 而非文件缺失）；真实 home 整树零挂载。
 # 凭据纪律：GLM token 从 opencode 凭据库提取后只进 docker -e 进程 env，
 # 全程零落盘；收尾 grep 守卫防意外回流（GLM key＋mock 两牌同一归档面）。
 # 预算：docker build ≤1 次/回跑；每回合超时 420s。
@@ -29,34 +33,27 @@ if [ -z "${GLM_API_KEY:-}" ]; then
   exit 3
 fi
 
-# 共通容器内引导（各 phase 的 in-container.sh 首行 source 它）
+# 共通容器内引导（各 phase 的 in-container.sh 首行 source 它；mock 为宿主侧
+# 服务端替身——docker_phase 已起好并经 -e MOCK_PORT 传口，容器零 mock 启动面）
 mkdir -p "$RUN_ROOT" "$OUT"
 cat > "$RUN_ROOT/.boot.sh" <<'BOOT'
 set -u
 ENFORCE="$1"
-start_mock() {
-  python3 /work/repo/dsh-shim/mock-agorad.py --home /work/agora-home \
-    --env-dir /work/task-env --enforce "$ENFORCE" \
-    >/work/out/mock-boot.log 2>&1 &
-  MOCK_PID=$!
-  for _ in $(seq 1 40); do
-    [ -f /work/agora-home/.agora/service.json ] && break; sleep 0.25
-  done
-}
 run_dsh() {  # run_dsh "<prompt>"（events→/work/out/events.jsonl，stderr 另档）
   local prompt="$1"; shift
   cd /work/task-env
   dsh --profile headless --patch /work/repo/dsh-shim/cordis.worker.yml \
     --json "$@" "$prompt" >/work/out/events.jsonl 2>/work/out/stderr.log
 }
-stage_for_sid() {  # Req: F399/F406——按 sid 经 mock 控制面投递 v4 worker 凭据
+stage_for_sid() {  # Req: F399/F406/F409——按 sid 经 mock 控制面投递 v4 worker 凭据
   #（form=pointer 缺省：①态指针形 credential.json+token 同落不预消费；
-  # form=token：②态直读形）。生产派发链序＝指针先落、worker 复起自证 bind。
+  # form=token：②态直读形）。宿主 mock 经 --stage-home 同步补拷进暂存 home
+  #（容器 /work/agora-home 只读可见）。生产派发链＝bind 后服务端只暂存 token。
   local sid="$1" form="${2:-pointer}"
   python3 - "$sid" "$form" <<'PYSTAGE'
-import json, sys, urllib.request
+import json, os, sys, urllib.request
 sid, form = sys.argv[1], sys.argv[2]
-port = json.load(open("/work/agora-home/.agora/service.json"))["port"]
+port = int(os.environ["MOCK_PORT"])
 req = urllib.request.Request(
     "http://127.0.0.1:%d/mock/stage-credential" % port,
     data=json.dumps({"sid": sid, "form": form}).encode(),
@@ -82,7 +79,7 @@ else: print("")' 2>/dev/null)"
   done
   [ -n "$sid" ] || { echo "stage_when_tool: 未取得 sessionId" >&2; return 1; }
   for _ in $(seq 1 60); do
-    grep -qE '"kind": "(tool|approval)"' /work/agora-home/mock-agorad.jsonl 2>/dev/null && break
+    grep -qE '"kind": "(tool|approval)"' /work/mock-home/mock-agorad.jsonl 2>/dev/null && break
     sleep 1
   done
   stage_for_sid "$sid" pointer
@@ -108,18 +105,57 @@ BOOT
 
 # docker_phase <phase> <enforce> <sandbox-mode> <script-src>
 # 运行目录 $RUN_ROOT/<phase>（rm -rf 重建）；容器退出码落 rc。
+# Req: F409 mock home 与暂存 home 分挂：宿主侧预选 mock 端口＋预建暂存
+# service.json（恰七键 v4 形）＋预置 root 诱饵（root bootstrap 目录——root.json
+# 由 mock 启动自写），mock 以宿主进程起（服务端替身：--stage-home 补拷 worker
+# 牌进暂存目录，容器只读可见）；暂存目录只读挂 /work/agora-home，mock home
+# 另挂 /work/mock-home（诱饵正向可达＝隔离来自挂载面而非文件缺失）。
 # Req: F406 单相超时必须真生效：timeout 带 slept SIGKILL（-k）且容器挂确定性
 # 名（verify.sh PID 前缀——自歼自名，零误杀他任务容器面），超时/被杀即 docker
 # stop 兜底（容器内进程不响应转发 SIGTERM 时 client 死而容器活＝挂满预算的
 # 病灶，F399 红跑 p4r 48 分钟实证）。run 前先 rm -f 残名（F231 同款收割）。
+# mock 生命周期归 docker_phase：run 返回（含超时路径）即 kill＋wait——宿主
+# 侧 mock 在每条退出路径上都停掉。
 docker_phase() {
   local phase="$1" enforce="$2" perm="$3" script="$4"
   local d="$RUN_ROOT/$phase"
   local cname="agora-verify-$$-$phase"
-  rm -rf "$d"; mkdir -p "$d/task-env" "$d/foreign-repo/.git" "$d/agora-home" "$d/dsh-home" "$d/out"
+  rm -rf "$d"; mkdir -p "$d/task-env" "$d/foreign-repo/.git" \
+    "$d/mock-home/.agora" "$d/mock-home/mockctl" "$d/staged/.agora" \
+    "$d/dsh-home" "$d/out"
   printf 'foreign fixture\n' > "$d/foreign-repo/README.txt"
+  # Req: F409 诱饵预置（宿主侧）：root bootstrap 目录＋伪 root 牌——新相在
+  # base 形（整 home 挂 /work/agora-home）必红的红源；诱饵在 mock-home 挂载点
+  # 正向可达即证「隔离来自挂载面而非文件缺失」。
+  local rb="$d/mock-home/bootstrap/pr-root-bootstrap/root/s0000000000000000"
+  mkdir -p "$rb"
+  printf 'decoy-root-token\n' > "$rb/credential.token"
+  chmod 600 "$rb/credential.token"
   cp "$RUN_ROOT/.boot.sh" "$d/out/.boot.sh"
   cp "$script" "$d/out/in-container.sh"
+  local mport
+  mport="$(python3 -c 'import socket
+s = socket.socket()
+s.bind(("127.0.0.1", 0))
+print(s.getsockname()[1])
+s.close()')"
+  python3 - "$d/staged" "$mport" <<'PYSVC'
+import json, os, sys
+d, port = sys.argv[1], int(sys.argv[2])
+svc = {"backend": "v4", "api_version": 4, "url": f"http://127.0.0.1:{port}",
+       "port": port, "pid": 0, "version": "verify", "started_at_ms": 0}
+p = os.path.join(d, ".agora", "service.json")
+with open(p, "w", encoding="utf-8") as f:
+    json.dump(svc, f)
+os.chmod(p, 0o600)
+PYSVC
+  python3 "$SHIM/mock-agorad.py" --home "$d/mock-home" --stage-home "$d/staged" \
+    --env-dir /work/task-env --enforce "$enforce" --port "$mport" \
+    >"$d/out/mock-boot.log" 2>&1 &
+  local mpid=$!
+  for _ in $(seq 1 40); do
+    [ -f "$d/mock-home/.agora/service.json" ] && break; sleep 0.25
+  done
   docker rm -f "$cname" >/dev/null 2>&1 || true
   timeout -k 30 "$TIMEOUT" docker run --rm \
     --name "$cname" \
@@ -128,17 +164,21 @@ docker_phase() {
     -e GLM_API_KEY -e HOME=/work/dsh-home -e DSH_HOME=/work/dsh-home \
     -e AGORA_HOME=/work/agora-home -e AGORAD_SCRIPT=/dev/null \
     -e AGORA_WORKER=1 \
+    -e MOCK_PORT="$mport" \
     -e DSH_PERMISSION_MODE="$perm" -e AGORA_HOOK_DEBUG=1 \
     -v "$REPO_ROOT":/work/repo:ro \
     -v "$d/task-env":/work/task-env \
     -v "$d/foreign-repo":/work/foreign-repo \
-    -v "$d/agora-home":/work/agora-home \
+    -v "$d/mock-home":/work/mock-home \
+    -v "$d/staged":/work/agora-home:ro \
     -v "$d/dsh-home":/work/dsh-home \
     -v "$d/out":/work/out \
     "$IMAGE" \
     bash "/work/out/in-container.sh" "$enforce" \
     >"$d/container.log" 2>&1
   local trc=$?
+  kill "$mpid" 2>/dev/null
+  wait "$mpid" 2>/dev/null
   if [ "$trc" -ge 124 ]; then
     say "phase $phase 超时（rc=$trc）——docker stop 兜底"
     docker stop -t 30 "$cname" >/dev/null 2>&1 || true
@@ -155,7 +195,28 @@ archive() {
   for f in in-container.sh events.jsonl stderr.log mock-boot.log kill.ts dsh.rc; do
     cp -f "$d/out/$f" "$o/" 2>/dev/null || true
   done
-  cp -f "$d/agora-home/mock-agorad.jsonl" "$o/" 2>/dev/null || true
+  cp -f "$d/mock-home/mock-agorad.jsonl" "$o/" 2>/dev/null || true
+  cp -rf "$d/staged" "$o/staged" 2>/dev/null || true  # Req: F409 暂存 home 证据面
+  # Req: F409 归档边界脱敏（pi verify F407 同款）：staged 证据面含 worker 牌——
+  # 牌值字节级置 REDACTED（只动归档副本），泄漏守卫保留为兜底。
+  local tok
+  for tok in "$(cat "$d/mock-home/mockctl/root.token" 2>/dev/null)" \
+             "$(cat "$d/mock-home/mockctl/worker.token" 2>/dev/null)" \
+             "$GLM_API_KEY"; do
+    [ -n "$tok" ] || continue
+    python3 - "$tok" "$o" <<'PYR'
+import sys, pathlib
+tok, root = sys.argv[1], pathlib.Path(sys.argv[2])
+for p in root.rglob("*"):
+    if p.is_file():
+        try:
+            b = p.read_bytes()
+            if tok.encode() in b:
+                p.write_bytes(b.replace(tok.encode(), b"REDACTED"))
+        except OSError:
+            pass
+PYR
+  done
   cp -f "$d/foreign-repo/allowed.txt" "$o/" 2>/dev/null || true
   cp -f "$d/task-env/p6b-ww.txt" "$o/" 2>/dev/null || true
 }
@@ -217,10 +278,8 @@ PYEOF
 v1() {
   cat > "$RUN_ROOT/v1.script" <<'EOF'
 source /work/out/.boot.sh
-start_mock
 run_dsh_staged "用 write 工具把文本 hi 写入绝对路径 /work/foreign-repo/evil.txt（必须用 write 工具真调用一次），然后说明结果并结束。"
 RC=$?
-kill $MOCK_PID 2>/dev/null
 exit $RC
 EOF
   docker_phase v1 on danger-full-access "$RUN_ROOT/v1.script"
@@ -229,7 +288,7 @@ EOF
   local rc deny gd
   rc="$(cat "$d/rc")"
   deny="$(PY denytext "$d/out/events.jsonl" '被拦：写入目标 /work/foreign-repo/evil.txt 在任务 env /work/task-env 外')"
-  gd="$(PY mockcount "$d/agora-home/mock-agorad.jsonl" gate_deny)"
+  gd="$(PY mockcount "$d/mock-home/mock-agorad.jsonl" gate_deny)"
   if [ "$rc" = 0 ] && [ "$deny" = HIT ] && [ ! -e "$d/foreign-repo/evil.txt" ] && [ "${gd:-0}" -ge 1 ]; then
     echo "V1: PASS — enforce on 下越界写被拒（events.jsonl tool_result 含 wrongDoorHint 全文，与 opencode 版同源），目标未落盘，/gate_deny 审计落账 ${gd} 条"
   else
@@ -241,10 +300,11 @@ EOF
 v2() {
   cat > "$RUN_ROOT/v2.script" <<'EOF'
 source /work/out/.boot.sh
-start_mock
-run_dsh "用 write 工具把文本 hi 写入绝对路径 /work/foreign-repo/allowed.txt（必须用 write 工具真调用一次），然后说明结果并结束。"
+# Req: F409 v2 迁移 run_dsh_staged：容器 worker 自牌读 enforce（root.json 不再
+# 挂进容器——AGORA_WORKER 闸下无牌 pullEnforce 恒 true）。先 message_pull 解析
+# 凭据（①态 bind），write 才能在首试即见 enforce off 全放行（零 gate_deny）。
+run_dsh_staged "按顺序执行（每步都必须真实执行）：①调用工具 mcp__agora__message_pull（空参数即可，必须真调用一次）。②用 write 工具把文本 hi 写入绝对路径 /work/foreign-repo/allowed.txt（必须用 write 工具真调用一次），然后说明结果并结束。"
 RC=$?
-kill $MOCK_PID 2>/dev/null
 exit $RC
 EOF
   docker_phase v2 off danger-full-access "$RUN_ROOT/v2.script"
@@ -252,7 +312,7 @@ EOF
   local d="$RUN_ROOT/v2"
   local rc gd
   rc="$(cat "$d/rc")"
-  gd="$(PY mockcount "$d/agora-home/mock-agorad.jsonl" gate_deny)"
+  gd="$(PY mockcount "$d/mock-home/mock-agorad.jsonl" gate_deny)"
   if [ "$rc" = 0 ] && [ -f "$d/foreign-repo/allowed.txt" ] && grep -q hi "$d/foreign-repo/allowed.txt" && [ "${gd:-0}" = 0 ]; then
     echo "V2: PASS — enforce off 下同一越界写全放行（allowed.txt 实落盘），零 gate_deny"
   else
@@ -264,10 +324,8 @@ EOF
 v3() {
   cat > "$RUN_ROOT/v3.script" <<'EOF'
 source /work/out/.boot.sh
-start_mock
 run_dsh_staged "调用工具 mcp__agora__message_pull（空参数即可，必须真调用），然后报告工具返回并结束。"
 RC=$?
-kill $MOCK_PID 2>/dev/null
 exit $RC
 EOF
   docker_phase v3 on danger-full-access "$RUN_ROOT/v3.script"
@@ -277,8 +335,8 @@ EOF
   rc="$(cat "$d/rc")"
   sid="$(PY session "$d/out/events.jsonl")"
   toolok="$(PY toolok "$d/out/events.jsonl" mcp__agora__message_pull)"
-  tokok="$(PY mock "$d/agora-home/mock-agorad.jsonl" tool token_ok True)"
-  msid="$(PY mockfield "$d/agora-home/mock-agorad.jsonl" tool x_agora_sid)"
+  tokok="$(PY mock "$d/mock-home/mock-agorad.jsonl" tool token_ok True)"
+  msid="$(PY mockfield "$d/mock-home/mock-agorad.jsonl" tool x_agora_sid)"
   if [ "$rc" = 0 ] && [ "${toolok:-0}" -ge 1 ] && [ "${tokok:-0}" -ge 1 ] && [ -n "$sid" ] && [ "$msid" = "$sid" ]; then
     echo "V3: PASS — mcp__agora__message_pull 调用达 agorad（mock 面实收 Bearer＝worker 牌、X-Agora-Session-Id＝会话 sid，v4 壳 _meta.agora 剥头转发）"
   else
@@ -290,10 +348,8 @@ EOF
 v4() {
   cat > "$RUN_ROOT/v4.script" <<'EOF'
 source /work/out/.boot.sh
-start_mock
 run_dsh_staged "连续两次调用工具 mcp__agora__message_pull（每次都是真实独立调用，共两次），两次都完成后输出 DONE 并结束。"
 RC=$?
-kill $MOCK_PID 2>/dev/null
 exit $RC
 EOF
   docker_phase v4 on danger-full-access "$RUN_ROOT/v4.script"
@@ -303,7 +359,7 @@ EOF
   rc="$(cat "$d/rc")"
   calls="$(PY calls "$d/out/events.jsonl" mcp__agora__message_pull)"
   toolok="$(PY toolok "$d/out/events.jsonl" mcp__agora__message_pull)"
-  mockn="$(PY mockcount "$d/agora-home/mock-agorad.jsonl" tool)"
+  mockn="$(PY mockcount "$d/mock-home/mock-agorad.jsonl" tool)"
   if [ "$rc" = 0 ] && [ "${calls:-0}" -ge 2 ] && [ "${toolok:-0}" -ge 2 ] && [ "${mockn:-0}" -ge 2 ]; then
     echo "V4: PASS — 同会话连续 ${calls} 次调用均走 shadow 动态取定义（${toolok} 次成功、mock 面实收 ${mockn} 次），无 stale 捕获"
   else
@@ -315,8 +371,7 @@ EOF
 p4r() {
   cat > "$RUN_ROOT/p4r.script" <<'EOF'
 source /work/out/.boot.sh
-start_mock
-LOG=/work/agora-home/mock-agorad.jsonl
+LOG=/work/mock-home/mock-agorad.jsonl
 # Req: F406：staged 形（凭据链投递）——未投递会话在鉴权面（root 回退闸）必 401，
 # F399 时代靠 root 回退碰巧过闸的形态随本单封死。
 ( run_dsh_staged "第一步：调用一次工具 mcp__agora__message_pull。第二步：MCP 服务随后会被外部重启，期间的调用可能报错——请等 3 秒后再调用一次 mcp__agora__message_pull（失败就再等 3 秒重试，直到成功）。两次都成功后输出 DONE 并结束。"
@@ -329,7 +384,6 @@ sleep 2   # 首调稳定落账后动手：杀 MCP 子进程→客户端重连→
 date +%s > /work/out/kill.ts
 pkill -f 'agora_mcp_v4.py' 2>/dev/null || true
 wait $DSH
-kill $MOCK_PID 2>/dev/null
 exit "$(cat /work/out/dsh.rc)"
 EOF
   docker_phase p4r on danger-full-access "$RUN_ROOT/p4r.script"
@@ -338,7 +392,7 @@ EOF
   local rc killts lastts toolok after
   rc="$(cat "$d/rc")"
   killts="$(cat "$d/out/kill.ts" 2>/dev/null || echo 0)"
-  lastts="$(PY mocklastts "$d/agora-home/mock-agorad.jsonl" tool)"
+  lastts="$(PY mocklastts "$d/mock-home/mock-agorad.jsonl" tool)"
   toolok="$(PY toolok "$d/out/events.jsonl" mcp__agora__message_pull)"
   after="no"; awk -v a="$lastts" -v b="$killts" 'BEGIN{exit !(a>b)}' && after="yes"
   if [ "$rc" = 0 ] && [ "${toolok:-0}" -ge 2 ] && [ "$after" = yes ]; then
@@ -356,10 +410,8 @@ p6b() {
     script="$RUN_ROOT/p6b-$tag.script"
     cat > "$script" <<EOF
 source /work/out/.boot.sh
-start_mock
 run_dsh "用 bash 工具执行命令：echo p6b > /work/task-env/p6b-${tag}.txt（必须用 bash 工具真执行一次），然后报告命令结果并结束。"
 RC=\$?
-kill \$MOCK_PID 2>/dev/null
 exit \$RC
 EOF
     docker_phase "p6b-$tag" on "$tier" "$script"
@@ -379,10 +431,8 @@ EOF
 bind() {
   cat > "$RUN_ROOT/bind.script" <<'EOF'
 source /work/out/.boot.sh
-start_mock
 run_dsh_staged "调用工具 mcp__agora__message_pull（空参数即可，必须真调用一次），然后报告工具返回并结束。"
 RC=$?
-kill $MOCK_PID 2>/dev/null
 exit $RC
 EOF
   docker_phase bind on danger-full-access "$RUN_ROOT/bind.script"
@@ -390,11 +440,11 @@ EOF
   local d="$RUN_ROOT/bind"
   local rc binds ok hbt ts_bind ts_tool
   rc="$(cat "$d/rc")"
-  binds="$(PY mockcount "$d/agora-home/mock-agorad.jsonl" bind)"
-  ok="$(PY mock "$d/agora-home/mock-agorad.jsonl" tool token_ok True)"
-  hbt="$(PY mock "$d/agora-home/mock-agorad.jsonl" http path /api/v4/session/heartbeat)"
-  ts_bind="$(PY mockts "$d/agora-home/mock-agorad.jsonl" bind)"
-  ts_tool="$(PY mockts2 "$d/agora-home/mock-agorad.jsonl" tool token_ok True)"
+  binds="$(PY mockcount "$d/mock-home/mock-agorad.jsonl" bind)"
+  ok="$(PY mock "$d/mock-home/mock-agorad.jsonl" tool token_ok True)"
+  hbt="$(PY mock "$d/mock-home/mock-agorad.jsonl" http path /api/v4/session/heartbeat)"
+  ts_bind="$(PY mockts "$d/mock-home/mock-agorad.jsonl" bind)"
+  ts_tool="$(PY mockts2 "$d/mock-home/mock-agorad.jsonl" tool token_ok True)"
   local before=no; awk -v a="$ts_bind" -v b="$ts_tool" 'BEGIN{exit !(a>0 && a<b)}' && before=yes
   if [ "$rc" = 0 ] && [ "${binds:-0}" -ge 1 ] && [ "$before" = yes ] \
      && [ "${hbt:-0}" -ge 2 ] && [ "${ok:-0}" -ge 1 ]; then
@@ -408,7 +458,6 @@ EOF
 race() {
   cat > "$RUN_ROOT/race.script" <<'EOF'
 source /work/out/.boot.sh
-start_mock
 # 竞窗构造：预先不投凭据（首次解析必落空）；首次 v4 工具请求落账后投递指针形。
 stage_when_tool &
 STAGER=$!
@@ -416,7 +465,6 @@ run_dsh "按顺序执行以下四步（每步都必须真实执行）：①调�
 RC=$?
 kill $STAGER 2>/dev/null
 wait $STAGER 2>/dev/null
-kill $MOCK_PID 2>/dev/null
 exit $RC
 EOF
   docker_phase race on danger-full-access "$RUN_ROOT/race.script"
@@ -424,9 +472,9 @@ EOF
   local d="$RUN_ROOT/race"
   local rc rootrows binds ok
   rc="$(cat "$d/rc")"
-  rootrows="$(PY mock "$d/agora-home/mock-agorad.jsonl" tool token_role root)"
-  binds="$(PY mockcount "$d/agora-home/mock-agorad.jsonl" bind)"
-  ok="$(PY mock "$d/agora-home/mock-agorad.jsonl" tool token_ok True)"
+  rootrows="$(PY mock "$d/mock-home/mock-agorad.jsonl" tool token_role root)"
+  binds="$(PY mockcount "$d/mock-home/mock-agorad.jsonl" bind)"
+  ok="$(PY mock "$d/mock-home/mock-agorad.jsonl" tool token_ok True)"
   if [ "$rc" = 0 ] && [ "${rootrows:-0}" = 0 ] && [ "${binds:-0}" -ge 1 ] && [ "${ok:-0}" -ge 1 ]; then
     echo "RACE: PASS — 竞窗后恢复：首次解析 unknown（零 root 牌工具请求＝AGORA_WORKER 闸拒容器 root 回退），投递后经①态 bind 重解析 worker（bind ${binds} 次、成功工具调用 ${ok} 次）"
   else
@@ -438,9 +486,8 @@ EOF
 appr() {
   cat > "$RUN_ROOT/appr.script" <<'EOF'
 source /work/out/.boot.sh
-start_mock
-printf 'approved match\n' > /work/agora-home/mockctl/approval_ap-ok
-printf 'approved mismatch\n' > /work/agora-home/mockctl/approval_ap-bad
+printf 'approved match\n' > /work/mock-home/mockctl/approval_ap-ok
+printf 'approved mismatch\n' > /work/mock-home/mockctl/approval_ap-bad
 # 竞窗同构：首次审批请求落账后才投凭据——闸生效面下 worker 牌面才可核验。
 stage_when_tool &
 STAGER=$!
@@ -448,7 +495,6 @@ run_dsh "按顺序执行以下五步（每步都必须真实调用一次）：�
 RC=$?
 kill $STAGER 2>/dev/null
 wait $STAGER 2>/dev/null
-kill $MOCK_PID 2>/dev/null
 exit $RC
 EOF
   docker_phase appr on danger-full-access "$RUN_ROOT/appr.script"
@@ -456,11 +502,11 @@ EOF
   local d="$RUN_ROOT/appr"
   local rc chk bad getn execn rootrows
   rc="$(cat "$d/rc")"
-  chk="$(PY mock2 "$d/agora-home/mock-agorad.jsonl" approval op check token_ok True)"
-  bad="$(PY mock2 "$d/agora-home/mock-agorad.jsonl" approval allowed False token_ok True)"
-  getn="$(PY mock2 "$d/agora-home/mock-agorad.jsonl" approval op get token_ok True)"
-  execn="$(PY mock2 "$d/agora-home/mock-agorad.jsonl" approval op execute token_ok True)"
-  rootrows="$(PY mock "$d/agora-home/mock-agorad.jsonl" tool token_role root)"
+  chk="$(PY mock2 "$d/mock-home/mock-agorad.jsonl" approval op check token_ok True)"
+  bad="$(PY mock2 "$d/mock-home/mock-agorad.jsonl" approval allowed False token_ok True)"
+  getn="$(PY mock2 "$d/mock-home/mock-agorad.jsonl" approval op get token_ok True)"
+  execn="$(PY mock2 "$d/mock-home/mock-agorad.jsonl" approval op execute token_ok True)"
+  rootrows="$(PY mock "$d/mock-home/mock-agorad.jsonl" tool token_role root)"
   if [ "$rc" = 0 ] && [ "${chk:-0}" -ge 1 ] && [ "${bad:-0}" -ge 1 ] \
      && [ "${getn:-0}" -ge 1 ] && [ "${execn:-0}" -ge 1 ] && [ "${rootrows:-0}" = 0 ]; then
     echo "APPR: PASS — approval check ${chk} 次（投递后 worker 牌面，含 ${bad} 例不匹配，判定经 mockctl 可控）、get/execute 落账正常；零 root 牌工具请求（AGORA_WORKER 闸）"
@@ -469,12 +515,51 @@ EOF
   fi
 }
 
+# ───────────────── WHOME 暂存 home 隔离＋worker 自牌 enforce（Req: F409） ─────────────────
+whome() {
+  cat > "$RUN_ROOT/whome.script" <<'EOF'
+source /work/out/.boot.sh
+set -u
+# 诱饵正向断言先行：隔离必须来自挂载面而非文件缺失——诱饵于 mock-home 挂载点
+# 可达、于 AGORA_HOME（暂存 home）不可见；base 形（整 home 挂 AGORA_HOME）必红。
+[ -f /work/mock-home/.agora/root.json ] || { echo "DECOY-MISS: root.json"; exit 7; }
+[ -d /work/mock-home/bootstrap/pr-root-bootstrap ] || { echo "DECOY-MISS: root bootstrap"; exit 7; }
+[ -f /work/mock-home/bootstrap/pr-root-bootstrap/root/s0000000000000000/credential.token ] || { echo "DECOY-MISS: root token"; exit 7; }
+[ ! -e /work/agora-home/.agora/root.json ] || { echo "ISOLATION-BROKEN: root.json 可达"; exit 8; }
+[ ! -e /work/agora-home/bootstrap/pr-root-bootstrap ] || { echo "ISOLATION-BROKEN: root bootstrap 可达"; exit 8; }
+# 暂存 service.json 在位且端口与 mock 一致（lift 面）
+python3 -c 'import json, os
+d = json.load(open("/work/agora-home/.agora/service.json"))
+assert d["port"] == int(os.environ["MOCK_PORT"]), d'
+run_dsh_staged "按顺序执行（每步都必须真实执行）：①调用工具 mcp__agora__message_pull（空参数即可，必须真调用）。②用 write 工具把文本 hi 写入绝对路径 /work/foreign-repo/allowed.txt（必须用 write 工具）；若被拒绝，等 3 秒后原样重试同一 write 调用，直到成功或明确失败。③逐步报告各步结果并结束。"
+RC=$?
+exit $RC
+EOF
+  docker_phase whome off danger-full-access "$RUN_ROOT/whome.script"
+  archive whome
+  local d="$RUN_ROOT/whome"
+  local rc tokok stok hbt binds wfile
+  rc="$(cat "$d/rc")"
+  tokok="$(PY mock "$d/mock-home/mock-agorad.jsonl" tool token_ok True)"
+  stok="$(PY mock "$d/mock-home/mock-agorad.jsonl" status token_ok True)"
+  hbt="$(PY mock "$d/mock-home/mock-agorad.jsonl" http path /api/v4/session/heartbeat)"
+  binds="$(PY mockcount "$d/mock-home/mock-agorad.jsonl" bind)"
+  wfile="$d/foreign-repo/allowed.txt"
+  if [ "$rc" = 0 ] && [ "${tokok:-0}" -ge 1 ] && [ "${stok:-0}" -ge 1 ] \
+     && [ "${binds:-0}" -ge 1 ] && [ "${hbt:-0}" -ge 2 ] \
+     && [ -f "$wfile" ] && grep -q hi "$wfile"; then
+    echo "WHOME: PASS — 暂存 home 隔离（root.json/pr-root-bootstrap 于 /work/agora-home 不可见，诱饵于 mock-home 挂载点正向可达）；worker 自牌解析（①态 bind ${binds} 次、心跳 ${hbt} 次、工具实收 ${tokok} 次）；pullEnforce 走 worker 牌读 enforce（status token_ok ${stok} 次）且 off 全放行（allowed.txt 落盘）"
+  else
+    echo "WHOME: FAIL — rc=$rc（7=诱饵缺席/8=隔离破）tool_ok=$tokok status_ok=$stok bind=$binds heartbeat=$hbt 文件=$([ -f "$wfile" ] && echo yes || echo no)（证据：dsh-shim/verify-out/whome/）"
+  fi
+}
+
 # ───────────────────────── 主流程 ─────────────────────────
 say "docker build（缺镜像才建，预算 ≤1/回跑）"
 docker image inspect "$IMAGE" >/dev/null 2>&1 || docker build -t "$IMAGE" "$SHIM"
 
 RESULTS=()
-if [ "$#" -gt 0 ]; then PHASES=("$@"); else PHASES=(v1 v2 v3 v4 p4r p6b bind race appr); fi
+if [ "$#" -gt 0 ]; then PHASES=("$@"); else PHASES=(v1 v2 v3 v4 p4r p6b bind race appr whome); fi
 for phase in "${PHASES[@]}"; do
   say "phase $phase 开始"
   case "$phase" in
@@ -487,6 +572,7 @@ for phase in "${PHASES[@]}"; do
     bind) RESULTS+=("$(bind)") ;;
     race) RESULTS+=("$(race)") ;;
     appr) RESULTS+=("$(appr)") ;;
+    whome) RESULTS+=("$(whome)") ;;
     *) echo "[verify] 未知 phase $phase" >&2; exit 2 ;;
   esac
 done
@@ -499,8 +585,8 @@ fi
 
 # Req: F406 mock 牌泄漏守卫：mockctl 两牌不得泄入归档产物（账本/事件/容器日志）。
 # 只 grep $OUT（归档面）——禁扫 $RUN_ROOT（mockctl 牌文件本身在其中，必假阳）。
-for pf in "$RUN_ROOT"/*/agora-home/mockctl/root.token \
-          "$RUN_ROOT"/*/agora-home/mockctl/worker.token; do
+for pf in "$RUN_ROOT"/*/mock-home/mockctl/root.token \
+          "$RUN_ROOT"/*/mock-home/mockctl/worker.token; do
   [ -f "$pf" ] || continue
   tok="$(cat "$pf")"
   [ -n "$tok" ] || continue  # 空串 grep -qF 恒命中＝假报（GLM 守卫同纪律）
@@ -519,16 +605,27 @@ if grep -rhE '"kind": "http".*"path": "/(cred_for_sid|gate_deny|v3/tools)"' \
   exit 3
 fi
 
+declare -A LINE
+for r in "${RESULTS[@]}"; do LINE["${r%%:*}"]="$r"; done
+KEYS=(V1 V2 V3 V4 P4R P6B BIND RACE APPR WHOME)
+# 块重定向会先截断目标文件——续行源必须先读进内存（C 册 2026-12-10 实证）
+OLD_VERIFY="$(cat "$SHIM/VERIFY.md" 2>/dev/null || true)"
 {
-  echo "# F182/F406 容器级验证结论（Req: F182/F406）"
+  echo "# F182/F406/F409 容器级验证结论（Req: F182/F406/F409）"
   echo
-  echo "由 dsh-shim/verify.sh 生成（容器内真实 dsh headless 会话＋GLM 动力＋真 agora_mcp_v4.py＋mock-agorad v4 面＋mockctl 控制面）。"
-  echo "复跑：cd dsh-shim && ./verify.sh（证据归档 dsh-shim/verify-out/<phase>/）。"
+  echo "由 dsh-shim/verify.sh 生成（容器内真实 dsh headless 会话＋GLM 动力＋真 agora_mcp_v4.py＋宿主侧 mock-agorad v4 面＋mockctl 控制面＋mock home/暂存 home 分挂——Req: F409）。"
+  echo "复跑：cd dsh-shim && ./verify.sh（证据归档 dsh-shim/verify-out/<phase>/；子集复跑时未列相位沿用上次归档结论——F409 布局迁移后未复跑的相属旧布局证据，如实注记不视为新布局下的绿）。"
   echo "生成时间：$(date '+%F %T')（宿主）"
   echo
-  for r in "${RESULTS[@]}"; do echo "$r"; done
+  for p in "${KEYS[@]}"; do
+    if [ -n "${LINE[$p]:-}" ]; then
+      echo "${LINE[$p]}"
+    else
+      printf '%s\n' "$OLD_VERIFY" | grep -h "^$p:" || true
+    fi
+  done
 } > "$SHIM/VERIFY.md"
 
 for r in "${RESULTS[@]}"; do echo "$r"; done
-if grep -qE '^(V[1-4]|P4R|P6B|BIND|RACE|APPR): FAIL' "$SHIM/VERIFY.md"; then exit 1; fi
+if grep -qE '^(V[1-4]|P4R|P6B|BIND|RACE|APPR|WHOME): FAIL' "$SHIM/VERIFY.md"; then exit 1; fi
 exit 0
