@@ -53,18 +53,18 @@ def recorded_env(store, task_id):
         runs = [r for r in store.workflow_runs_all()
                 if r["task_id"] == task_id and r["name"] == name
                 and r["state"] == "succeeded"]
-        if not runs:
-            continue
-        latest = max(runs, key=lambda r: (r["updated_at_ms"], r["id"]))
-        rec = store.get_operation(EFFECT_PRINCIPAL, action,
-                                  f"{latest['id']}-start-1-{idx}")
-        if rec is None:
-            continue
-        result = (rec.result or {}).get("result") or {}
-        env = result.get("env")
-        if isinstance(env, str) and env:  # 非法记录＝该级缺席（fail-soft）
-            cands.append(((latest["updated_at_ms"], latest["id"]),
-                          env, result.get("base")))
+        for run in sorted(runs, key=lambda r: (r["updated_at_ms"], r["id"]),
+                          reverse=True):
+            rec = store.get_operation(EFFECT_PRINCIPAL, action,
+                                      f"{run['id']}-start-1-{idx}")
+            if rec is None:
+                continue
+            result = (rec.result or {}).get("result") or {}
+            env = result.get("env")
+            if isinstance(env, str) and env:  # ghost 无 env＝该 run 零重建
+                cands.append(((run["updated_at_ms"], run["id"]),
+                              env, result.get("base")))
+                break  # 回溯到最近一次真记录，勿被 ghost 抹掉重建记忆
     if not cands:
         return None, None, (f"task {task_id} 无 env 权威记录"
                             "（dispatch build_env/recovery create_session "

@@ -285,6 +285,26 @@ class TestReuse(_Base):
         self.assertFalse(pathlib.Path(env).exists())
         self.assertTrue(pathlib.Path(env2).exists())
 
+    def test_ghost_recovery_run_does_not_erase_rebuild(self):  # Req: F410
+        tid = "ag-gh"
+        self.put_task(tid)
+        env, _ = self.seed_dispatch(tid)  # D1: env A
+        shutil.rmtree(env)  # A 消失
+        sessions = FakeSessions()
+        out = self.recovery_runner(tid, sessions)._do_create_session(
+            self._create_params(tid))
+        env2 = out["env"]  # R1 重建 env B
+        self.seed_recovery(tid, env2, out["sid"], run_id="run-r1",
+                           updated=NOW + 1000)
+        self.put_run("run-r2", "recovery", tid, updated=NOW + 2000)
+        self.put_effect("recovery_effect", "run-r2-start-1-2",
+                        {"skipped": "ghost_notice"})  # R2 ghost：零重建
+        host = ProductionCompletionHost(self.gitx, None, None,
+                                        store=self.store)
+        resolved, err = host._resolve_env(tid)
+        self.assertIsNone(err)
+        self.assertEqual(resolved, env2)  # ghost 不抹重建记忆（仍解析 B）
+
     def test_redispatch_reuses_on_disk_env(self):  # Req: F410
         tid = "ag-rd"
         self.put_task(tid, state="blocked")
