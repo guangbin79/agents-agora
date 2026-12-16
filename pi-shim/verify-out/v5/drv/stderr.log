@@ -1,1 +1,1 @@
-[agora-pi] tool=mcp__agora__check_mail sid=01a25eb4-5536-72f2-b828-65e30ee806ed cred=cache pull=ok enforce=false
+[agora-pi] tool=mcp__agora__message_pull sid=01a27c83-fbe5-72e2-b3f1-25a54a3debec cred=root pull=root enforce=false

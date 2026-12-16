@@ -6,26 +6,26 @@
   "extensions": [
     "/work/repo/pi-shim/agora-pi-shim.ts"
   ],
-  "sessionId": "01a25eb4-5536-72f2-b828-65e30ee806ed",
+  "sessionId": "01a27c83-fbe5-72e2-b3f1-25a54a3debec",
   "prompts": 1,
   "settledEvents": 1,
   "calls": [
     {
-      "tool": "mcp__agora__check_mail",
-      "toolCallId": "call_7ed1f8cfa5364b92bb95d0cd",
+      "tool": "mcp__agora__message_pull",
+      "toolCallId": "call_6471d5315b164f22a4465f30",
       "parentToolCallId": null,
       "argsHasToken": false
     }
   ],
   "results": [
     {
-      "tool": "mcp__agora__check_mail",
-      "toolCallId": "call_7ed1f8cfa5364b92bb95d0cd",
+      "tool": "mcp__agora__message_pull",
+      "toolCallId": "call_6471d5315b164f22a4465f30",
       "isError": false,
-      "resultText": "{\"content\":[{\"type\":\"text\",\"text\":\"{\\\"ok\\\": true, \\\"tool\\\": \\\"v3/check_mail\\\"}\"}],\"details\":{\"server\":\"agora\",\"tool\":\"check_mail\"},\"structuredContent\":{\"content\":[{\"type\":\"text\",\"text\":\"{\\\"ok\\\": true, \\\"tool\\\": \\\"v3/check_mail\\\"}\"}]}}"
+      "resultText": "{\"content\":[{\"type\":\"text\",\"text\":\"{\\\"ok\\\": true, \\\"result\\\": {\\\"tool\\\": \\\"message.pull\\\"}, \\\"meta\\\": {\\\"request_id\\\": \\\"mock\\\", \\\"replayed\\\": false}}\"}],\"details\":{\"server\":\"agora\",\"tool\":\"message_pull\"},\"structuredContent\":{\"content\":[{\"type\":\"text\",\"text\":\"{\\\"ok\\\": true, \\\"result\\\": {\\\"tool\\\": \\\"message.pull\\\"}, \\\"meta\\\": {\\\"request_id\\\": \\\"mock\\\", \\\"replayed\\\": false}}\"}],\"structuredContent\":{\"ok\":true,\"result\":{\"tool\":\"message.pull\"},\"meta\":{\"request_id\":\"mock\",\"replayed\":false}}}}"
     }
   ],
   "uiRequests": [],
   "exitCode": null,
-  "stderrTail": "[agora-pi] tool=mcp__agora__check_mail sid=01a25eb4-5536-72f2-b828-65e30ee806ed cred=cache pull=ok enforce=false\n"
+  "stderrTail": "[agora-pi] tool=mcp__agora__message_pull sid=01a27c83-fbe5-72e2-b3f1-25a54a3debec cred=root pull=root enforce=false\n"
 }

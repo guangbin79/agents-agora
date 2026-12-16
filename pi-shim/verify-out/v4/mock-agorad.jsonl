@@ -1,3 +1,2 @@
-{"kind": "listening", "ts": 1796885200.0520248, "port": 40373, "env_dir": "/work/task-env", "enforce": "on", "not_worker": false, "home": "/work/agora-home"}
-{"kind": "cred_for_sid", "ts": 1796885202.3276043, "sid": "01a25eb4-3e2f-7016-8ec1-20ab46e6e2c9", "status": 200, "env_dir": "/work/task-env"}
-{"kind": "tool", "ts": 1796885202.3696764, "tool": "v3/check_mail", "x_agora_token": "mock-worker-7e142bb374dd7631", "x_agora_sid": "01a25eb4-3e2f-7016-8ec1-20ab46e6e2c9", "token_ok": true}
+{"kind": "listening", "ts": 1797385343.066457, "port": 39523, "env_dir": "/work/task-env", "enforce": "on", "not_worker": false, "home": "/work/agora-home"}
+{"kind": "tool", "ts": 1797385345.4223976, "tool": "message.pull", "x_agora_token": "mock-root-1563d25749b1e8f7", "x_agora_sid": "01a27c83-d209-7228-83b4-eccb55eb7570", "token_ok": false}

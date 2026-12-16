@@ -94,6 +94,20 @@ class Handler(BaseHTTPRequestHandler):
         except (ValueError, UnicodeDecodeError):
             return {}
 
+    def _drain(self) -> dict:
+        """读掉请求体再应答（keep-alive 铁律）：不排水的早应答会把 body 字节
+        留在连接上被当下一条请求行解析 → 501 desync（F399 容器级 V1 实锤：
+        heartbeat 成功应答不读体，下一请求必 501）。返回解析后的 body。"""
+        body = self._read_json()
+        if not body:
+            n = int(self.headers.get("Content-Length") or 0)
+            if n > 0:
+                try:
+                    self.rfile.read(n)
+                except OSError:
+                    pass
+        return body
+
     def _bearer(self) -> str:
         v = self.headers.get("Authorization", "")
         return v[7:] if v.startswith("Bearer ") else ""
@@ -115,8 +129,8 @@ class Handler(BaseHTTPRequestHandler):
         self._send(404, {"error": "not found"})
 
     def do_POST(self):
+        body = self._drain()  # keep-alive 铁律：任何应答前先排水请求体
         if self.path == "/mock/stage-credential":  # 测试控制面：按 sid 投递 v4 凭据
-            body = self._read_json()
             sid = body.get("sid")
             if not isinstance(sid, str) or not sid:
                 self._send(400, {"error": "sid required"})
@@ -149,7 +163,6 @@ class Handler(BaseHTTPRequestHandler):
             if self._bearer() not in (args.root_token, args.worker_token):
                 self._err("unauthenticated", "缺 bearer 或牌无效", 401)
                 return
-            body = self._read_json()
             params = body.get("params") or {}
             meta = params.get("metadata") or {}
             log("gate_deny", sid=meta.get("sid"), tool=meta.get("tool"),
@@ -168,7 +181,6 @@ class Handler(BaseHTTPRequestHandler):
             self._send(404, {"error": "legacy v3 endpoint retired in mock"})
             return
         if self.path == "/gate_deny":  # v3 存量端点（同上）
-            self._read_json()
             self._send(200, {"ok": True})
             return
         # v3 壳根级工具面（存量形态——shim 已切 v4 壳不再触）
