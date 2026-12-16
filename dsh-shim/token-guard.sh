@@ -13,10 +13,12 @@ P412R
 prefix_leak() { grep -rqE 'mock-(root|worker)-[0-9a-f]{1,16}' "$1"; }
 # Req: F412 守卫自检（verify.sh 每次运行先跑、不依赖容器）：临时目录合成全形＋截断形样本各一，断言守卫拦下、脱敏后放行；样本只进临时目录不进归档面。
 token_guard_selfcheck() {
-  local sc ok=yes; sc="$(mktemp -d)"
-  printf 'mock-root-0123456789abcdef\n' > "$sc/full.txt"
-  printf 'mock-worker-d3e4d81712bfb...\n' > "$sc/trunc.txt"
-  prefix_leak "$sc/full.txt" && prefix_leak "$sc/trunc.txt" || ok=no
+  local sc ok=yes; sc="$(mktemp -d)" || { echo "[verify] FAIL 守卫自检：mktemp 失败" >&2; exit 3; }
+  printf 'sentinel-keeps\nmock-root-0123456789abcdef\n' > "$sc/full.txt"
+  printf 'sentinel-keeps\nmock-worker-d3e4d81712bfb...\n' > "$sc/trunc.txt"
+  printf 'sentinel-keeps\nmock-worker-d3e4d81712bfb…\n' > "$sc/trunc-utf8.txt"
+  prefix_leak "$sc/full.txt" && prefix_leak "$sc/trunc.txt" && prefix_leak "$sc/trunc-utf8.txt" || ok=no
   redact_prefix "$sc"; prefix_leak "$sc" && ok=no
-  rm -rf "$sc"; [ "$ok" = yes ] || { echo "[verify] FAIL 守卫自检：前缀形样本未拦或脱敏后仍命中" >&2; exit 3; }
+  grep -q sentinel-keeps "$sc/full.txt" && grep -q sentinel-keeps "$sc/trunc.txt" && grep -q sentinel-keeps "$sc/trunc-utf8.txt" || ok=no
+  rm -rf "$sc"; [ "$ok" = yes ] || { echo "[verify] FAIL 守卫自检：前缀形样本未拦/脱敏后仍命中/哨兵被毁" >&2; exit 3; }
 }
