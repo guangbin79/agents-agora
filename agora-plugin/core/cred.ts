@@ -1,7 +1,7 @@
 /**
  * cred 凭据管家（Req: F399 v4 面）：会话牌缓存＋v4 凭据解析，供 hook 判定链核验。
  * 牌随任务生死——cancel/重派即废（缓存清理由 inject 侧 T3 对齐）。
- * v4 双态 boot 解析（无 /cred_for_sid 客户端——v3 pull/exchange 已删）：
+ * v4 双态 boot 解析（v3 的拉取/换牌客户端已删，无回环拉取面）：
  * ①bootstrap/<pid>/<sid>/s<digest>/credential.json 在→零 bearer session.bind
  * （expected_binding_version=0，operation_id=bind-pointer-<s目录>，与服务端
  * bind_pointer 派生逐字一致；state_conflict 指针保留可重试）；
