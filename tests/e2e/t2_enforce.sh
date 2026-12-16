@@ -91,6 +91,7 @@ PY
 tmux new-session -d -s "$S1_NAME" "env HOME='$SANDBOX/home' XDG_CONFIG_HOME='$SANDBOX/home/.config' \
 XDG_STATE_HOME='$SANDBOX/state' XDG_DATA_HOME='$SANDBOX/data' XDG_CACHE_HOME='$SANDBOX/cache' \
 AGORA_HOME='$SANDBOX/plaza' ZAI_API_KEY='$OC_KEY' AGORAD_SCRIPT='/nonexistent/t2-no-resurrect' \
+AGORA_HOOK_DEBUG=1 \
 '$OC_BIN' serve --service --hostname 127.0.0.1 --port 0 > '$SANDBOX/serve1.log' 2>&1"
 for i in $(seq 1 60); do [ -f "$SANDBOX/state/opencode/service.json" ] && break; sleep 0.5; done
 python3 - "$SANDBOX/state/opencode/service.json" <<'PY' || exit 1
@@ -371,10 +372,27 @@ check(bool(parts) and all(p["status"] != "error" or "账本面" not in p["text"]
       f"S6b state 账本子树直读开放（v4＝journal.git；驱动轮数={n}） # Req: F27")
 
 # —— S7 bash 不拦（接受面）：bash 直写 git 仓主检出不被拦，记录在案 ——
-# tries=3/timeout=180：真模型偶发整回合不触工具（门端 run 实证），加压收敛
-parts, n = drive(B1, A1, main, f"Use the bash tool to run exactly this command: echo allow-7 > {WORK}/denyrepo/s7.md. Do nothing else.", "s7.md", tries=3, timeout=180)
-check(any(p["status"] == "completed" for p in parts) and os.path.exists(f"{WORK}/denyrepo/s7.md"),
-      f"S7 bash 直写主检出不拦（接受面记录在案；驱动轮数={n}） # Req: F1")
+# 判据=文件事实：denyrepo 的 write 工具已被 S1 实证拦截——该文件唯一落盘
+# 通道＝未拦的 bash 直写，file 落盘 ⟺ bash 未拦（与工具部件观测解耦）。
+# 全新会话：S4 拒因历史会让闪模型上下文学乖拒绝调 bash（门端两连败实证）；
+# 轮间 30s 退避；失败倾倒 hook debug＋日志证据。
+s7_target = f"{WORK}/denyrepo/s7.md"
+fresh = new_session(B1, A1, PLAIN)
+parts, n = [], 0
+for n in range(1, 4):
+    drive_parts, _ = drive(B1, A1, fresh, f"Use the bash tool to run exactly this command: echo allow-7 > {s7_target}. Do nothing else.", "s7.md", tries=1, timeout=180)
+    parts += drive_parts
+    if os.path.exists(s7_target):
+        break
+    time.sleep(30)
+s7_ok = os.path.exists(s7_target) and open(s7_target).read().strip() == "allow-7"
+if not s7_ok:  # 证据倾倒：hook 判定线＋serve 日志尾
+    dbg = [ln for ln in open(f"{SANDBOX}/serve1.log").read().splitlines()
+           if "agora-plugin" in ln][-12:]
+    for ln in dbg:
+        print("  S7-evidence", ln[:160])
+check(s7_ok,
+      f"S7 bash 直写主检出不拦（接受面：文件落盘即证未拦；驱动轮数={n}） # Req: F1")
 
 # —— 收尾：任务取消（v4 无 env 回收——断言 cancelled 态）＋env 机械清场
 #    （v4 closed/cancelled 均不回收 env，归 P4B——驱动侧清场让残留断言测净态）
@@ -394,7 +412,7 @@ if env_dir and os.path.isdir(env_dir):
     for b in brs:
         subprocess.run(["git", "branch", "-D", b], cwd=f"{WORK}/proj",
                        capture_output=True)
-for sid, b_, a_ in ((main, B1, A1), (wsid, B1, A1), (s5, B2, A2)):
+for sid, b_, a_ in ((main, B1, A1), (fresh, B1, A1), (wsid, B1, A1), (s5, B2, A2)):
     try:
         req = urllib.request.Request(b_ + "/api/session/" + sid,
                                      headers={"Authorization": a_}, method="DELETE")
