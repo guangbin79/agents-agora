@@ -209,8 +209,8 @@ export async function v4Call(
       return { ok: true, result: d.result as Record<string, unknown> };
     }
     if (d.ok === false && d.error !== null && typeof d.error === "object"
-        && typeof (d.error as any).code === "string") {
-      return { ok: false, error: { code: (d.error as any).code, message: String((d.error as any).message ?? "") } };
+        && typeof d.error.code === "string") {
+      return { ok: false, error: { code: d.error.code, message: String(d.error.message ?? "") } };
     }
     return null; // 形状缺＝异常安全向
   } catch {

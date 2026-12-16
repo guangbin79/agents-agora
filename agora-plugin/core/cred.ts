@@ -11,9 +11,8 @@
  */
 import { readFileSync, readdirSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { randomUUID } from "node:crypto";
 import { agoraHome } from "./hook.ts";
-import { AGORAD_TIMEOUT_MS, agoradUrl, v4Call } from "./lift.ts";
+import { v4Call } from "./lift.ts";
 
 export type AgoraRole = "root" | "dispatcher" | "worker";
 export type Cred = { token: string; sid: string; role: AgoraRole; tid?: string; envDir?: string; cachedAt?: number };
@@ -26,11 +25,14 @@ const CACHE_TTL_MS = 3_600_000;
 
 export function cacheCredential(cred: Cred): void {
   const prev = cache.get(cred.sid);
+  // F298 重注入/首派凭据指针文本不带 env:/tid——逐出后 prev 若空，worker 写闸
+  // 因缺 envDir 恒拒且不触发重拉：undefined 沿既有条目续。Req: F399 防 role
+  // 翻转面收紧：换 role（v4 root.json 回退覆写旧 dispatcher 条目等）不继承旧
+  // envDir/tid——旧 envDir 嫁接会让 root 牌吃 worker env 放行分支。
+  const sameRole = cred.role === prev?.role;
   cache.set(cred.sid, { ...cred,
-    // F298 重注入/首派凭据指针文本不带 env:/tid——逐出后 prev 若空，
-    // worker 写闸因缺 envDir 恒拒且不触发重拉：undefined 沿既有条目续。
-    tid: cred.tid ?? prev?.tid,
-    envDir: cred.envDir ?? prev?.envDir,
+    tid: sameRole ? (cred.tid ?? prev?.tid) : cred.tid,
+    envDir: sameRole ? (cred.envDir ?? prev?.envDir) : cred.envDir,
     cachedAt: Date.now(),
   });
 }
@@ -52,16 +54,15 @@ export function peekCredentialRole(sid: string): AgoraRole | undefined {
 
 // 解析节流：每 sid 每窗至多一跑（未命中也计窗，保护 bind 端点与盘扫）；
 // 按 sid 而非进程级——同宿主多 worker 会话共享插件进程，进程级窗口会让
-// 别家首拉被误堵一窗
+// 别家首拉被误堵一窗。Req: F399 唯一败因判据＝unknown（root/worker 命中
+// 即入缓存，窗内二次调用走缓存面），无 v3 的分判据回放面。
 const PULL_INTERVAL_MS = 30_000;
 const pullSeen = new Map<string, number>(); // sid->上次解析时刻
-const lastVerdict = new Map<string, PullReason>(); // sid->窗内回放判据
 const inFlight = new Map<string, Promise<PullResult>>(); // sid->在途解析（ag-6099ba 单飞）
 
 /** 测试注入口：清节流窗。 */
 export function resetCredPull(): void {
   pullSeen.clear();
-  lastVerdict.clear();
   inFlight.clear();
   heartbeatSeen.clear();
 }
@@ -105,7 +106,8 @@ function validatePointer(json: string, pointerFile: string): { principal_id: str
 }
 
 /** bootstrap 定位（插件自导路径规则）：$AGORA_HOME/bootstrap/<pid>/<sid>/s<摘要>/
- * 下找本 session 的凭据对。返回目录与 home 相对指针路径（指针可能已消费
+ * 下找本 session 的凭据对；多 s 目录时按 mtime 取最新（readdir 序不保证——
+ * 恒取服务端最近一次签发）。返回目录与 home 相对指针路径（指针可能已消费
  * 缺席——principal_id 落目录名段）。 */
 function locateBootstrap(sid: string): {
   pidSeg: string; sDir: string; pointerRel: string; tokenRel: string;
@@ -126,8 +128,10 @@ function locateBootstrap(sid: string): {
     } catch {
       continue; // 他 principal 段无此 session：继续扫
     }
+    if (dirs.length === 0) continue;
+    // readdir 顺序不保证：mtime 新者优先（重派残留旧目录不反复选中）
+    dirs.sort((a, b) => statSync(join(sessDir, b)).mtimeMs - statSync(join(sessDir, a)).mtimeMs);
     const sDir = dirs[0];
-    if (!sDir) continue;
     return {
       pidSeg: pid, sDir,
       pointerRel: `bootstrap/${pid}/${sid}/${sDir}/credential.json`,
@@ -218,28 +222,22 @@ async function resolveInner(sid: string, cwd: string, port: number | null): Prom
 }
 
 /** 缓存未命中解析自愈（Req: F399）：命中即填缓存并返回；其余按判据枚举返回
- * cred=null＝走默认拒文案。单飞（ag-6099ba）＋30s 节流窗＋窗内判据回放。 */
+ * cred=null＝走默认拒文案。单飞（ag-6099ba）＋30s 节流窗（窗内零盘扫——
+ * 命中判据随缓存生效，窗内重复调用走缓存面不落此处）。 */
 export async function resolveCredential(sid: string, cwd: string, port: number | null): Promise<PullResult> {
   const flight = inFlight.get(sid);
   if (flight) return flight;
   const now = Date.now();
   if (now - (pullSeen.get(sid) ?? 0) < PULL_INTERVAL_MS) {
-    // 窗内零盘扫但回放上次判据——裸 unknown 会把已知 root/worker 降级：
-    // 主会话窗内第二次调用将误吃 NO_CRED_HINT（≤30s 陈旧度与节流设计同界）。
-    return { reason: lastVerdict.get(sid) ?? "unknown", cred: null };
+    return { reason: "unknown", cred: null }; // 窗内零盘扫：安全向（命中已入缓存不至此）
   }
   for (const [k, ts] of pullSeen) { // 出账：只留窗内活跃 sid，防常驻进程无界增长
     if (now - ts >= PULL_INTERVAL_MS) {
       pullSeen.delete(k);
-      lastVerdict.delete(k);
     }
   }
   pullSeen.set(sid, now);
-  const p = resolveInner(sid, cwd, port).then((r) => {
-    if (r.reason === "unknown") lastVerdict.set(sid, "unknown");
-    else lastVerdict.delete(sid); // 命中判据随缓存生效（后续走缓存命中）
-    return r;
-  });
+  const p = resolveInner(sid, cwd, port);
   inFlight.set(sid, p);
   try {
     return await p;
@@ -255,20 +253,15 @@ const HEARTBEAT_INTERVAL_MS = 5_000;
 const heartbeatSeen = new Map<string, number>(); // sid->上次发送时刻
 
 /** 心跳 fire-and-forget：POST /api/v4/session/heartbeat（Bearer＋X-Agora-Session-Id，
- * 空 params，读操作零 operation_id）；一切败态静默吞——绝不影响判定链。 */
+ * 空 params，读操作零 operation_id）；一切败态静默吞（v4Call 内层全败态归
+ * null）——绝不影响判定链。 */
 export function heartbeatOnce(port: number, cred: Cred): void {
   if (cred.role !== "worker" || !cred.token) return;
   const now = Date.now();
   if (now - (heartbeatSeen.get(cred.sid) ?? 0) < HEARTBEAT_INTERVAL_MS) return;
+  for (const [k, ts] of heartbeatSeen) { // 出账：只留窗内活跃 sid（同 pullSeen/audit 出账口径）
+    if (now - ts >= HEARTBEAT_INTERVAL_MS) heartbeatSeen.delete(k);
+  }
   heartbeatSeen.set(cred.sid, now);
-  void fetch(agoradUrl(port, "/api/v4/session/heartbeat"), {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Authorization: `Bearer ${cred.token}`,
-      "X-Agora-Session-Id": cred.sid,
-    },
-    body: JSON.stringify({ request_id: `hb-${randomUUID()}`, params: {} }),
-    signal: AbortSignal.timeout(AGORAD_TIMEOUT_MS),
-  }).catch(() => {}); // 尽力而为（F54 口径）
+  void v4Call(port, "session", "heartbeat", {}, { token: cred.token, sid: cred.sid });
 }

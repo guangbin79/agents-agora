@@ -59,13 +59,13 @@ function writeWorkerFixture(pid: string, sid: string, token: string, consume = t
   }
   return `bootstrap/${pid}/${sid}/s${digest}/credential.json`;
 }
-/** Req: F399 v4 判定桩：POST /api/v4/system.status 持 root bearer 回 enforce.value。 */
+/** Req: F399 v4 判定桩：POST /api/v4/system/status 持 root bearer 回 enforce.value。 */
 function enforceStub(flagRef: { on: boolean }, token = "tok-root"): Promise<ReturnType<typeof serveStub>> {
   return serveStub({
     port: 0,
     fetch(req) {
       const url = new URL(req.url);
-      if (url.pathname === "/api/v4/system.status") {
+      if (url.pathname === "/api/v4/system/status") {  // 生产路由＝/api/v4/<resource>/<action>
         if (req.headers.get("authorization") !== `Bearer ${token}`) {
           return Response.json({ ok: false, error: { code: "unauthenticated", message: "x" } }, { status: 401 });
         }
@@ -487,7 +487,7 @@ describe("index 插件入口（T5 实证：{id, setup(ctx)}＋tool/session hook�
       port: 0,
       fetch(req) {
         const url = new URL(req.url);
-        if (url.pathname === "/api/v4/system.status") {
+        if (url.pathname === "/api/v4/system/status") {  // 生产路由＝/api/v4/<resource>/<action>
           statusHits++;
           if (req.headers.get("authorization") !== "Bearer tok-root") {
             return Response.json({ ok: false, error: { code: "unauthenticated", message: "x" } }, { status: 401 });
@@ -720,8 +720,8 @@ describe("index 插件入口（T5 实证：{id, setup(ctx)}＋tool/session hook�
     resetCredPull();
     const editArgs = (sid: string) => ({ tool: "edit", sessionID: sid, input: { filePath: join(repo, "a.md") } });
     try {
-      await expect(hooks["tool.execute.before"](editArgs("s-tri-u"))).rejects.toThrow(/不可达\/异常/); // unknown→安全向拒
-      await expect(hooks["tool.execute.before"](editArgs("s-tri-u"))).rejects.toThrow(/不可达\/异常/); // 窗内回放：判据不降级
+      await expect(hooks["tool.execute.before"](editArgs("s-tri-u"))).rejects.toThrow(/凭据未解析到/); // unknown→安全向拒
+      await expect(hooks["tool.execute.before"](editArgs("s-tri-u"))).rejects.toThrow(/凭据未解析到/); // 窗内回放：判据不降级
       writeRootFixture("tok-root");
       await expect(hooks["tool.execute.before"](editArgs("s-tri-n"))).rejects.toThrow(/任务面派发/); // root＝主会话：DISPATCH_HINT
     } finally {

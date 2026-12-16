@@ -26,7 +26,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
-import { agoradUrl, v4Call, AGORAD_TIMEOUT_MS } from "./lift.ts";
+import { v4Call } from "./lift.ts";
 import { agoraHome } from "./hook.ts";
 import type { Cred } from "./cred.ts";
 

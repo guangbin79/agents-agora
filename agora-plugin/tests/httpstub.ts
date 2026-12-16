@@ -32,15 +32,17 @@ async function toWebRequest(nq: IncomingMessage): Promise<Request> {
   });
 }
 
-function writeResponse(nr: ServerResponse, res: Response): void {
+async function writeResponse(nr: ServerResponse, res: Response): Promise<void> {
   const headers: Record<string, string> = {};
   res.headers.forEach((v, k) => {
     headers[k] = v;
   });
+  // body 先取后写：writeHead→end 同 tick 原子完成——fire-and-forget 与后续请求
+  // 同 socket 重叠时，先写头后补体的旧形会让响应体错位（Bun node:http 兼容面，
+  // 2026-12-16 F399 hook.test enforceStub 实证）。
+  const body = Buffer.from(await res.arrayBuffer());
   nr.writeHead(res.status, headers);
-  void res.arrayBuffer().then((ab) => {
-    nr.end(Buffer.from(ab));
-  });
+  nr.end(body);
 }
 
 export function serveStub(opts: ServeOpts): Promise<StubServer> {

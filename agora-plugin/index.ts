@@ -18,7 +18,7 @@ import {
 } from "./core/cred";
 import { onInject } from "./core/inject";
 import {
-  AGORAD_TIMEOUT_MS, agoradUrl, ensureOnce, resetLift, LIFT_RECOVER, type LiftResult,
+  ensureOnce, resetLift, LIFT_RECOVER, v4Call, type LiftResult,
 } from "./core/lift";
 import { isDormant } from "./scope";
 import { reportDeny } from "./core/audit";
@@ -60,29 +60,16 @@ export function setEnforce(on: boolean | null): void {
 
 /** 服务持旗拉取（Req: F399 v4 面，设计 §5.1 核验面，lift/doctor 接线）：
  * lift 定端口→POST /api/v4/system.status 持 root bearer（root.json 恰五键
- * descriptor）读 enforce.value；服务不可达/异常一律 true＝默认拒（安全向）。 */
+ * descriptor）读 enforce.value；服务不可达/坏信封一律 true＝默认拒（安全向）。 */
 async function pullEnforce(): Promise<boolean> {
   const lift = await ensureOnce();
   if (!lift.ok) return true;
   const root = readRootCredential();
   if (root === null) return true;
-  try {
-    const r = await fetch(agoradUrl(lift.port, "/api/v4/system.status"), {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${root.token}`, // root bearer（root session=None，零 sid 头）
-      },
-      body: JSON.stringify({ request_id: `enforce-${Date.now()}`, params: {} }),
-      signal: AbortSignal.timeout(AGORAD_TIMEOUT_MS),
-    });
-    if (!r.ok) return true;
-    const d = (await r.json()) as { ok?: unknown; result?: { enforce?: { value?: unknown } } };
-    const v = d?.result?.enforce?.value;
-    return v !== false; // 读不到/坏形＝拒绝缺省
-  } catch {
-    return true;
-  }
+  const r = await v4Call(lift.port, "system", "status", {}, { token: root.token });
+  if (r === null || r.ok === false) return true; // 不可达/错误信封＝默认拒
+  const v = (r.result as { enforce?: { value?: unknown } }).enforce?.value;
+  return v !== false; // 读不到/坏形＝拒绝缺省
 }
 
 export default {
@@ -147,7 +134,6 @@ export default {
         (typeof input.path === "string" && input.path) ||
         "";
       let cred = getCredential(event.sessionID);
-      let credSrc = !cred?.token || !cred.envDir ? "miss" : "cache"; // 与解析未命中判定同口径（半条缓存＝miss，分诊不误报 cache）
       let pull: PullResult | null = null;
       // F27 拉取闭合三面→Req: F399 解析闭合：write/readish 判定面（enforce on 才
       // 消费凭据）＋agora_* 附牌面（不论旗——附牌语义独立于判定旗）。节流按 sid，
@@ -160,16 +146,10 @@ export default {
       // Req: F225 第四面：危险命令面（dangerous 顶部纯判定——危险即解析身份数据，
       // 不论工具类是否 write/readish：MCP shell 直呼 push 的冷缓存形态同自愈）。
       // 解析闭合（Req: F399）：agora_* 附牌面只看 token（MCP 调用不消费 envDir——
-      // 半条缓存 worker 牌照常附，解析不得把它降级成 root）；write/readish/danger
-      // 判定面看 token＋envDir（root 牌无 envDir 属设计形不重解析）。节流按 sid。
-      // F32 半条缓存竞态无害化（v4 面保留）：缺 token 或缺 envDir 即未命中——
-      // v2.2.2 PluginHooks 按 location 冷启致 BOOT/credential 两注任一可撞空窗
-      // （ag-442743/ag-fed303 实证）。写判定即触发双态 boot 解析自愈（①bind／
-      // ②直读／root.json 回退）；节流（每 sid 30s）/2s 短超时/lift 败态不动。
-      // Req: F225 第四面：危险命令面（dangerous 顶部纯判定——危险即解析身份数据，
-      // 不论工具类是否 write/readish：MCP shell 直呼 push 的冷缓存形态同自愈）。
+      // 半条缓存 worker 牌照常附，解析不得把它降级成 root）。
       const credMissing = !cred?.token
         || (!isAgora && !cred?.envDir && cred?.role !== "root");
+      let credSrc = credMissing ? "miss" : "cache"; // 与未命中判定同口径（分诊不误报 cache）
       if (credMissing && lift?.ok && (
           isAgora || dangerous !== null
           || (on && (isWriteTool(event.tool) || readishGated(event.tool, target))))) {
@@ -222,9 +202,10 @@ export default {
         } else if (dv.kind === "pass" && approvalRef && dangerous !== null) {
           // ag-1488c5 代执行写回（Req: F399 两跳）：批准方（root/主会话）携引用执行＝
           // 批准落地——尽力上报服务侧闭环（get 取 expected_version→execute）；
-          // fire-and-forget，门放行语义零变化。
+          // fire-and-forget，门放行语义零变化。task 回退只认凭据里的真任务绑定
+          // （root 牌 tid＝principal_id 非任务 id，恒传 undefined 防 bogus task_id）。
           notifyApprovalExecuted(lift?.ok ? lift.port : null, cred,
-            approvalRef, cred?.tid, specOf(event.tool, input));
+            approvalRef, cred?.role === "worker" ? cred.tid : undefined, specOf(event.tool, input));
         }
       }
       if (hint) {
@@ -242,7 +223,7 @@ export default {
         // F27 拒因分诊（信息量增量，语义不变，Req: F399 判据更名）：write 面
         // NO_CRED_HINT 剩 unknown 一态——root（主会话）已由路由镜像进 DISPATCH_HINT。
         if (hint === NO_CRED_HINT && pull && pull.reason === "unknown") {
-          hint = `${hint}（agorad 解析不可达/异常（安全向拒）；bind 指针保留者稍候重试（30s 窗））`;
+          hint = `${hint}（凭据未解析到：无 bootstrap/root.json 或解析异常（安全向拒）；bind 指针保留者稍候重试（30s 窗））`;
         }
         // Req: F176→F399 拒绝审计异步上报：fire-and-forget event.report
         // （kind=gate_deny）——同 (sid,tool,reason) 键 30s 节流；失败/不可达
