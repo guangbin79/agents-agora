@@ -67,11 +67,9 @@ MCP 路径的 `task_cancel` 无确认门（无 board-tui 式 y/n），确认纪�
 
 ## 6. 凭据运维——root 牌轮换与会话牌吊销
 
-凭据生命周期两操作只经 root CLI 通道（legacy 根路由内部端点 `/root_rotate`、`/cred_revoke`，不在 MCP 工具面，Req: F268）：
+凭据生命周期两操作走 root CLI 通道，底层各映射一个已注册 v4 动作（通道先例 Req: F268；2026-12-17 随 F420 删 v3 栈改写为 v4 口径，Req: F421；两动作均不在 MCP 工具面）：
 
-- **轮换 root 牌**：`agora rotate-root`——旧牌即废，新牌只落 `$AGORA_HOME/.agora/root.token`（不进响应体/终端）；退出 0＝已轮换且回读确认，2＝失败。适用：root 牌疑似泄露、交接换牌。轮换后在飞会话不受影响，但持旧 root 牌的窗口（脚本/终端）需换新牌。**粘滞态恢复**：轮换落盘与 DB 提交是两步（并发双轮换或提交败可致 root.token 与 DB 权威牌分裂）——症状＝轮换后 CLI 全线 401；处置＝重启服务即收敛回 DB 权威牌（启动 sweep 回写 root.token），再重试轮换；勿反复盲试。
-- **吊销会话牌**：`agora revoke <sid>`——按 sid 作废该会话全部牌；退出 0＝已吊销，1＝该 sid 无牌（幂等空撤），2＝异常（sid 形态非法/认牌失败/不可达）。适用：会话牌疑似泄露、失控会话断牌。撤牌不断任务：被吊销 worker 的在飞任务取消路径不受影响；中止任务本身走 `task_cancel`（§1）。
+- **轮换 root 牌**：`agora rotate-root`——映射 v4 动作 `credential.rotate_root`（agorad/transport/http_v4.py:94；仅 root 可执行，非 root 即 unauthorized）。旧牌即废，新牌落 `$AGORA_HOME/.agora/credential.token`（token 明文 0600）＋一次性指针 `.agora/credential.json`，另有五键 descriptor `$AGORA_HOME/.agora/root.json`（0600、零 token 明文），由 write_root_descriptor 在启动与轮换首效单源刷新（agorad/access/credential_files_v4.py）。CLI 单跳不重试，落盘后回读确认新牌（token 不进响应体/终端）：退出 0＝已轮换且回读确认，2＝任何失败。适用：root 牌疑似泄露、交接换牌。轮换后在飞会话不受影响，但持旧 root 牌的窗口（脚本/终端）需换新牌。**自愈口径**：root.json 刷新失败不回滚已提交凭据（stderr 可观测），重启经 write_root_descriptor 自愈后再重试轮换；勿反复盲试（Req: F404）。
+- **吊销会话牌**：`agora revoke <sid>`——映射 v4 动作 `session.revoke`（agorad/transport/http_v4.py:102；root 或牌主本人可撤销，agorad/application/identity.py）。CLI 先做 sid 形态校验（坏形零 HTTP），经 session.list 反查 principal 再调撤销；live 牌才真撤，缺席/已撤＝幂等空撤。退出 0＝已吊销，1＝该 sid 无牌（幂等空撤），2＝异常（sid 形态非法/会话绑定不在案/调用失败）。适用：会话牌疑似泄露、失控会话断牌。撤牌不断任务：被吊销 worker 的在飞任务取消路径不受影响；中止任务本身走 `task_cancel`（§1）。
 
-权限：均仅 root 牌可用——dispatcher/worker 牌 403 并落 auth_denied 审计；吊销与空撤均落 cred_revoked 审计行，轮换落 root_rotated 事件行（有账可查）。
-
-> 来源：Req: F268／agorad/authsvc.py（rotate_root/revoke_session 唯一生产调用点）／agorad/serverv3.py（/root_rotate、/cred_revoke legacy 根路由）／F260（root CLI 通道先例）
+> 来源：Req: F268（root CLI 通道先例）＋F400（CLI v4 缝）／agorad/transport/http_v4.py:94,102（credential.rotate_root、session.revoke 注册）／agorad/application/identity.py:552,595（rotate_root 仅 root；revoke_session root 或本人）／agorad/access/credential_files_v4.py:16,30（root.json descriptor 单源；credential.token 唯一键位）／agora run_rotate_root／run_revoke（退出码实义）／F404（root.json 刷新败重启自愈）／F260
