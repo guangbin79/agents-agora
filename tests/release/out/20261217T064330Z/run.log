@@ -1,0 +1,357 @@
+sentinel(before): agorad.path=2d8e7b9d920d559922138ceceb5687568beb96ecda45ee2ce8f55dd190344ee4;agorad.service=dbe0bf7d6b2760c54e90e2125b094d63533c0ace867ce7bfcbdf112e238dc4b1;active:inactive;enabled:disabled;active:failed;enabled:disabled;
+probe: pipx=1.4.3 pip=24.0 git=2.43.0 opencode=<real-home>/.opencode/bin/opencode ensurepip=24.0
+fixture: FIX=/tmp/opencode/f416.cviH1o PATH=/tmp/opencode/f416.cviH1o/shim:/tmp/opencode/f416.cviH1o/pipxbin:/tmp/opencode/f416.cviH1o/pathbin
+Collecting build
+  Downloading build-1.6.1-py3-none-any.whl.metadata (5.6 kB)
+Collecting setuptools>=77
+  Downloading setuptools-84.2.1-py3-none-any.whl.metadata (6.6 kB)
+Collecting packaging>=24.0 (from build)
+  Downloading packaging-26.4-py3-none-any.whl.metadata (3.5 kB)
+Collecting pyproject_hooks (from build)
+  Downloading pyproject_hooks-1.3.3-py3-none-any.whl.metadata (1.3 kB)
+Downloading build-1.6.1-py3-none-any.whl (31 kB)
+Downloading setuptools-84.2.1-py3-none-any.whl (876 kB)
+   ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ 876.3/876.3 kB 1.3 MB/s eta 0:00:00
+Downloading packaging-26.4-py3-none-any.whl (140 kB)
+   ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ 140.0/140.0 kB 4.4 MB/s eta 0:00:00
+Downloading pyproject_hooks-1.3.3-py3-none-any.whl (10 kB)
+Installing collected packages: setuptools, pyproject_hooks, packaging, build
+Successfully installed build-1.6.1 packaging-26.4 pyproject_hooks-1.3.3 setuptools-84.2.1
+* Getting build dependencies for wheel...
+running egg_info
+writing agents_agora.egg-info/PKG-INFO
+writing dependency_links to agents_agora.egg-info/dependency_links.txt
+writing entry points to agents_agora.egg-info/entry_points.txt
+writing top-level names to agents_agora.egg-info/top_level.txt
+reading manifest file 'agents_agora.egg-info/SOURCES.txt'
+reading manifest template 'MANIFEST.in'
+adding license file 'LICENSE'
+writing manifest file 'agents_agora.egg-info/SOURCES.txt'
+* Building wheel...
+running bdist_wheel
+running build
+running build_py
+running egg_info
+writing agents_agora.egg-info/PKG-INFO
+writing dependency_links to agents_agora.egg-info/dependency_links.txt
+writing entry points to agents_agora.egg-info/entry_points.txt
+writing top-level names to agents_agora.egg-info/top_level.txt
+reading manifest file 'agents_agora.egg-info/SOURCES.txt'
+reading manifest template 'MANIFEST.in'
+adding license file 'LICENSE'
+writing manifest file 'agents_agora.egg-info/SOURCES.txt'
+installing to build/bdist.linux-x86_64/wheel
+running install
+running install_lib
+creating build/bdist.linux-x86_64/wheel
+copying build/lib/board_tui.py -> build/bdist.linux-x86_64/wheel/.
+copying build/lib/agora_mcp_v4.py -> build/bdist.linux-x86_64/wheel/.
+creating build/bdist.linux-x86_64/wheel/agorad
+copying build/lib/agorad/serverv4.py -> build/bdist.linux-x86_64/wheel/./agorad
+copying build/lib/agorad/installer.py -> build/bdist.linux-x86_64/wheel/./agorad
+copying build/lib/agorad/timersvc.py -> build/bdist.linux-x86_64/wheel/./agorad
+copying build/lib/agorad/approvalsvc.py -> build/bdist.linux-x86_64/wheel/./agorad
+copying build/lib/agorad/ledger_history.py -> build/bdist.linux-x86_64/wheel/./agorad
+copying build/lib/agorad/gateverify.py -> build/bdist.linux-x86_64/wheel/./agorad
+copying build/lib/agorad/__init__.py -> build/bdist.linux-x86_64/wheel/./agorad
+copying build/lib/agorad/client_v4.py -> build/bdist.linux-x86_64/wheel/./agorad
+copying build/lib/agorad/cutover.py -> build/bdist.linux-x86_64/wheel/./agorad
+creating build/bdist.linux-x86_64/wheel/agorad/model
+copying build/lib/agorad/model/wiki.py -> build/bdist.linux-x86_64/wheel/./agorad/model
+copying build/lib/agorad/model/__init__.py -> build/bdist.linux-x86_64/wheel/./agorad/model
+copying build/lib/agorad/model/identity.py -> build/bdist.linux-x86_64/wheel/./agorad/model
+copying build/lib/agorad/model/review.py -> build/bdist.linux-x86_64/wheel/./agorad/model
+copying build/lib/agorad/model/plan.py -> build/bdist.linux-x86_64/wheel/./agorad/model
+copying build/lib/agorad/model/artifact.py -> build/bdist.linux-x86_64/wheel/./agorad/model
+copying build/lib/agorad/model/event.py -> build/bdist.linux-x86_64/wheel/./agorad/model
+copying build/lib/agorad/model/approval.py -> build/bdist.linux-x86_64/wheel/./agorad/model
+copying build/lib/agorad/model/workflow.py -> build/bdist.linux-x86_64/wheel/./agorad/model
+copying build/lib/agorad/model/task.py -> build/bdist.linux-x86_64/wheel/./agorad/model
+copying build/lib/agorad/model/timer.py -> build/bdist.linux-x86_64/wheel/./agorad/model
+copying build/lib/agorad/model/system.py -> build/bdist.linux-x86_64/wheel/./agorad/model
+copying build/lib/agorad/model/message.py -> build/bdist.linux-x86_64/wheel/./agorad/model
+copying build/lib/agorad/model/repo.py -> build/bdist.linux-x86_64/wheel/./agorad/model
+creating build/bdist.linux-x86_64/wheel/agorad/application
+copying build/lib/agorad/application/wiki.py -> build/bdist.linux-x86_64/wheel/./agorad/application
+copying build/lib/agorad/application/task_projection.py -> build/bdist.linux-x86_64/wheel/./agorad/application
+copying build/lib/agorad/application/__init__.py -> build/bdist.linux-x86_64/wheel/./agorad/application
+copying build/lib/agorad/application/identity.py -> build/bdist.linux-x86_64/wheel/./agorad/application
+copying build/lib/agorad/application/ledger.py -> build/bdist.linux-x86_64/wheel/./agorad/application
+copying build/lib/agorad/application/mailbox.py -> build/bdist.linux-x86_64/wheel/./agorad/application
+copying build/lib/agorad/application/review.py -> build/bdist.linux-x86_64/wheel/./agorad/application
+copying build/lib/agorad/application/plan.py -> build/bdist.linux-x86_64/wheel/./agorad/application
+copying build/lib/agorad/application/artifact.py -> build/bdist.linux-x86_64/wheel/./agorad/application
+copying build/lib/agorad/application/event.py -> build/bdist.linux-x86_64/wheel/./agorad/application
+copying build/lib/agorad/application/approval.py -> build/bdist.linux-x86_64/wheel/./agorad/application
+copying build/lib/agorad/application/operation.py -> build/bdist.linux-x86_64/wheel/./agorad/application
+copying build/lib/agorad/application/workflow.py -> build/bdist.linux-x86_64/wheel/./agorad/application
+copying build/lib/agorad/application/task.py -> build/bdist.linux-x86_64/wheel/./agorad/application
+copying build/lib/agorad/application/timer.py -> build/bdist.linux-x86_64/wheel/./agorad/application
+copying build/lib/agorad/application/read_model.py -> build/bdist.linux-x86_64/wheel/./agorad/application
+copying build/lib/agorad/application/system.py -> build/bdist.linux-x86_64/wheel/./agorad/application
+copying build/lib/agorad/application/repo.py -> build/bdist.linux-x86_64/wheel/./agorad/application
+copying build/lib/agorad/contracts.py -> build/bdist.linux-x86_64/wheel/./agorad
+copying build/lib/agorad/messaging.py -> build/bdist.linux-x86_64/wheel/./agorad
+copying build/lib/agorad/compose.py -> build/bdist.linux-x86_64/wheel/./agorad
+copying build/lib/agorad/gitstore.py -> build/bdist.linux-x86_64/wheel/./agorad
+creating build/bdist.linux-x86_64/wheel/agorad/workflows
+copying build/lib/agorad/workflows/registry.py -> build/bdist.linux-x86_64/wheel/./agorad/workflows
+copying build/lib/agorad/workflows/response.py -> build/bdist.linux-x86_64/wheel/./agorad/workflows
+copying build/lib/agorad/workflows/__init__.py -> build/bdist.linux-x86_64/wheel/./agorad/workflows
+copying build/lib/agorad/workflows/dispatch.py -> build/bdist.linux-x86_64/wheel/./agorad/workflows
+copying build/lib/agorad/workflows/approval.py -> build/bdist.linux-x86_64/wheel/./agorad/workflows
+copying build/lib/agorad/workflows/executor.py -> build/bdist.linux-x86_64/wheel/./agorad/workflows
+copying build/lib/agorad/workflows/recovery.py -> build/bdist.linux-x86_64/wheel/./agorad/workflows
+copying build/lib/agorad/workflows/completion.py -> build/bdist.linux-x86_64/wheel/./agorad/workflows
+copying build/lib/agorad/workflows/timer.py -> build/bdist.linux-x86_64/wheel/./agorad/workflows
+creating build/bdist.linux-x86_64/wheel/agorad/api
+copying build/lib/agorad/api/catalog.py -> build/bdist.linux-x86_64/wheel/./agorad/api
+copying build/lib/agorad/api/errors.py -> build/bdist.linux-x86_64/wheel/./agorad/api
+copying build/lib/agorad/api/__init__.py -> build/bdist.linux-x86_64/wheel/./agorad/api
+copying build/lib/agorad/api/envelope.py -> build/bdist.linux-x86_64/wheel/./agorad/api
+copying build/lib/agorad/adapter.py -> build/bdist.linux-x86_64/wheel/./agorad
+copying build/lib/agorad/serverv3.py -> build/bdist.linux-x86_64/wheel/./agorad
+copying build/lib/agorad/verify_hygiene.py -> build/bdist.linux-x86_64/wheel/./agorad
+copying build/lib/agorad/healthsvc.py -> build/bdist.linux-x86_64/wheel/./agorad
+copying build/lib/agorad/gatedelivery.py -> build/bdist.linux-x86_64/wheel/./agorad
+copying build/lib/agorad/tasksvc.py -> build/bdist.linux-x86_64/wheel/./agorad
+creating build/bdist.linux-x86_64/wheel/agorad/access
+copying build/lib/agorad/access/pi.py -> build/bdist.linux-x86_64/wheel/./agorad/access
+copying build/lib/agorad/access/dsh.py -> build/bdist.linux-x86_64/wheel/./agorad/access
+copying build/lib/agorad/access/completion_host.py -> build/bdist.linux-x86_64/wheel/./agorad/access
+copying build/lib/agorad/access/__init__.py -> build/bdist.linux-x86_64/wheel/./agorad/access
+copying build/lib/agorad/access/gate_resources.py -> build/bdist.linux-x86_64/wheel/./agorad/access
+copying build/lib/agorad/access/pages.py -> build/bdist.linux-x86_64/wheel/./agorad/access
+copying build/lib/agorad/access/completion_gate.py -> build/bdist.linux-x86_64/wheel/./agorad/access
+copying build/lib/agorad/access/env_reclaim.py -> build/bdist.linux-x86_64/wheel/./agorad/access
+copying build/lib/agorad/access/credential_files_v4.py -> build/bdist.linux-x86_64/wheel/./agorad/access
+copying build/lib/agorad/access/wtscan.py -> build/bdist.linux-x86_64/wheel/./agorad/access
+copying build/lib/agorad/access/worker_home.py -> build/bdist.linux-x86_64/wheel/./agorad/access
+copying build/lib/agorad/access/gitlock.py -> build/bdist.linux-x86_64/wheel/./agorad/access
+copying build/lib/agorad/access/gitx.py -> build/bdist.linux-x86_64/wheel/./agorad/access
+copying build/lib/agorad/access/anchors.py -> build/bdist.linux-x86_64/wheel/./agorad/access
+copying build/lib/agorad/access/effect_runner.py -> build/bdist.linux-x86_64/wheel/./agorad/access
+copying build/lib/agorad/access/oc.py -> build/bdist.linux-x86_64/wheel/./agorad/access
+copying build/lib/agorad/uninstaller.py -> build/bdist.linux-x86_64/wheel/./agorad
+copying build/lib/agorad/compose_v4.py -> build/bdist.linux-x86_64/wheel/./agorad
+copying build/lib/agorad/domain.py -> build/bdist.linux-x86_64/wheel/./agorad
+copying build/lib/agorad/main.py -> build/bdist.linux-x86_64/wheel/./agorad
+creating build/bdist.linux-x86_64/wheel/agorad/transport
+copying build/lib/agorad/transport/http_v4.py -> build/bdist.linux-x86_64/wheel/./agorad/transport
+copying build/lib/agorad/gitcutover.py -> build/bdist.linux-x86_64/wheel/./agorad
+copying build/lib/agorad/ledger_view.py -> build/bdist.linux-x86_64/wheel/./agorad
+copying build/lib/agorad/mail.py -> build/bdist.linux-x86_64/wheel/./agorad
+copying build/lib/agorad/authsvc.py -> build/bdist.linux-x86_64/wheel/./agorad
+copying build/lib/agora_mcp.py -> build/bdist.linux-x86_64/wheel/.
+running install_data
+creating build/bdist.linux-x86_64/wheel/agents_agora-1.0.0.data/data
+creating build/bdist.linux-x86_64/wheel/agents_agora-1.0.0.data/data/share/agents-agora
+copying install.sh -> build/bdist.linux-x86_64/wheel/agents_agora-1.0.0.data/data/share/agents-agora
+copying agora -> build/bdist.linux-x86_64/wheel/agents_agora-1.0.0.data/data/share/agents-agora
+copying uninstall.sh -> build/bdist.linux-x86_64/wheel/agents_agora-1.0.0.data/data/share/agents-agora
+creating build/bdist.linux-x86_64/wheel/agents_agora-1.0.0.data/data/share/agents-agora/scripts
+copying scripts/agora-checkup.py -> build/bdist.linux-x86_64/wheel/agents_agora-1.0.0.data/data/share/agents-agora/scripts
+creating build/bdist.linux-x86_64/wheel/agents_agora-1.0.0.data/data/share/agents-agora/agora-plugin
+copying agora-plugin/index.ts -> build/bdist.linux-x86_64/wheel/agents_agora-1.0.0.data/data/share/agents-agora/agora-plugin
+copying agora-plugin/scope.ts -> build/bdist.linux-x86_64/wheel/agents_agora-1.0.0.data/data/share/agents-agora/agora-plugin
+creating build/bdist.linux-x86_64/wheel/agents_agora-1.0.0.data/data/share/agents-agora/agora-plugin/core
+copying agora-plugin/core/audit.ts -> build/bdist.linux-x86_64/wheel/agents_agora-1.0.0.data/data/share/agents-agora/agora-plugin/core
+copying agora-plugin/core/cred.ts -> build/bdist.linux-x86_64/wheel/agents_agora-1.0.0.data/data/share/agents-agora/agora-plugin/core
+copying agora-plugin/core/danger.ts -> build/bdist.linux-x86_64/wheel/agents_agora-1.0.0.data/data/share/agents-agora/agora-plugin/core
+copying agora-plugin/core/envPath.ts -> build/bdist.linux-x86_64/wheel/agents_agora-1.0.0.data/data/share/agents-agora/agora-plugin/core
+copying agora-plugin/core/hook.ts -> build/bdist.linux-x86_64/wheel/agents_agora-1.0.0.data/data/share/agents-agora/agora-plugin/core
+copying agora-plugin/core/inject.ts -> build/bdist.linux-x86_64/wheel/agents_agora-1.0.0.data/data/share/agents-agora/agora-plugin/core
+copying agora-plugin/core/lift.ts -> build/bdist.linux-x86_64/wheel/agents_agora-1.0.0.data/data/share/agents-agora/agora-plugin/core
+creating build/bdist.linux-x86_64/wheel/agents_agora-1.0.0.data/data/share/agents-agora/agora-plugin/tests
+copying agora-plugin/tests/httpstub.ts -> build/bdist.linux-x86_64/wheel/agents_agora-1.0.0.data/data/share/agents-agora/agora-plugin/tests
+creating build/bdist.linux-x86_64/wheel/agents_agora-1.0.0.data/data/share/agents-agora/dsh-shim
+copying dsh-shim/agora-shim.ts -> build/bdist.linux-x86_64/wheel/agents_agora-1.0.0.data/data/share/agents-agora/dsh-shim
+copying dsh-shim/cordis.worker.yml -> build/bdist.linux-x86_64/wheel/agents_agora-1.0.0.data/data/share/agents-agora/dsh-shim
+creating build/bdist.linux-x86_64/wheel/agents_agora-1.0.0.data/data/share/agents-agora/pi-shim
+copying pi-shim/agora-pi-shim.ts -> build/bdist.linux-x86_64/wheel/agents_agora-1.0.0.data/data/share/agents-agora/pi-shim
+copying pi-shim/pi-shim-core.ts -> build/bdist.linux-x86_64/wheel/agents_agora-1.0.0.data/data/share/agents-agora/pi-shim
+creating build/bdist.linux-x86_64/wheel/agents_agora-1.0.0.data/data/share/agents-agora/skills/agora-dispatch
+copying skills/agora-dispatch/SKILL.md -> build/bdist.linux-x86_64/wheel/agents_agora-1.0.0.data/data/share/agents-agora/skills/agora-dispatch
+creating build/bdist.linux-x86_64/wheel/agents_agora-1.0.0.data/data/share/agents-agora/skills/agora-dispatch-gate
+copying skills/agora-dispatch-gate/SKILL.md -> build/bdist.linux-x86_64/wheel/agents_agora-1.0.0.data/data/share/agents-agora/skills/agora-dispatch-gate
+creating build/bdist.linux-x86_64/wheel/agents_agora-1.0.0.data/data/share/agents-agora/skills/agora-ops
+copying skills/agora-ops/SKILL.md -> build/bdist.linux-x86_64/wheel/agents_agora-1.0.0.data/data/share/agents-agora/skills/agora-ops
+running install_egg_info
+Copying agents_agora.egg-info to build/bdist.linux-x86_64/wheel/./agents_agora-1.0.0-py3.12.egg-info
+running install_scripts
+creating build/bdist.linux-x86_64/wheel/agents_agora-1.0.0.dist-info/WHEEL
+creating '/tmp/opencode/f416.cviH1o/dist/.tmp-p9jretj_/agents_agora-1.0.0-py3-none-any.whl' and adding 'build/bdist.linux-x86_64/wheel' to it
+adding 'agora_mcp.py'
+adding 'agora_mcp_v4.py'
+adding 'board_tui.py'
+adding 'agents_agora-1.0.0.data/data/share/agents-agora/agora'
+adding 'agents_agora-1.0.0.data/data/share/agents-agora/install.sh'
+adding 'agents_agora-1.0.0.data/data/share/agents-agora/uninstall.sh'
+adding 'agents_agora-1.0.0.data/data/share/agents-agora/agora-plugin/index.ts'
+adding 'agents_agora-1.0.0.data/data/share/agents-agora/agora-plugin/scope.ts'
+adding 'agents_agora-1.0.0.data/data/share/agents-agora/agora-plugin/core/audit.ts'
+adding 'agents_agora-1.0.0.data/data/share/agents-agora/agora-plugin/core/cred.ts'
+adding 'agents_agora-1.0.0.data/data/share/agents-agora/agora-plugin/core/danger.ts'
+adding 'agents_agora-1.0.0.data/data/share/agents-agora/agora-plugin/core/envPath.ts'
+adding 'agents_agora-1.0.0.data/data/share/agents-agora/agora-plugin/core/hook.ts'
+adding 'agents_agora-1.0.0.data/data/share/agents-agora/agora-plugin/core/inject.ts'
+adding 'agents_agora-1.0.0.data/data/share/agents-agora/agora-plugin/core/lift.ts'
+adding 'agents_agora-1.0.0.data/data/share/agents-agora/agora-plugin/tests/httpstub.ts'
+adding 'agents_agora-1.0.0.data/data/share/agents-agora/dsh-shim/agora-shim.ts'
+adding 'agents_agora-1.0.0.data/data/share/agents-agora/dsh-shim/cordis.worker.yml'
+adding 'agents_agora-1.0.0.data/data/share/agents-agora/pi-shim/agora-pi-shim.ts'
+adding 'agents_agora-1.0.0.data/data/share/agents-agora/pi-shim/pi-shim-core.ts'
+adding 'agents_agora-1.0.0.data/data/share/agents-agora/scripts/agora-checkup.py'
+adding 'agents_agora-1.0.0.data/data/share/agents-agora/skills/agora-dispatch/SKILL.md'
+adding 'agents_agora-1.0.0.data/data/share/agents-agora/skills/agora-dispatch-gate/SKILL.md'
+adding 'agents_agora-1.0.0.data/data/share/agents-agora/skills/agora-ops/SKILL.md'
+adding 'agents_agora-1.0.0.dist-info/licenses/LICENSE'
+adding 'agorad/__init__.py'
+adding 'agorad/adapter.py'
+adding 'agorad/approvalsvc.py'
+adding 'agorad/authsvc.py'
+adding 'agorad/client_v4.py'
+adding 'agorad/compose.py'
+adding 'agorad/compose_v4.py'
+adding 'agorad/contracts.py'
+adding 'agorad/cutover.py'
+adding 'agorad/domain.py'
+adding 'agorad/gatedelivery.py'
+adding 'agorad/gateverify.py'
+adding 'agorad/gitcutover.py'
+adding 'agorad/gitstore.py'
+adding 'agorad/healthsvc.py'
+adding 'agorad/installer.py'
+adding 'agorad/ledger_history.py'
+adding 'agorad/ledger_view.py'
+adding 'agorad/mail.py'
+adding 'agorad/main.py'
+adding 'agorad/messaging.py'
+adding 'agorad/serverv3.py'
+adding 'agorad/serverv4.py'
+adding 'agorad/tasksvc.py'
+adding 'agorad/timersvc.py'
+adding 'agorad/uninstaller.py'
+adding 'agorad/verify_hygiene.py'
+adding 'agorad/access/__init__.py'
+adding 'agorad/access/anchors.py'
+adding 'agorad/access/completion_gate.py'
+adding 'agorad/access/completion_host.py'
+adding 'agorad/access/credential_files_v4.py'
+adding 'agorad/access/dsh.py'
+adding 'agorad/access/effect_runner.py'
+adding 'agorad/access/env_reclaim.py'
+adding 'agorad/access/gate_resources.py'
+adding 'agorad/access/gitlock.py'
+adding 'agorad/access/gitx.py'
+adding 'agorad/access/oc.py'
+adding 'agorad/access/pages.py'
+adding 'agorad/access/pi.py'
+adding 'agorad/access/worker_home.py'
+adding 'agorad/access/wtscan.py'
+adding 'agorad/api/__init__.py'
+adding 'agorad/api/catalog.py'
+adding 'agorad/api/envelope.py'
+adding 'agorad/api/errors.py'
+adding 'agorad/application/__init__.py'
+adding 'agorad/application/approval.py'
+adding 'agorad/application/artifact.py'
+adding 'agorad/application/event.py'
+adding 'agorad/application/identity.py'
+adding 'agorad/application/ledger.py'
+adding 'agorad/application/mailbox.py'
+adding 'agorad/application/operation.py'
+adding 'agorad/application/plan.py'
+adding 'agorad/application/read_model.py'
+adding 'agorad/application/repo.py'
+adding 'agorad/application/review.py'
+adding 'agorad/application/system.py'
+adding 'agorad/application/task.py'
+adding 'agorad/application/task_projection.py'
+adding 'agorad/application/timer.py'
+adding 'agorad/application/wiki.py'
+adding 'agorad/application/workflow.py'
+adding 'agorad/model/__init__.py'
+adding 'agorad/model/approval.py'
+adding 'agorad/model/artifact.py'
+adding 'agorad/model/event.py'
+adding 'agorad/model/identity.py'
+adding 'agorad/model/message.py'
+adding 'agorad/model/plan.py'
+adding 'agorad/model/repo.py'
+adding 'agorad/model/review.py'
+adding 'agorad/model/system.py'
+adding 'agorad/model/task.py'
+adding 'agorad/model/timer.py'
+adding 'agorad/model/wiki.py'
+adding 'agorad/model/workflow.py'
+adding 'agorad/transport/http_v4.py'
+adding 'agorad/workflows/__init__.py'
+adding 'agorad/workflows/approval.py'
+adding 'agorad/workflows/completion.py'
+adding 'agorad/workflows/dispatch.py'
+adding 'agorad/workflows/executor.py'
+adding 'agorad/workflows/recovery.py'
+adding 'agorad/workflows/registry.py'
+adding 'agorad/workflows/response.py'
+adding 'agorad/workflows/timer.py'
+adding 'agents_agora-1.0.0.dist-info/METADATA'
+adding 'agents_agora-1.0.0.dist-info/WHEEL'
+adding 'agents_agora-1.0.0.dist-info/entry_points.txt'
+adding 'agents_agora-1.0.0.dist-info/top_level.txt'
+adding 'agents_agora-1.0.0.dist-info/RECORD'
+removing build/bdist.linux-x86_64/wheel
+Successfully built agents_agora-1.0.0-py3-none-any.whl
+build: /tmp/opencode/f416.cviH1o/dist/agents_agora-1.0.0-py3-none-any.whl
+wheel: 119 文件 RECORD 全件在位（agorad 89 py）
+creating virtual environment...
+creating shared libraries...
+upgrading shared libraries...
+determining package name from '/tmp/opencode/f416.cviH1o/dist/agents_agora-1.0.0-py3-none-any.whl'...
+creating virtual environment...
+installing agents-agora from spec '/tmp/opencode/f416.cviH1o/dist/agents_agora-1.0.0-py3-none-any.whl'...
+done! ✨ 🌟 ✨
+  installed package agents-agora 1.0.0, installed using Python 3.12.3
+  These apps are now globally available
+    - agora-board
+    - agora-install
+    - agora-mcp
+    - agora-uninstall
+    - agorad
+install: agorad 已在运行——复用既有实例与 root.json
+install: 完成（/tmp/opencode/f416.cviH1o/agora）
+install: 更新＝pipx upgrade agents-agora 后重跑 agora-install
+install: 启用域名册 /tmp/opencode/f416.cviH1o/agora/.agora/inactive-repos（空＝全启用；仓根路径一行一个，新会话生效）
+install: 更新＝git pull 后重跑本脚本（插件与 agorad 载荷是拷贝不是引用，不重跑不生效）
+install: lift 失败可重启会话或等 doctor；工具拒因携 resetLift 恢复指引
+catalog: actions=69 tools=69 集合相等 version=1.0.0
+lifecycle: dispatched v2
+lifecycle: ag-a7a2140ed351 closed v5 verify_only meta=['verify_env', 'verify_integration']
+creating virtual environment...
+determining package name from '/tmp/opencode/f416.cviH1o/dist/agents_agora-1.0.0-py3-none-any.whl'...
+creating virtual environment...
+installing agents-agora from spec '/tmp/opencode/f416.cviH1o/dist/agents_agora-1.0.0-py3-none-any.whl'...
+done! ✨ 🌟 ✨
+Installing to existing venv 'agents-agora'
+  installed package agents-agora 1.0.0, installed using Python 3.12.3
+  These apps are now globally available
+    - agora-board
+    - agora-install
+    - agora-mcp
+    - agora-uninstall
+    - agorad
+install: agorad 已在运行——复用既有实例与 root.json
+install: 完成（/tmp/opencode/f416.cviH1o/agora）
+install: 更新＝pipx upgrade agents-agora 后重跑 agora-install
+install: 启用域名册 /tmp/opencode/f416.cviH1o/agora/.agora/inactive-repos（空＝全启用；仓根路径一行一个，新会话生效）
+install: 更新＝git pull 后重跑本脚本（插件与 agorad 载荷是拷贝不是引用，不重跑不生效）
+install: lift 失败可重启会话或等 doctor；工具拒因携 resetLift 恢复指引
+payload: 哈希一致；finding: dsh.py payload_root() 解析到 site-packages，而 shim 打包在 share/agents-agora（挂载位不解析）——不一致为 finding，不判 fail
+coldstart: pid 1339106→1339912 serverInfo=agora-mcp-v4 tools=69
+proc-audit[upgrade]: 夹具 agora 进程 1 个全部干净
+uninstall: 完成（/tmp/opencode/f416.cviH1o/agora）——home 保留（root.json/worker-home 等用户数据随 home）；不回收任务 env、不停 worker 容器（回收器职责）
+uninstall: 足迹净＋注册摘＋指针移＋单元删＋home 保留＋锁空
+revival: 等待探测后零复活零残留；unverified 清单已记录
+proc-audit[final]: 夹具 agora 进程 0 个全部干净
+sentinel(after): agorad.path=2d8e7b9d920d559922138ceceb5687568beb96ecda45ee2ce8f55dd190344ee4;agorad.service=dbe0bf7d6b2760c54e90e2125b094d63533c0ace867ce7bfcbdf112e238dc4b1;active:inactive;enabled:disabled;active:failed;enabled:disabled;
+clean-env: PASS（全腿实跑，未验证腿已如实记录）

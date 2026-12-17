@@ -5,8 +5,7 @@
 # 安全约束（高于其余一切）：安装器/卸载器只在夹具内运行（临时 HOME、AGORA_HOME、
 # XDG_*、PIPX_HOME/PIPX_BIN_DIR、PATH 以 shim 目录开头）；AGORA_UNINSTALL_CONFIRM
 # 只取夹具 home 的 realpath；零 systemctl 写操作（唯一裸 systemctl 面＝只读真机哨兵）；
-# 不碰生产 AGORA_HOME、用户 ~/.agora-home 指针、opencode.json、~/.local/bin 与真实 pipx
-# 目录；真机哨兵（首尾只读快照全等）失败即本 harness 失败。
+# 不碰生产面（AGORA_HOME/指针/opencode.json/~/.local/bin/真实 pipx）；哨兵失败即 harness 失败。
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 REPO="$PWD"
@@ -17,7 +16,7 @@ STAMP="$(date -u +%Y%m%dT%H%M%SZ)"
 OUT="$REPO/tests/release/out/$STAMP"
 mkdir -p "$OUT"
 export AGORA_RELEASE_OUT="$OUT"
-# ---- 真机哨兵（只读）：真 HOME 单元 sha256＋两单元 is-active/is-enabled ----
+# ---- 真机哨兵（只读）：真 HOME 两单元 sha256＋is-active/is-enabled ----
 sent_unit_state() {
   local d="$REAL_HOME/.config/systemd/user" out="" u
   for u in agorad.path agorad.service; do
@@ -34,8 +33,6 @@ sent_unit_state() {
   fi
   printf '%s\n' "$out"
 }
-SENT_BEFORE="$(sent_unit_state)"
-echo "sentinel(before): $SENT_BEFORE"
 probe_need() {  # 契约 1：能力探针——缺件响亮 exit 1＋确切安装命令，如实报 UNVERIFIED
   if ! command -v "$1" >/dev/null 2>&1; then
     echo "UNVERIFIED: 缺 $1——本次运行如实报未验证。安装命令: $2"
@@ -44,35 +41,35 @@ probe_need() {  # 契约 1：能力探针——缺件响亮 exit 1＋确切安�
 }
 main() {
   set -e  # 子壳继承外层 set +e——main 内部恢复 errexit（失败即中止并走自清）
+  SENT_BEFORE="$(sent_unit_state)"  # 首拍入归档（管道只收 main 输出——评审 R1）
+  echo "sentinel(before): $SENT_BEFORE"
   probe_need pipx "sudo apt install pipx（或 pip install --user pipx）"
   probe_need pip "sudo apt install python3-pip"
   probe_need git "sudo apt install git"
   probe_need opencode "curl -fsSL https://opencode.ai/install | bash"
-  if ! python3 -m ensurepip --version >/dev/null 2>&1; then
-    echo "UNVERIFIED: python3 -m ensurepip 不可用——安装命令: sudo apt install python3-venv"
-    exit 1
-  fi
+  python3 -m ensurepip --version >/dev/null 2>&1 || { echo "UNVERIFIED: python3 -m ensurepip 不可用——安装命令: sudo apt install python3-venv"; exit 1; }
   echo "probe: pipx=$(pipx --version 2>/dev/null | cut -d, -f1) pip=$(pip --version | cut -d' ' -f2) git=$(git --version | cut -d' ' -f3) opencode=$(command -v opencode) ensurepip=$(python3 -m ensurepip --version 2>&1 | awk '{print $2}')"
   # ---- 夹具（安全约束：一切安装/卸载只在此夹具内）----
   FIX="$(mktemp -d /tmp/opencode/f416.XXXXXX)"
   export AGORA_RELEASE_FIX="$FIX"
   STUB_PID=""
   teardown() {
-    local p
-    p="$(python3 -c 'import json,os;print(json.load(open(os.path.join(os.environ["AGORA_HOME"],".agora","service.json")))["pid"])' 2>/dev/null || true)"
-    [ -n "${p:-}" ] && kill "$p" 2>/dev/null || true  # 只杀夹具 service.json 记录的 pid
+    # 只杀夹具进程：cmdline 含本夹具唯一 mktemp 路径才发信号（防 pid 复用误伤——评审 R1）
+    for d in /proc/[0-9]*; do
+      tr '\0' ' ' < "$d/cmdline" 2>/dev/null | grep -qF "$FIX" \
+        && kill "${d#/proc/}" 2>/dev/null || true
+    done
     [ -n "${STUB_PID:-}" ] && kill "$STUB_PID" 2>/dev/null || true
     chmod -R u+w "$FIX" 2>/dev/null || true
     rm -rf "$FIX"
     return 0
   }
   trap teardown EXIT
+  trap 'teardown; exit 130' INT TERM  # EXIT trap 不覆盖信号（评审 R1）
   unset AGORA_OC_URL AGORA_OC_PASSWORD AGORA_PORT AGORAD_URL AGORAD_SCRIPT AGORA_PKG_ROOT AGORA_AGORAD_SRC AGORA_MCP_V4_NO_COLD_START PIPX_HOME PIPX_BIN_DIR || true
   export HOME="$FIX/home" AGORA_HOME="$FIX/agora"
-  export XDG_STATE_HOME="$FIX/home/.local/state"
-  export XDG_CONFIG_HOME="$FIX/home/.config"
-  export XDG_CACHE_HOME="$FIX/home/.cache"
-  export XDG_DATA_HOME="$FIX/home/.local/share"
+  export XDG_STATE_HOME="$FIX/home/.local/state" XDG_CONFIG_HOME="$FIX/home/.config"
+  export XDG_CACHE_HOME="$FIX/home/.cache" XDG_DATA_HOME="$FIX/home/.local/share"
   export PIPX_HOME="$FIX/pipx" PIPX_BIN_DIR="$FIX/pipxbin"
   export GIT_CONFIG_GLOBAL="$FIX/gitconfig" GIT_CONFIG_SYSTEM="$FIX/gitconfig"
   mkdir -p "$HOME" "$AGORA_HOME" "$PIPX_BIN_DIR" "$XDG_STATE_HOME/opencode" "$XDG_CONFIG_HOME" "$XDG_CACHE_HOME" "$XDG_DATA_HOME"
@@ -121,7 +118,7 @@ SHIMEOF
   STUB_PID=$!
   for _ in {1..50}; do [ -s "$FIX/stub.port" ] && break; sleep 0.1; done
   STUB_PORT="$(head -1 "$FIX/stub.port")"
-  [ -n "$STUB_PORT" ] || { echo "stub 未就绪"; exit 1; }
+  [[ "$STUB_PORT" =~ ^[0-9]+$ ]] || { echo "UNVERIFIED: stub 端口串异常（stub 启动失败或告警混入端口文件）"; exit 1; }
   printf '{"url":"http://127.0.0.1:%s"}\n' "$STUB_PORT" > "$XDG_STATE_HOME/opencode/service.json"
   # ---- 契约 2 构建面：专用 venv（无 pip）＋pip --python 注入构建链＋no-isolation ----
   BV="$FIX/venv-build"; DIST="$FIX/dist"
@@ -140,7 +137,6 @@ SHIMEOF
     || { echo "install 后无 service.json/root.json（daemon 未拉起）——fail-loud"; exit 1; }
   python3 -c 'import json,os; d=json.load(open(os.path.join(os.environ["AGORA_HOME"],".agora","service.json"))); assert d["backend"]=="v4" and len(d)==7, d'
   python3 -c 'import json,os; ocj=json.load(open(os.path.join(os.environ["HOME"],".config/opencode/opencode.json"))); assert ocj["mcp"]["agora"]["command"]==["agora-mcp"], ocj["mcp"]["agora"]'
-  echo "install: v4 service.json 七键＋root.json＋MCP 注册在位"
   python3 tests/release/clean_env_verify.py catalog "$WHEEL"
   # ---- 契约 6 verify_only 全链：夹具内临时真实 git 仓为任务项目 ----
   PROJ="$FIX/proj/myrepo"; mkdir -p "$PROJ"
@@ -154,22 +150,21 @@ SHIMEOF
   pipx install --force "$WHEEL"
   agora-install
   python3 tests/release/clean_env_verify.py payload
-  kill "$OLD_PID"
+  kill "$OLD_PID" 2>/dev/null || true  # 已自灭不中止（评审 R1）
   for _ in {1..50}; do kill -0 "$OLD_PID" 2>/dev/null || break; sleep 0.1; done
-  kill -0 "$OLD_PID" 2>/dev/null && { echo "旧 daemon $OLD_PID 未退"; exit 1; } || true
-  echo "upgrade: 旧 daemon $OLD_PID 已停"
+  kill -0 "$OLD_PID" 2>/dev/null && { echo "UNVERIFIED: 旧 daemon $OLD_PID 未退"; exit 1; } || true
   python3 tests/release/clean_env_verify.py catalog "$WHEEL" "$OLD_PID"
-  python3 tests/release/clean_env_verify.py procaudit
+  python3 tests/release/clean_env_verify.py procaudit upgrade
   # ---- 契约 9 卸载腿：确认闸取夹具 home 的 realpath（绝不为真实 home 设置）----
   DAEMON_PORT="$(python3 -c 'import json,os;print(json.load(open(os.path.join(os.environ["AGORA_HOME"],".agora","service.json")))["port"])')"
   AGORA_UNINSTALL_CONFIRM="$(realpath "$AGORA_HOME")" agora-uninstall </dev/null
   python3 tests/release/clean_env_verify.py uninstalled "$DAEMON_PORT"
-  python3 tests/release/clean_env_verify.py procaudit
+  python3 tests/release/clean_env_verify.py procaudit final
   # ---- 真机哨兵（尾）：首尾全等＋真 HOME 零新增 agorad.* 单元 ----
   SENT_AFTER="$(sent_unit_state)"
   echo "sentinel(after): $SENT_AFTER"
   [ "$SENT_AFTER" = "$SENT_BEFORE" ] || { echo "UNVERIFIED: 哨兵漂移——真机单元状态被触碰"; exit 1; }
-  python3 -c 'import json,os;p=os.environ["AGORA_RELEASE_OUT"]+"/records.json";d=json.load(open(p));d["sentinel"]="before==after（真机单元只读快照全等，真 HOME 零新增 agorad.* 单元文件）";json.dump(d,open(p,"w"),ensure_ascii=False,indent=1)'
+  python3 -c 'import json,os;p=os.environ["AGORA_RELEASE_OUT"]+"/records.json";d=json.load(open(p));d["sentinel"]="before==after（真 HOME 两单元 sha256/is-active/is-enabled 只读快照逐值全等）";open(p,"w").write(json.dumps(d,ensure_ascii=False,indent=1)+"\n")'
   echo "clean-env: PASS（全腿实跑，未验证腿已如实记录）"
 }
 sanitize() { sed -e "s|$REAL_HOME|<real-home>|g" -e "s|$REAL_USER|<user>|g"; }
@@ -180,9 +175,10 @@ set -e
 if [ "$RC" -ne 0 ]; then
   rm -rf "$OUT"; echo "clean-env: FAIL（rc=$RC）——中间失败不归档，本次 out 目录已清"; exit "$RC"
 fi
-# 归档终检：牌值/Bearer/密钥形字符串与真 home/用户名零残留
-if grep -qE 'AGORA_ROOT_TOKEN|Bearer [A-Za-z0-9]|sk-[A-Za-z0-9]{20}' "$OUT/run.log" \
-   || grep -qF "$REAL_HOME" "$OUT/run.log" || grep -qF "$REAL_USER" "$OUT/run.log"; then
+# 归档终检（run.log＋records.json 双文件——评审 R1）：牌值/Bearer/密钥形与真 home/用户名零残留
+if grep -qE 'AGORA_ROOT_TOKEN|Bearer [A-Za-z0-9]|sk-[A-Za-z0-9]{20}' "$OUT/run.log" "$OUT/records.json" \
+   || grep -qF "$REAL_HOME" "$OUT/run.log" "$OUT/records.json" \
+   || grep -qF "$REAL_USER" "$OUT/run.log" "$OUT/records.json"; then
   echo "归档终检失败：敏感串残留——删归档并以失败退出"
   rm -rf "$OUT"
   exit 1
