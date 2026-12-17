@@ -232,6 +232,15 @@ class TestSpawnLedgerWiring(unittest.TestCase):
     .spawns 是同一 _Spawns 实例。钉它，不改它。"""
 
     def test_main_wires_one_ledger_to_gitx_and_stack(self):  # Req: F419
+        import signal
+
+        from agorad import main as main_mod
+        prior = {s: signal.getsignal(s)
+                 for s in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)}
+        # main() 装进程级 handler＋定格 _HOME（评审环 R1 B册 warning）：
+        # 测试进程不留全局污染——handler 复原、_HOME 复位
+        self.addCleanup(lambda: [signal.signal(s, prior[s]) for s in prior])
+        self.addCleanup(setattr, main_mod, "_HOME", main_mod._HOME)
         home = tempfile.mkdtemp(prefix="agora-spawn-pin-")
         self.addCleanup(shutil.rmtree, home, True)
         with mock.patch.dict(os.environ,
