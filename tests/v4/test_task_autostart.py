@@ -96,3 +96,22 @@ class TestAutostart(_HttpBase):
                          ("running", ver + 1))  # 二笔零增版
         self.assertIsNone(self.store.get_operation(
             pid, "task_start", f"autostart-{tid}-v{ver + 1}"))  # 无幻审计
+
+    def test_worker_task_update_triggers_then_rejected(self):  # ⑦ 评审补
+        """触发先于 handler 校验：worker task.update 白名单命中即开工
+        （恰增一版＋审计一条），patch 本身被字段态闸拒（worker 仅 todo
+        态可改 title/goal——dispatched/running 下 task.update 对 worker
+        实为仅触发路径，任何 patch 恒拒）。"""
+        tid, ver, pid, tok = self._dispatched()
+        st, env = self._action("task", "update",
+                               {"task_id": tid, "patch": {"title": "w"},
+                                "expected_version": ver},
+                               token=tok, session="ses-w1",
+                               operation_id="op-as7")
+        self.assertEqual((st, env["error"]["code"]),
+                         (400, "invalid_argument"), env)
+        row = self.store.get_task_v4(tid)
+        self.assertEqual((row["state"], row["version"]),
+                         ("running", ver + 1))  # 拒写但开工已生效
+        self.assertIsNotNone(self.store.get_operation(
+            pid, "task_start", f"autostart-{tid}-v{ver}"))  # 审计同条
