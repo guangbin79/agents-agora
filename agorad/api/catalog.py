@@ -191,7 +191,7 @@ def render_identity_markdown(catalog_document: dict) -> str:
     return "\n".join(lines) + "\n"
 
 
-_TASK_STATES = """- 状态机：todo→dispatched→running→done→verify_failed/reopened/blocked→merged→closed，cancelled 终态无出边；task.start 仅派任 worker，自 dispatched/verify_failed/reopened 起步（running 同目标幂等零副作用），其余起始态 409 state_conflict。
+_TASK_STATES = """- 状态机：todo→dispatched→running→done→verify_failed/reopened/blocked→merged→closed，cancelled 终态无出边；task.start 仅派任 worker，自 dispatched/verify_failed/reopened 起步（running 同目标幂等零副作用），其余起始态 409 state_conflict；服务端在派任 worker 首笔任务写时自动完成 dispatched→running，显式 start 保留幂等。
 - task.cancel：root/owner；worker 忙须 force=true 破闸；done 且验证门内置 cancel_state=queued（排队直构不迁移状态）；merged/closed 恒拒（409）；已 cancelled 重复取消幂等 200 不增版。
 - 可见性（owner 语义）：root 全量；dispatcher own＋parent/after 后代闭包；worker assignee=self 或直接 owner；越权 403，任务/版本缺席 404。
 - 嵌套创建（worker）：正例恰 goal＋execution.parent_task_id＋verify.cmd——model/project_dir/harness/group/delivery 与 verify.review_cmd/verify_base_exempt 自父任务继承，显式覆盖一律 403；staff（root/dispatcher）可用 goal/title/execution/verify/delivery/group 全键。

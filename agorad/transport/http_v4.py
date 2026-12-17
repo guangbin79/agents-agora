@@ -530,6 +530,13 @@ def _require_root(auth):
     return auth
 
 
+# Req: F425——派任 worker 首笔任务写自动开工的白名单（带 task_id 写动作）
+_AUTOSTART_ACTIONS = frozenset({
+    ("task", "update"), ("message", "create"),
+    ("timer", "create"), ("approval", "create"),
+})
+
+
 class IdentityHttpV4:
     """API v4 身份面应用芯：catalog 注册＋信封分派（传输无关）。"""
 
@@ -568,6 +575,7 @@ class IdentityHttpV4:
                                message="_token/_sid 不得混入业务 params")
             auth = (self._service.authenticate(token, session_id)
                     if token else None)
+            self._autostart(resource, action, auth, req.params)
             return 200, success(req.request_id,
                                 handler(spec, auth, req, token, session_id))
         except SecretFileError as err:  # pointer 闸（缺/坏/过期/越白名单）
@@ -580,6 +588,32 @@ class IdentityHttpV4:
             return err2.http_status, failure(err2, request_id)
 
     # ---- 动作处理器（签名统一：spec/auth/req/token/session_id） ----
+
+    def _autostart(self, resource, action, auth, params):
+        """派任 worker 首笔任务写自动开工（Req: F425）：鉴权后、handler
+        前触发；白名单写动作带 task_id 且行在案、调用者为派任 worker、
+        任务处 dispatched 才试 TaskService.start——确定性 operation_id
+        autostart-<id>-v<版本> 重放幂等；ApiError（权限拒/窗内漂移）吞
+        掉，原调用照常走自己的闸；纯读与 task.start/cancel 本身不触发。"""
+        if (resource, action) not in _AUTOSTART_ACTIONS:
+            return
+        if auth is None or auth.get("role") != "worker":
+            return
+        task_id = params.get("task_id")
+        if not isinstance(task_id, str) or not task_id:
+            return
+        row = self._store.get_task_v4(task_id)
+        if (row is None
+                or row.get("assignee_principal_id") != auth["principal_id"]
+                or row.get("state") != TaskState.DISPATCHED.value):
+            return
+        try:  # 复用显式开工全套闸（权限/CAS/幂等账）；败而不拦原调用
+            self._task.start(auth["principal_id"], auth["role"], task_id,
+                             expected_version=row["version"],
+                             operation_id=f"autostart-{task_id}"
+                                          f"-v{row['version']}")
+        except ApiError:
+            pass
 
     def _h_credential_issue(self, spec, auth, req, token, session_id):
         actor = _require_root(auth)
