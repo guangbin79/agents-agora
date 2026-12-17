@@ -80,69 +80,14 @@ class TestLayering(unittest.TestCase):
                                 "agorad.serverv4", "agorad.gateverify",
                                 "agorad.gitstore"])  # Req: F380——恒 v4 装配（compose_v4/serverv4/gateverify＝组合根/传输/产物 sink；gitstore＝StorageError 拒开族收口）
 
-    def test_contracts_stdlib_only(self):  # Req: F163——v3 Contract Catalog 仅 stdlib
-        assert_only("agorad/contracts.py", may_import=[])
-
     def test_v3_domain_stdlib_only(self):  # Req: F164——domain 层仅 stdlib
         assert_only("agorad/domain.py")
 
-    def test_v3_messaging_layer(self):  # Req: F134——messaging 仅 stdlib＋domain＋mail（F207 终态邮件人话渲染纯函数复用；OC/仓库/导出经 Protocol 注入，不 import access/gitstore）
-        assert_only("agorad/messaging.py",
-                    may_import=["agorad.domain", "agorad.mail"])
-
-    def test_v3_mail_layer(self):  # Req: F207——邮件面 v3 新家仅 stdlib＋domain（send_email 外呼＋F171 人话渲染纯函数；禁 import v2 core 面——已删，邮件功能不静默消失，分层守卫锁死）
-        assert_only("agorad/mail.py", may_import=["agorad.domain"])
-
-    def test_v3_verify_hygiene_layer(self):  # Req: F212——F99/F123 检查器 v3 新家仅 stdlib（禁 import v2 core 面——已删，v3 栈不随删除断链，分层守卫锁死）
-        assert_only("agorad/verify_hygiene.py")
-
-    def test_v3_tasksvc_layer(self):  # Req: F135——task 服务仅 stdlib＋domain＋contracts（仓库/gitx/oc/Notifier 全 Protocol 注入，不 import access/storage；SQL 圈禁由 test_sql_confined_to_storage 自动覆盖）
-        assert_only("agorad/tasksvc.py",
-                    may_import=["agorad.domain", "agorad.contracts"])
-
-    def test_v3_timersvc_layer(self):  # Req: F145——timer 服务仅 stdlib＋domain＋contracts（仓库/Notifier 全 Protocol 注入，不 import access/storage；SQL 圈禁由 test_sql_confined_to_storage 自动覆盖）
-        assert_only("agorad/timersvc.py",
-                    may_import=["agorad.domain", "agorad.contracts"])
-
-    def test_v3_approvalsvc_layer(self):  # Req: F210——approval 服务仅 stdlib＋domain＋contracts（仓库/Notifier 全 Protocol 注入，不 import access/storage；SQL 圈禁由 test_sql_confined_to_storage 自动覆盖）
-        assert_only("agorad/approvalsvc.py",
-                    may_import=["agorad.domain", "agorad.contracts"])
-
-    def test_v3_gateverify_layer(self):  # Req: F136——verify/review 门执行体仅 stdlib＋domain＋contracts（仓库/gitx/runner/锚/产物/Notifier/streak 全 Protocol 注入，不 import access/storage；SQL 圈禁由 test_sql_confined_to_storage 自动覆盖）
-        assert_only("agorad/gateverify.py",
-                    may_import=["agorad.domain", "agorad.contracts"])
-
-    def test_v3_gatedelivery_layer(self):  # Req: F137——交付执行体仅 stdlib＋domain＋contracts＋gateverify 基类（gitx 交付面/交付锁/名册全 Protocol 注入，不 import access/storage；SQL 圈禁由 test_sql_confined_to_storage 自动覆盖）
-        assert_only("agorad/gatedelivery.py",
-                    may_import=["agorad.domain", "agorad.contracts",
-                                "agorad.gateverify"])
-
-    def test_v3_authsvc_layer(self):  # Req: F138——auth 服务仅 stdlib＋domain＋contracts（仓库/oc 探测全 Protocol 注入，不 import access/storage；SQL 圈禁由 test_sql_confined_to_storage 自动覆盖）
-        assert_only("agorad/authsvc.py",
-                    may_import=["agorad.domain", "agorad.contracts"])
-
-    def test_v3_healthsvc_layer(self):  # Req: F138——health 服务仅 stdlib＋domain（仓库/oc/gitx/Notifier/recover 钩全 Protocol 注入，不 import access/storage；SQL 圈禁由 test_sql_confined_to_storage 自动覆盖）
-        assert_only("agorad/healthsvc.py", may_import=["agorad.domain"])
+    def test_v3_gateverify_layer(self):  # Req: F136/F420——gateverify 收缩后仅产物 sink＋ContractError（仅 stdlib＋domain）
+        assert_only("agorad/gateverify.py", may_import=["agorad.domain"])
 
     def test_v3_cutover_layer(self):  # Req: F140/F218——切换/导出共用面仅 stdlib（派生件格式/原子写/互换原语；git 侧动词归 gitcutover）
         assert_only("agorad/cutover.py", may_import=[])
-
-    def test_v3_adapter_layer(self):  # Req: F141——v2 适配层仅 stdlib＋domain＋contracts（纯数据面翻译：请求/响应/错误/时间向，不 import storage/access；盘面/活性/探测经参数注入归 T13a 装配；SQL 圈禁由 test_sql_confined_to_storage 自动覆盖）
-        assert_only("agorad/adapter.py",
-                    may_import=["agorad.domain", "agorad.contracts"])
-
-    def test_v3_compose_layer(self):  # Req: F142——v3 装配层（§1 main 唯一装配的 v3 对应件）：services＋access＋cutover 导出器全可入；oc/gitx/runner/anchors 经构造注入（Protocol 面，本模块不构造真件）；Req: F218——后端恒 git（gitstore 直接入册，v2 core/storage 源面已删）；Req: F207——邮件外呼 send_email 装配面可入（email.json 在案即接线）
-        assert_only("agorad/compose.py",
-                    may_import=["agorad.domain", "agorad.contracts",
-                                "agorad.access",
-                                "agorad.cutover", "agorad.tasksvc",
-                                "agorad.messaging", "agorad.authsvc",
-                                "agorad.healthsvc", "agorad.gateverify",
-                                "agorad.gatedelivery", "agorad.timersvc",
-                                "agorad.approvalsvc", "agorad.gitstore",
-                                "agorad.mail",
-                                "agorad.verify_hygiene",
-                                "agorad.ledger_view"])  # Req: F212 搬家新家入册；Req: F215 视图装配入册
 
     def test_v4_compose_layer(self):  # Req: F379——v4 装配层（组合根）：仅 access/application/workflows/gitstore/transport（禁 agorad.compose——AGORA_GATE_MAX_CONCURRENT 旋钮单源平移在 compose_v4，v3 删除后归一）；ApiError 经 transport 面取（禁直 import agorad.api）
         assert_only("agorad/compose_v4.py",
@@ -150,23 +95,11 @@ class TestLayering(unittest.TestCase):
                                 "agorad.workflows", "agorad.gitstore",
                                 "agorad.transport"])
 
-    def test_v3_serverv3_layer(self):  # Req: F142——v3 传输层仅 contracts/adapter/domain＋application 服务（不 import storage/access——存储经 V3Stack 注入；board/doctor/消息形状经 adapter 翻译）；SQL 圈禁由 test_sql_confined_to_storage 自动覆盖
-        assert_only("agorad/serverv3.py",
-                    may_import=["agorad.domain", "agorad.contracts",
-                                "agorad.adapter", "agorad.tasksvc",
-                                "agorad.messaging", "agorad.authsvc",
-                                "agorad.healthsvc", "agorad.gateverify",
-                                "agorad.gatedelivery"])
-
     def test_entry_script_layer(self):  # Req: F140/F400——无扩展名入口 ./agora 显式入册（勿按扩展名漏盘）：stdlib＋agorad.cutover（离线动词延迟导入）＋agorad.client_v4（在线动词 F400 起惰性导入）
         assert_only("agora", may_import=["agorad.cutover", "agorad.client_v4"])
 
     def test_v3_gitstore_layer(self):  # Req: F147/F218——GitStore 仅 stdlib＋domain（存储错误基族随唯一后端落户本模块）
         assert_only("agorad/gitstore.py", may_import=["agorad.domain"])
-
-    def test_v3_ledger_view_layer(self):  # Req: F215——派生平铺视图仅 stdlib＋domain＋cutover（v2 消息件格式 message_document 与原子写 _atomic_write_bytes 单源复用；git 只读面经注入 GitStore——不 import gitstore，零 git 子进程）
-        assert_only("agorad/ledger_view.py",
-                    may_import=["agorad.domain", "agorad.cutover"])
 
     def test_v3_gitcutover_layer(self):  # Req: F157/F218——Git cutover 服务面仅 stdlib＋domain＋gitstore＋cutover（派生件格式/互换原语复用 cutover；bundle git 子进程经 GitStore；v2 源面（gitmigrate/migrator/storage）已删）
         assert_only("agorad/gitcutover.py",
@@ -177,13 +110,10 @@ class TestLayering(unittest.TestCase):
         assert_only("agorad/ledger_history.py",
                     may_import=["agorad.cutover", "agorad.gitstore"])
 
-    def test_git_subprocess_confined_to_gitstore(self):  # Req: F147——journal git 子进程圈禁 gitstore：journal.git 字样全 agorad 唯一落点；v3 应用层（含服务/装配/传输）零 git 子进程自起（业务 git 归 access/gitx 注入与 v2 main.py/access，不在本守卫面）
+    def test_git_subprocess_confined_to_gitstore(self):  # Req: F147/F420——journal git 子进程圈禁 gitstore：journal.git 字样全 agorad 唯一落点；应用层（含服务/装配/传输）零 git 子进程自起（业务 git 归 access/gitx 注入，不在本守卫面）
         v3_modules = {
-            "contracts.py", "domain.py", "messaging.py",
-            "tasksvc.py", "timersvc.py", "approvalsvc.py", "gateverify.py",
-            "gatedelivery.py", "authsvc.py", "healthsvc.py",
-            "cutover.py", "adapter.py", "compose.py", "serverv3.py",
-            "ledger_view.py", "ledger_history.py"}  # Req: F215——视图属 v3 应用层（git 只经注入 store）；Req: F227——时序面同款（git 只读派生面经 GitStore）
+            "domain.py", "gateverify.py",
+            "cutover.py", "ledger_history.py"}  # Req: F420——v3 应用层其余成员已删，存留成员同口径沿用
         for py in sorted((ROOT / "agorad").rglob("*.py")):
             text = py.read_text(encoding="utf-8")
             rel = str(py.relative_to(ROOT))

@@ -31,7 +31,7 @@ from agorad.gateverify import DiskArtifactSink
 from agorad.gitstore import StorageError
 from agorad.serverv4 import lifecycle_log, serve_forever_v4
 
-_VERSION = "1.0.0"  # Req: F192——1.0 里程碑（pyproject 动态 version 唯一源）
+_VERSION = "4.0.0"  # Req: F420——P4B-14a 版本对齐（pyproject 动态 version 唯一源）
 _LOCK_PATH = "agorad.lock"  # 与 v2 时代同锁位（跨版本互斥语义沿名保留）
 _HOME = None  # ag-2c7555：死行落点启动定格（~/.agora-home 指针可被升级改写，信号时重解析会拆散 started/dead 配对）
 

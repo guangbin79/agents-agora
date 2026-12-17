@@ -2,7 +2,7 @@
 
 > Last updated: 2026-12-12
 > 归档（Req: F308，ag-7a64e1）：2026-12-11 对 443 单账本的「派发时需求分解是否合理」实证分析收口——六处失衡经五张同仓修复单（F294/F305/F306/F307/F308）＋一张 issue-agent 跨仓单落进规则与代码。素材真源＝证据页 `$AGORA_HOME/wiki/spec/dispatch-decomposition-analysis-20261211.md`、编排单 `$AGORA_HOME/wiki/orch/dispatch-decomposition-rebalance-20261211.md`、设计 `docs/superpowers/specs/2026-12-11-dispatch-decomposition-rebalance-design.md`、需求条目 `docs/reqs/entries/F294.md`＋F305–F308。
-- Key files: skills/agora-dispatch/SKILL.md、skills/agora-dispatch-gate/SKILL.md、./agora（orch lint E14/E15）、agorad/tasksvc.py（派发探针＋quick 拒收＋OOB BOOT 分流）、agorad/gateverify.py（真执行面）
+- Key files: skills/agora-dispatch/SKILL.md、skills/agora-dispatch-gate/SKILL.md、./agora（orch lint E14/E15）、agorad/workflows/dispatch.py（派发工作流效果链）、agorad/access/completion_host.py（verify 真执行面）〔Req: F420——v3 的 tasksvc.py/gateverify.py 门体已删，此处指向 v4 落点〕
 - See also: [dispatcher-orch-cli](dispatcher-orch-cli.md)（orch 机制面：regress 行/lint/apply）、[interface-surfaces](interface-surfaces.md)（MCP 工具面）
 
 ## 机制

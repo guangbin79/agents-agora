@@ -14,7 +14,6 @@ import importlib.util
 import io
 import json
 import os
-import re
 import shutil
 import subprocess
 import sys
@@ -555,10 +554,10 @@ class TestBriefing(unittest.TestCase):
                          agora.status_view("ag-100001", "running", "fresh")["class"])
         self.assertEqual(agora.row_class("ag-100002", "running", None), None)
 
-    def test_release_set_matches_server(self):  # Req: F246
-        src = (ROOT / "agorad" / "tasksvc.py").read_text(encoding="utf-8")
-        m = re.search(r"^_AFTER_OK\s*=\s*frozenset\(\{([^}]*)\}\)", src, re.M)
-        self.assertEqual(set(re.findall(r'"([a-z_]+)"', m.group(1))), set(agora._AFTER_OK))
+    def test_release_set_matches_server(self):  # Req: F246/F420
+        # 服务端 _AFTER_OK 字面锚（v3 tasksvc）已随栈删除——CLI 本地集即唯一
+        # 真源，此处钉字面集合防再漂移（前驱放行态三值）
+        self.assertEqual(set(agora._AFTER_OK), {"merged", "closed", "cancelled"})
 
     def test_render_budget(self):  # Req: F246
         row = lambda i: {"tid": "ag-%06d" % i, "state": "running", "cls": "fresh", "age": "1h", "milestone": "", "fails": 0,

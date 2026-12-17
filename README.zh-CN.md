@@ -103,9 +103,9 @@ agora-install
 
 ## 两道质量闸
 
-**verify 门**——不可协商的那道。验收命令在建单时登记（`task_create(verify.cmd="pytest -q")`，或 `verify.verify_pending: true` 延后登记）。worker 上行 verify 提案在落库前先过机械预检（F175）——F99 卫生规则（静态检查＋/bin/sh -n 语法）在传输侧拦截，脏提案直接弹回 worker、绝不送达派发方。**服务先在任务 worktree 真跑**，再在 detached 集成 worktree 中试合并并复跑（集成复跑注入 `AGORA_INTEGRATION_BASE`＝本轮集成基线——managed 本地 tip／external 外部 base／legacy 基线头，export 前缀对整条命令链生效，基线同时记入 artifact meta 的 `extra.integration_base`；任务 env 运行与 base 探针不注入，F123）；两次全绿才推进目标分支，集成失败和测试副作用都不会碰主检出。任务 env 运行前先过 base-red 探针（F107）：同一命令在任务起点 base 的 detached worktree 上先跑一次——红＝命令能区分任务前后（FAIL_TO_PASS 纪律）；绿且无豁免＝硬拒弹回 worker——换有判别力的验收命令，或建单时由派发方豁免（`verify.verify_base_exempt: true`；worker 自己无豁免权）。探针每任务只跑一次：结果缓存于任务行（命令＋base 双键），reopen 不重跑；探针命令死在 base 上＝判别红放行（缺文件形态：任务自建测试脚本在起点不存在——真死命令由 env 阶段命令死分类兜底）；探针超硬顶＝任务驻留 done 分类路由派发方——不弹 worker、不计连败。F305 起同一探针在派发时同步前置：`task_dispatch` 在刚建好的 env（干净 base 树）上、签 worker 牌前试跑一次 verify，上限 `AGORA_DISPATCH_PROBE_TIMEOUT`（缺省 30 秒）——红＝写探针缓存照常派发；绿（无判别力）＝当场拒派（任务留 todo、env 回收）——立即换验收命令或建单时豁免，不再等 worker 干完活被门打回。全新检出自动预置依赖物：目标提交记录的 gitlink 从本地主检出填充——零网络零凭据；参考源缺 pin 则跳过并留痕，绝不联网拉取。git-lfs 跟踪的文件同样从共享本地 LFS 对象库物化（文件只剩指针＝本地缺对象的症状，如实报告、绝不联网 fetch）。合并落账即本地权威交付，服务侧不推 `origin`、不删远端任务支——origin 同步与远端分支清理由派发方自理（F109 零网络）。一条硬性要求：最终推进前主检出必须干净（无未提交/未跟踪改动），否则任务重开并附清理提示。门先把 `$AGORA_HOME/.agora/ignore.roster` 名册（一行一个 gitignore 模式）幂等写入仓 `.git/info/exclude`，名册路径不计入未跟踪脏。根级未跟踪隐藏目录自动豁免：脏面全为仓根下未跟踪的点开头整目录（`?? .dir/`）时，门把这些目录追加入名册、重写 exclude、同一轮重试干净检查，并在 merged 通知里列出清单；混有跟踪改动/非隐藏路径/嵌套新文件的脏面照旧重开不豁免。每次运行有双顶：软顶（缺省 300 秒）到点只提醒派发方一次——仍在跑、无需操作；硬顶（缺省 4× 软顶）到点终止进程组。硬顶击穿（rc=124）附输出尾路由派发方：不弹 worker、不计连败、任务驻留 done。红＝worker 收到输出重试；三连败＝blocked＋失控告警。worker 无法跳过、伪造或自报结果。门按仓分池（F112）：同仓任务串行过门（仓级交付锁本就同仓互斥），跨仓任务并行——单仓长 verify 不再堵死全部门流量。车道之上，每次门运行再持跨进程资源闸（F116）：仓级锁落仓的 git common dir（多 agorad 实例/同机其他认 flock 的 gate/checker 进程同仓互斥；持有者崩溃由内核自动释放）＋`$AGORA_HOME` 下全仓共享的全局槽闸，限制同时过门的异仓数（`AGORA_GATE_MAX_CONCURRENT` 正整数、缺省 1、坏值启动即拒；同仓并发恒 1 不可配——旋钮只放宽异仓并行）。排队任务保持 done 态、任务行与看板 full view 呈现 `gate_resource.waiting`、落 `gate_resource_wait/acquire/release` 三类事件；排队时间不计 verify 预算与门看门狗——预算自获锁后起算。可选门审（F114）：`task_create(verify.review_cmd=...)` 登记评审命令（仅派发方/root，与 `verify.cmd` 同卫生闸），verify 绿后服务亲自在 env 执行（注入 `AGORA_REVIEW_BASE`＝任务起点，export 前缀对整条命令链生效——F123；`VAR=x cmd` 前缀赋值对 `cd x && pytest` 只作用于 cd）——rc≠0 弹回 worker（独立连败 `review_fail_streak`，3 次分歧转 blocked 人工判读代码 vs 评审器）；在案时 worker 锚申报面全免，评审「绿灯」从工人申报变服务记录。命令卫生在登记时静态检查（F99）：只做文本词法分析、不执行——绝对 `cd`/`pushd`，或落主仓内且非依赖目录（`venv/`、`node_modules/` 等）的绝对路径（含 `$HOME`/`~` 展开；裸 token 与 `VAR=` 赋值形态）即拒并附修复指引；`--flag=<绝对路径>` 选项值形态不查——选项值同样写相对路径；`~/.config` 等全局状态目录仅告警。相对路径、主仓外绝对工具链、跨仓引用、依赖目录放行。闸前已登记的存量命令照常执行——`doctor` 只读审计（`verify_hygiene_findings`）不重写。登记前还做 shell 语法预检（F123）：命令文本经 `/bin/sh -n -c` 只解析不执行——与生产 runner（shell=True）同方言，也是语法判定的唯一权威：合法 `&&`/`||`/`|`/`;`、相对 `cd`、多行命令放行；未闭合 quote、`if/then/fi` 结构错误在写入前拒绝（任务行零改写、不计连败）；EOF 隐式终止的 heredoc 照生产语义放行；预检器自身不可用（/bin/sh 缺失/超时）＝fail-closed 拒登记、不静默放行。这道机械预检同样守登记面本身（F294）：`task_create` 显式传入的 `verify.cmd` 与 `review_cmd`、`task_update` 登记的 verify 命令，登记时即过 F99/F123——有 blocking finding 即拒登记（错误码 invalid_argument、审计 `verify_hygiene_rejected`、零副作用）。每次门执行（base 探针/verify/门审/集成 verify）都把完整不截断输出与元数据作为执行产物落盘到 `$AGORA_HOME/state/gate-artifacts/<任务>/<时间戳>-<阶段>-<序号>/`（F122）：`output.log` 存完整 combined stdout+stderr，`meta.json` 存阶段、命令、rc、时长、字节数与失败分型；任务行携带最新产物投影 `gate_artifact`，每次落盘发 `gate_artifact_written` 事件，失败通知附一行 `artifact=<路径>` 指向证据。产物按任务保留最新 `AGORA_GATE_ARTIFACT_KEEP` 个（正整数、缺省 50、坏值启动即拒），目录 0700/文件 0600。失败机械分型：`content_failed`（真红——质量连败语义不变）；`overrun`（rc=124 硬顶击穿）与 `command_dead`（exit 126/127，或 exit 2 带缺文件文案）维持既有驻留 done、路由派发方、不计连败语义；**signal** 类死亡（subprocess 负值 rc，或 rc 129–165——SIGKILL/SIGSEGV/SIGABRT，并发 oomd 形态）属机械/基础设施疑点、非质量败：任务驻留 done、连败不动、经 `verify-infra` 升级通道唤醒派发方、worker 只收等待说明。signal 驻留自带宽限计时（`AGORA_VERIFY_INFRA_GRACE` 缺省 1800 秒、坏值启动即拒）：到点派发方仍零动作（无 reverify/dispatch/cancel、无 worker 心跳、未转门内）＝服务自动重排恰一次（审计 `verify_infra_backstop`/actor=health；`awaiting_external` 永不触发），兜底重排后再败 signal 即终局 blocked（`blocked_reason=verify_infra_backstop_exhausted`）；宽限窗内 owner 任何动作即撤销计时。`runner_exception`（执行器自身抛异常）留痕产物后沿既有门内异常路径——绝不伪装 content failed。通知按可截断设计（F125）：长正文或带失败标记的注入文本在 `[agora]` 头之后、正文之前先给稳定引用行——`home=`／`msg=state/messages/<id>.md`／`page=wiki/tasks/<tid>.md`／`artifact=`（在案才有）——外层显示层截掉尾部也不丢全文指针；过程消息 digest 头部先给 `home`/`msgs_dir`/`ids`，再给 `#<id>` 前缀的 120 字符摘要；消息库 body 与 `check_mail` 返回逐字节不变，短 ack 零引用噪音。任务页带状态投影段（`gate_resource`／`gate_artifact`，`path=`/`output=` 相对 `$AGORA_HOME`），看板根列表 note 列显示 `art:<阶段>:<rc>`（escalate > 等待 > 产物优先）。
+**verify 门**——不可协商的那道。验收命令在建单时登记（`task_create(verify.cmd="pytest -q")`；v3 的 verify_pending 延后面已随 legacy 栈删除——后续变更走 `task.update`，worker 无 verify 写面）。worker 上行 verify 提案在落库前先过机械预检（F175）——F99 卫生规则（静态检查＋/bin/sh -n 语法）在传输侧拦截，脏提案直接弹回 worker、绝不送达派发方。**服务先在任务 worktree 真跑**，再在 detached 集成 worktree 中试合并并复跑（集成复跑注入 `AGORA_INTEGRATION_BASE`＝本轮集成基线——managed 本地 tip／external 外部 base／legacy 基线头，export 前缀对整条命令链生效，基线同时记入 artifact meta 的 `extra.integration_base`；任务 env 运行与 base 探针不注入，F123）；两次全绿才推进目标分支，集成失败和测试副作用都不会碰主检出。任务 env 运行前先过 base-red 探针（F107）：同一命令在任务起点 base 的 detached worktree 上先跑一次——红＝命令能区分任务前后（FAIL_TO_PASS 纪律）；绿且无豁免＝硬拒弹回 worker——换有判别力的验收命令，或建单时由派发方豁免（`verify.verify_base_exempt: true`；worker 自己无豁免权）。探针每任务只跑一次：结果缓存于任务行（命令＋base 双键），reopen 不重跑；探针命令死在 base 上＝判别红放行（缺文件形态：任务自建测试脚本在起点不存在——真死命令由 env 阶段命令死分类兜底）；探针超硬顶＝任务驻留 done 分类路由派发方——不弹 worker、不计连败。F305 起同一探针在派发时同步前置：`task_dispatch` 在刚建好的 env（干净 base 树）上、签 worker 牌前试跑一次 verify，上限 `AGORA_DISPATCH_PROBE_TIMEOUT`（缺省 30 秒）——红＝写探针缓存照常派发；绿（无判别力）＝当场拒派（任务留 todo、env 回收）——立即换验收命令或建单时豁免，不再等 worker 干完活被门打回。全新检出自动预置依赖物：目标提交记录的 gitlink 从本地主检出填充——零网络零凭据；参考源缺 pin 则跳过并留痕，绝不联网拉取。git-lfs 跟踪的文件同样从共享本地 LFS 对象库物化（文件只剩指针＝本地缺对象的症状，如实报告、绝不联网 fetch）。合并落账即本地权威交付，服务侧不推 `origin`、不删远端任务支——origin 同步与远端分支清理由派发方自理（F109 零网络）。一条硬性要求：最终推进前主检出必须干净（无未提交/未跟踪改动），否则任务重开并附清理提示。门先把 `$AGORA_HOME/.agora/ignore.roster` 名册（一行一个 gitignore 模式）幂等写入仓 `.git/info/exclude`，名册路径不计入未跟踪脏。根级未跟踪隐藏目录自动豁免：脏面全为仓根下未跟踪的点开头整目录（`?? .dir/`）时，门把这些目录追加入名册、重写 exclude、同一轮重试干净检查，并在 merged 通知里列出清单；混有跟踪改动/非隐藏路径/嵌套新文件的脏面照旧重开不豁免。每次运行有双顶：软顶（缺省 300 秒）到点只提醒派发方一次——仍在跑、无需操作；硬顶（缺省 4× 软顶）到点终止进程组。硬顶击穿（rc=124）附输出尾路由派发方：不弹 worker、不计连败、任务驻留 done。红＝worker 收到输出重试；三连败＝blocked＋失控告警。worker 无法跳过、伪造或自报结果。门按仓分池（F112）：同仓任务串行过门（仓级交付锁本就同仓互斥），跨仓任务并行——单仓长 verify 不再堵死全部门流量。车道之上，每次门运行再持跨进程资源闸（F116）：仓级锁落仓的 git common dir（多 agorad 实例/同机其他认 flock 的 gate/checker 进程同仓互斥；持有者崩溃由内核自动释放）＋`$AGORA_HOME` 下全仓共享的全局槽闸，限制同时过门的异仓数（`AGORA_GATE_MAX_CONCURRENT` 正整数、缺省 1、坏值启动即拒；同仓并发恒 1 不可配——旋钮只放宽异仓并行）。排队任务保持 done 态、任务行与看板 full view 呈现 `gate_resource.waiting`、落 `gate_resource_wait/acquire/release` 三类事件；排队时间不计 verify 预算与门看门狗——预算自获锁后起算。可选门审（F114）：`task_create(verify.review_cmd=...)` 登记评审命令（仅派发方/root，与 `verify.cmd` 同卫生闸），verify 绿后服务亲自在 env 执行（注入 `AGORA_REVIEW_BASE`＝任务起点，export 前缀对整条命令链生效——F123；`VAR=x cmd` 前缀赋值对 `cd x && pytest` 只作用于 cd）——rc≠0 弹回 worker（独立连败 `review_fail_streak`，3 次分歧转 blocked 人工判读代码 vs 评审器）；在案时 worker 锚申报面全免，评审「绿灯」从工人申报变服务记录。命令卫生在登记时静态检查（F99）：只做文本词法分析、不执行——绝对 `cd`/`pushd`，或落主仓内且非依赖目录（`venv/`、`node_modules/` 等）的绝对路径（含 `$HOME`/`~` 展开；裸 token 与 `VAR=` 赋值形态）即拒并附修复指引；`--flag=<绝对路径>` 选项值形态不查——选项值同样写相对路径；`~/.config` 等全局状态目录仅告警。相对路径、主仓外绝对工具链、跨仓引用、依赖目录放行。闸前已登记的存量命令照常执行——`system.status` 只读审计（`verify_hygiene_findings`）不重写。登记前还做 shell 语法预检（F123）：命令文本经 `/bin/sh -n -c` 只解析不执行——与生产 runner（shell=True）同方言，也是语法判定的唯一权威：合法 `&&`/`||`/`|`/`;`、相对 `cd`、多行命令放行；未闭合 quote、`if/then/fi` 结构错误在写入前拒绝（任务行零改写、不计连败）；EOF 隐式终止的 heredoc 照生产语义放行；预检器自身不可用（/bin/sh 缺失/超时）＝fail-closed 拒登记、不静默放行。这道机械预检同样守登记面本身（F294）：`task_create` 显式传入的 `verify.cmd` 与 `review_cmd`、`task_update` 登记的 verify 命令，登记时即过 F99/F123——有 blocking finding 即拒登记（错误码 invalid_argument、审计 `verify_hygiene_rejected`、零副作用）。每次门执行（base 探针/verify/门审/集成 verify）都把完整不截断输出与元数据作为执行产物落盘到 `$AGORA_HOME/state/gate-artifacts/<任务>/<时间戳>-<阶段>-<序号>/`（F122）：`output.log` 存完整 combined stdout+stderr，`meta.json` 存阶段、命令、rc、时长、字节数与失败分型；任务行携带最新产物投影 `gate_artifact`，每次落盘发 `gate_artifact_written` 事件，失败通知附一行 `artifact=<路径>` 指向证据。产物按任务保留最新 `AGORA_GATE_ARTIFACT_KEEP` 个（正整数、缺省 50、坏值启动即拒），目录 0700/文件 0600。失败机械分型：`content_failed`（真红——质量连败语义不变）；`overrun`（rc=124 硬顶击穿）与 `command_dead`（exit 126/127，或 exit 2 带缺文件文案）维持既有驻留 done、路由派发方、不计连败语义；**signal** 类死亡（subprocess 负值 rc，或 rc 129–165——SIGKILL/SIGSEGV/SIGABRT，并发 oomd 形态）属机械/基础设施疑点、非质量败：任务驻留 done、连败不动、经 `verify-infra` 升级通道唤醒派发方、worker 只收等待说明。signal 驻留自带宽限计时（`AGORA_VERIFY_INFRA_GRACE` 缺省 1800 秒、坏值启动即拒）：到点派发方仍零动作（无 reverify/dispatch/cancel、无 worker 心跳、未转门内）＝服务自动重排恰一次（审计 `verify_infra_backstop`/actor=health；`awaiting_external` 永不触发），兜底重排后再败 signal 即终局 blocked（`blocked_reason=verify_infra_backstop_exhausted`）；宽限窗内 owner 任何动作即撤销计时。`runner_exception`（执行器自身抛异常）留痕产物后沿既有门内异常路径——绝不伪装 content failed。通知按可截断设计（F125）：长正文或带失败标记的注入文本在 `[agora]` 头之后、正文之前先给稳定引用行——`home=`／`msg=state/messages/<id>.md`／`page=wiki/tasks/<tid>.md`／`artifact=`（在案才有）——外层显示层截掉尾部也不丢全文指针；过程消息 digest 头部先给 `home`/`msgs_dir`/`ids`，再给 `#<id>` 前缀的 120 字符摘要；消息库 body 与 `check_mail` 返回逐字节不变，短 ack 零引用噪音。任务页带状态投影段（`gate_resource`／`gate_artifact`，`path=`/`output=` 相对 `$AGORA_HOME`），看板根列表 note 列显示 `art:<阶段>:<rc>`（escalate > 等待 > 产物优先）。
 
-建单只收 v3 nested 请求体——扁平旧形态（`verify_cmd`、`target_branch` 等）即拒。完整示例（组键路径以 `agorad/contracts.py` 为真源）：
+建单只收 v4 nested 请求体——扁平旧形态（`verify_cmd`、`target_branch` 等）即拒。完整示例（组键路径以 v4 task 目录 schema／`agorad/application/task.py` 为真源）：
 
 ```json
 agora-task-create-example
@@ -116,12 +116,11 @@ agora-task-create-example
   "execution": {
     "project_dir": "/home/me/repos/opencode-agora",
     "model": "zai-coding-plan/glm-5.3-flash",
-    "req_id": "F261",
-    "quick": false
+    "req_id": "F261"
   },
   "verify": {
     "cmd": "python3 -m pytest tests/test_install.py -q",
-    "timeout": 600
+    "timeout_ms": 600000
   },
   "delivery": {
     "target_branch": "feature/install-smoke"
@@ -178,7 +177,7 @@ mkdir -p .review-loop && printf '%s\n' "$sha" > .review-loop/.last-reviewed
 - **同仓 peer 协同**——repo_board：同仓在飞任务摘要＋类型化留言（认领/此路不通/确认）＋认领撞车回执——同仓并行 worker 经账本协同、不互读上下文（F172/F173）
 - **兼容 PR 工作流**——`task_create(delivery.target_branch="feature/x")` 合并进特性分支而非 main
 - **req 编号服务端发放**——`task_create(execution.req_id="F34")` 登记发放并查重（种子扫 `docs/reqs/`，重复发放拒绝）。服务端分配＝权威号源，worker 从任务页取号；不阻止绕过（先例约束，非闸）。生成索引（`docs/reqs/opencode-agora.md` 生成段）由验证门服务端 regen（F224）——worker 只落 `entries/F###.md`、勿碰索引；门按 regen 并集解索引冲突、交付前终态归一
-- **quick 微任务车道退役（F306）**——`task_create(execution.quick=true)` 建单即拒（invalid_argument）：同类小改合并成一张单走正规派发。退役判据：443 单里 quick 只用过 1 次——「同仓 merged 非 quick 任务中唯一最高频命令且 ≥2 次」的历史判定结构性无法满足（16 仓里 14 仓 verify.cmd 最大重复次数为 1），且 F107 base-red 探针与 F294 卫生闸逼着每单写唯一 verify。历史 quick 行的门内包络量测与 base 探针豁免不变
+- **quick 微任务车道退役（F306）**——已退役的 `quick` 建单键现按未知键拒（invalid_argument）：同类小改合并成一张单走正规派发。退役判据：443 单里 quick 只用过 1 次——「同仓 merged 非 quick 任务中唯一最高频命令且 ≥2 次」的历史判定结构性无法满足（16 仓里 14 仓 verify.cmd 最大重复次数为 1），且 F107 base-red 探针与 F294 卫生闸逼着每单写唯一 verify。历史 quick 行的门内包络量测与 base 探针豁免不变
 - **轻量**——Python stdlib 服务，零 pip 依赖，只绑 localhost，无遥测
 
 ## 自带能力：缺陷体检（零调度侵入）
@@ -227,31 +226,12 @@ mkdir -p .review-loop && printf '%s\n' "$sha" > .review-loop/.last-reviewed
 | `AGORA_GATE_MAX_CONCURRENT` | `1` | 门并行旋钮（F112/F116）：可同时过门的异仓任务数上限——正整数，坏值启动即拒；同仓恒串行不可配，旋钮只放宽异仓并行 |
 | `AGORA_VERIFY_INFRA_GRACE` | `1800` | signal 类失败驻留 `done` 的宽限窗口秒数（F130）：到点派发方仍零动作，服务自动重排恰一次；兜底重排后再败 signal 即转 blocked。正数，坏值启动即拒 |
 | `$AGORA_HOME/.agora/agorad.env` | — | 旋钮缺省文件（`KEY=VALUE` 逐行、`#` 注释）；显式 env 优先，daemon 重启不丢 |
-| `$AGORA_HOME/.agora/verify-profiles.json` | 空 | 项目级 verify 预算画像（F126）：`{"<项目仓根绝对路径>": {"timeout": 秒, "note": "可选 ≤200 字"}}`；优先级 task_create 显式 `verify.timeout` > profile > `AGORA_VERIFY_TIMEOUT`；JSON/schema 非法启动即拒（报因含路径/key/字段）；重启生效 |
 | `enforce` | on | 强制闸总开关（仅 root，开关留审计） |
 | `$AGORA_HOME/.agora/email.json` | 关 | 僵态任务邮件提醒（`{"to","command"}`） |
 
 注：install.sh 在 `$AGORA_HOME/.agora/agorad.env` 种 `AGORA_VERIFY_TIMEOUT=3600`——代码/README 缺省 300（软顶仅提醒不杀）；安装面放宽，长构建仓实测 300s 不够。
 
 注（1.0 更名）：包名已是 `agents-agora`，缺省 `AGORA_HOME` 为 `~/.agents-agora-plaza`。更名前的安装零迁移——发现序为 env ＞ `~/.agora-home` 指针（安装器写入）＞ 缺省，既有指针持续生效；想搬到新缺省路径的可选迁移见 `docs/release-1.0.md`。
-
-### 项目级 verify 预算画像（F126）
-
-服务级 `AGORA_VERIFY_TIMEOUT` 是全局缺省，表达不了「HXNativeApp check ASAN 冷构建 35-60 分钟 vs 轻量仓 pytest 数秒」的差异。画像让每个项目仓有自己的默认预算，dispatcher 忘传 `verify.timeout` 时长检查任务不再沿用全局预算：
-
-```json
-{
-  "/home/guangbin/Documents/HXAppPlatform/HXNativeApp": {
-    "timeout": 5400,
-    "note": "check ASAN --with-tests cold build 35-60min"
-  }
-}
-```
-
-- 优先级：任务显式 `timeout` > 项目 profile > `AGORA_VERIFY_TIMEOUT` 全局缺省；生效预算与来源（task/profile/default）入账，task page/detail/board full_view/doctor 可观测；Gate 硬顶＝4× 生效预算（F51 语义不动）
-- 画像是**服务侧配置**：worker 与仓库内配置不影响验收预算；只影响新建任务，已建任务不因 profile 后改而重写
-- key＝项目仓根绝对路径（realpath 归一，symlink/尾斜杠等价）；重复归一后冲突、非正整数 timeout、note >200 字符、额外字段——启动 fail-fast
-- 校准流程（人工，基于 F122 gate artifacts）：①查最近任务 artifacts 的 `duration_s`；②profile timeout 取稳定冷构建/验证时长的 1.5-2 倍；③改 `verify-profiles.json` 后重启 agorad 生效
 
 ## 安全模型
 
@@ -267,7 +247,7 @@ mkdir -p .review-loop && printf '%s\n' "$sha" > .review-loop/.last-reviewed
 - worker 用裸 `bash` 可绕写闸（审计兜底）
 - worker 可直读 `$AGORA_HOME/view/`（tasks、messages）与整个 wiki——读面按设计开放（wiki_read 全角色）；仅 worker 的 wiki 写面收窄到 `handoff/`（F264）
 - 同用户下偷牌
-- legacy 根路由上有四个无鉴权回环端点（`cred_for_sid`、`gate_deny`、`approval_check`、`approval_execute`）——同机任意进程知道某个在飞 worker 的会话 id 即可取到它的牌；agorad 只监听 127.0.0.1，仍在上述单机单用户信任模型之内
+- legacy 根路由（四个无鉴权回环端点）已于 4.0.0 删除——现仅存 canonical `/api/v4` 动作，全部要求身份服务签发的 Bearer 凭据；agorad 只监听 127.0.0.1，仍在上述单机单用户信任模型之内
 - 评审锚是流程协议不是反作弊：worker 写、服务读。真正的质量底线是 verify 门；评审加的是纪律，不是安全
 
 ## FAQ

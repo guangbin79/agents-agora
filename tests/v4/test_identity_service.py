@@ -182,9 +182,8 @@ class TestRotate(_Base):
         self.assertEqual({f: self._read(f)
                           for f in (v1.token_file, v1.pointer_file)}, snap)
         self.assertEqual(len(self._leaf_dirs()), 1)
-        text = (ROOT / "agorad" / "serverv3.py").read_text(encoding="utf-8")
-        self.assertNotIn("bootstrap_root", text)  # 内部专用不入 HTTP 面
-        self.assertNotIn("create_worker_identity", text)
+        # Req: F420——serverv3 源面自证块退役（文件已删；v4-only 由
+        # catalog/传输面注册表结构性保证）
 
     def test_rotate_caller_only_others_unaffected(self):  # Req: F318
         a = self.svc.bootstrap_root()

@@ -21,19 +21,18 @@
 - Key files: ./agorad/、./agora、./board_tui.py、./agora-plugin/、./dsh-shim/、./pi-shim/
 - See also: [multi-harness](multi-harness.md)（危险工具门三宿主接线）、[session-lifecycle](session-lifecycle.md)（续修态重建与断点续作）、[dispatcher-orch-cli](dispatcher-orch-cli.md)（编排面与 CLI 通道）、[installer](installer.md)（部署＝生效开关）
 
-## 模块信息：接口面清单（主干现状，2026-12-11 复核）
+## 模块信息：接口面清单（主干现状，2026-12-17 F420 v3 栈删除后复核）
 
 - **Id:** interface-surfaces/surface-inventory
-- **Source:** ./agorad/serverv3.py（`v3_mcp_tools()` 实测 25）＋./agora --help＋./board_tui.py＋./agorad/contracts.py CATALOG
-- MCP 面＝25 工具＝21 个服务端工具＋sleep＋3 旧名别名（check_mail/post/reverify 混入 tools/list；contracts.CATALOG 22 canonical＝21＋sleep；F275 落地 staff_board 后由 2026-12-10 审计时 24 变 25，F287/F289 把注释与文档计数改齐）
-- HTTP 面 1＝/v3：POST /v3/<tool> 角色矩阵鉴权＋GET /v3/tools 公开 schema 目录（回环单用户模型，无密钥面）
-- HTTP 面 2＝legacy 根路由：v2 兼容形状（扁平 task_create 等）＋root-only 内部端点（task_nudge、task_alarm、cred_for_sid、gate_deny、approval_check、approval_execute＋F260/F268 新增 /root_rotate、/cred_revoke）；task_nudge 对冻结三态（merged/closed/cancelled）回 `{"nudged": false, "reason": "not_active"}` 与 task_alarm 同口径（F295）
-- HTTP 面 3＝GET 三端：/view（HTML 视图，board 同级鉴权）、/health（doctor 同级鉴权）、/v3/tools（公开）
-- CLI 面＝./agora 单文件 16 动词（--help 实测；2026-12-11 二审复核不变）：dispatch、watch、status、cancel、reverify、enforce、rotate-root、revoke、apply、briefing、export、backup、switch、rollback、ledger、orch；root-only 能力自此经 CLI 可达（F260/F268）；status 采用服务端 classification 判读（键缺席回退客户端推导，--json 的 class 多出 queued 取值；F295）；enforce 与 rotate-root 的审计 actor 归操作者会话（X-Agora-Sid，无头仍 "root"；F295）
+- **Source:** ./agorad/transport/http_v4.py 动作表（69 动作实测）＋GET /api/v4/catalog＋./agora --help＋./board_tui.py（Req: F420——v3 面清点已随栈删除退役）
+- MCP 面＝69 工具＝v4 动作一一映射（resource_action 形，如 task_create/message_post/system_set_enforce；agora_mcp_v4 动态自 /api/v4/catalog 生成；无 sleep、无 v2 旧名——壳层休眠归 agent 自身能力，旧名收口于 v3 栈删除）
+- HTTP 面＝/api/v4：POST /api/v4/<resource>.<action> Bearer 凭据鉴权＋GET /api/v4/catalog（目录文档面）。v3 的 POST /v3/<tool>、GET /v3/tools、legacy 根路由（扁平形态与 cred_for_sid 等回环端点）、/view、/health 均已随 F420 删除——读面替代＝system_status 动作与 task_list(view=board)
+- CLI 面＝./agora 单文件 16 动词（dispatch、watch、status、cancel、reverify、enforce、rotate-root、revoke、apply、briefing、export、backup、switch、rollback、ledger、orch）；在线动词走 client_v4（F400），离运动词（ledger/export/backup/switch/rollback）零路由离线
 - TUI 面＝agora-board（./board_tui.py，安装拷贝件，不 import agorad）：失控高亮类 _KINDS 与 ./agorad/domain.py `DeliveryPolicy.ESCALATES` 10 类逐项互锁（F269），字面量靠测试互锁
-- 插件与 shim 面＝./agora-plugin/（opencode：写闸＋危险门＋附牌钩子）；./dsh-shim/ 与 ./pi-shim/ 源级复用 agora-plugin/core 判定（F263）；BOOT 审批工具名按宿主分流（opencode agora_approval_request；dsh/pi mcp__agora__approval_request）；首派凭据指针消息 kind=credential 与重注入同形、插件信封门可解析（F296）；worker 读闸拒因（READ_HINT）指向 worker 真正可用的 message_pull 与 wiki_read（F296）；MCP 壳 tools/call 对非对象 arguments 回带原请求 id 的 -32602（F296）
-- 文件与配置面＝$AGORA_HOME：state/journal.git 账本、view/ 派生树、wiki/（tasks/ 服务独占〔F259 起真有写者〕、handoff/ worker 专属〔F264〕、orch|why|reported 派发方）、credentials/ 角色牌（会话牌超 30 天由 daemon 启动清扫回收＋session_cred_revoked 审计〔F298〕；插件缓存条目 1 小时惰性逐出＋envDir/tid 合并写入〔F298〕）；宿主 ~/.agora-home 单行指针；agorad.env 旋钮；仓内 .agora/dangerous-tools 名册（F225）
-- 能力可达矩阵要点：enforce／rotate-root／revoke＝CLI 专有（enforce 在 MCP 面 roles=root，主会话经 MCP 恒 403）；换号愈合＝root 牌＋X-Agora-Sid 头对六任务工具公共前置（F260；F286 起判据含 todo 态行）；worker 写面＝wiki 仅 handoff/＋env 工作树（写闸与危险门辖）；读面投影＝board 明细带 group、cancel_reason、blocked_reason、pending_cancel、approvals、timers（F266）；断点续作与席位唯一＝healthsvc 自动面非工具面（F274/F279）；unpublished 升级按（仓，分支，根派发方）一条序列聚合、同批欠账至多 3 次、ahead 变化立即重拍（F299）
+- 插件与 shim 面＝./agora-plugin/（opencode：写闸＋危险门＋附牌钩子）；./dsh-shim/ 与 ./pi-shim/ 源级复用 agora-plugin/core 判定（F263），W-1 拒因宿主改写（agora_approval_request→mcp__agora__approval_request replaceAll）在 shim 侧；BOOT 文本＝workflows/dispatch 派发效果链注入（DISPATCH_BOOT 首条），v3 服务端 BOOT 文案构建面已随 F420 删除；worker 读闸拒因（READ_HINT）指向 message_pull 与 wiki_read（F296）；MCP 壳 tools/call 对非对象 arguments 回带原请求 id 的 -32602（F296）
+- 文件与配置面＝$AGORA_HOME：state/journal.git 账本、view/ 派生树、wiki/（tasks/ 服务独占、handoff/ worker 专属〔F264〕、orch|why|reported 派发方）、bootstrap/ 凭据（v4 principal 族，root.json＋credential.token 0600〔F380〕）；宿主 ~/.agora-home 单行指针；agorad.env 旋钮；仓内 .agora/dangerous-tools 名册（F225）
+- 能力可达矩阵要点：enforce（system_set_enforce）＝MCP root-only（主会话经 MCP 恒 403，治理归 CLI enforce 或 root 面）；rotate-root/revoke＝v4 credential 动作与 CLI 同达；换号愈合＝v4 凭据族（credential_for_session＋bind）；worker 写面＝wiki 仅 handoff/＋env 工作树（写闸与危险门辖）；读面投影＝board 明细归 task_list(view=board)（F266 键随行）；unpublished 升级聚合（F299）归读模型
+- 注：下方 2026-12-10/11/12 三次审计弧、Bug 经验与策略节为 v3 时代历史记录，原文保留（Req: F420 纪律——历史不动）；其中提及的 /v3、serverv3、tasksvc 等面在 4.0.0 已不存在，判读时以本节为准。
 
 ## 策略：审计三标尺
 

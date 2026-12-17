@@ -109,14 +109,16 @@ class TestWikiModel(unittest.TestCase):
         self._code(lambda: normalize("a\ud800b"), "invalid_argument")
         # 孤代理（JSON 反序列化可产）拒——评审环 C-1/B1 回归锚
 
-    def test_normalize_single_source(self):  # Req: F371
+    def test_normalize_single_source(self):  # Req: F371/F420（F219 前缀守卫独有断言并入）
         self.assertEqual(normalize("a.md"), "a.md")
         self.assertEqual(normalize("./a.md"), "a.md")  # ./a.md 与 a.md 同页
         self.assertEqual(normalize("handoff/x.md"), "handoff/x.md")
         self.assertEqual(normalize("a/./b.md"), "a/b.md")  # 点段折叠
+        self.assertEqual(normalize("wikipedia/x.md"), "wikipedia/x.md")  # F219 B4：首段非 wiki 不受守卫影响
         self.assertEqual(page_id(normalize("./a.md")), page_id("a.md"))
         bads = ["", "/abs.md", "a//b.md", "a/", "a/../b.md", "..", "./..",
                 "wiki/x.md", "./wiki/x.md", "wiki", "notes\n.md", "a\tb",
+                "probe/../wiki/x.md",  # F219 B5 回归形：折叠后首段 wiki 同判
                 "a\x07.md", "a\x85.md",  # C1 控制字符同拒（round-2）
                 "a\ud800b",  # 孤代理拒（round-1 C-1）
                 5, None]

@@ -24,22 +24,19 @@ class PyprojectContractTest(unittest.TestCase):
     def test_name(self):
         self.assertIn('name = "agents-agora"', self.text)  # Req: F31/F192
 
-    def test_version_1_0(self):
-        # Req: F192——1.0 里程碑；pyproject 动态 version 的唯一源
-        self.assertEqual(agorad.main._VERSION, "1.0.0")
+    def test_version_4_0(self):
+        # Req: F420——P4B-14a 版本对齐 4.0.0；pyproject 动态 version 的唯一源
+        self.assertEqual(agorad.main._VERSION, "4.0.0")
 
-    def test_version_constants_aligned(self):  # Req: F223
-        """狗粮 Day 0 小项：serverv3（service.json version）与 agora_mcp（MCP
-        壳）各自 _VERSION="0.1.0" 未跟 F192 更名——对齐 1.0.0（import 会环
-        ＝main 装配引 serverv3，恒字面量对齐防再漂移）。"""
-        from agorad import serverv3
-        self.assertEqual(serverv3._VERSION, "1.0.0")
+    def test_version_constants_aligned(self):  # Req: F223/F420
+        """字面量对齐防再漂移：serverv4 与 agora_mcp_v4 同 main 恒 4.0.0
+        （import 会环＝本地定格；serverv3/agora_mcp 两个将死面已随 F420
+        出列——agora_mcp.py 本单不动字节，其 _VERSION 钉随 14b 终删一并
+        退役）。"""
         from agorad import serverv4  # Req: F380 M1
-        self.assertEqual(serverv4._VERSION, "1.0.0")
-        import agora_mcp
-        self.assertEqual(agora_mcp._VERSION, "1.0.0")
+        self.assertEqual(serverv4._VERSION, "4.0.0")
         import agora_mcp_v4  # Req: F384
-        self.assertEqual(agora_mcp_v4._VERSION, "1.0.0")
+        self.assertEqual(agora_mcp_v4._VERSION, "4.0.0")
 
     def test_installer_dist_name_matches_pyproject(self):
         # Req: F192——agora-install 运行时 dist 查找与 pyproject name 同源（防再漂移）；

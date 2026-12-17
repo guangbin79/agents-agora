@@ -1839,7 +1839,7 @@ def run_apply(a):
 
 # --- briefing（F246）：派发之后的进度与顺序（顶层只读跨面命令，设计 §5.7/§5.11） ---
 
-_AFTER_OK = frozenset(("merged", "closed", "cancelled"))  # 前驱放行态（tasksvc.py _AFTER_OK 字面锚，漂移守卫见测试）
+_AFTER_OK = frozenset(("merged", "closed", "cancelled"))  # 前驱放行态（CLI 本地字面集；服务端字面锚已随 F420 v3 栈删除，漂移守卫见测试）
 _LIVE = frozenset(("dispatched", "running", "done", "verify_failed", "reopened", "blocked"))
 _MILESTONE_NOTE = "关键节点"  # worker note 视作里程碑的正文前缀
 
@@ -1985,7 +1985,7 @@ def _preds_tids(sheet, label):
 
 def _released(state, vrow):
     """前驱放行判定：_AFTER_OK，cancelled 须非 dependency_failed 开头
-    （与服务端 _AFTER_OK 同口径，字面锚漂移守卫见测试）。"""
+    （CLI 本地字面集，漂移守卫见测试）。"""
     if state not in _AFTER_OK:
         return False
     return not (state == "cancelled"

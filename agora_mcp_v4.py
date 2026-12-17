@@ -27,7 +27,7 @@ import uuid
 from agorad.api.errors import ERROR_MCP
 
 PROTOCOL_VERSION = "2024-11-05"
-_VERSION = "1.0.0"  # Req: F384 对齐 pyproject 单源（同 serverv4 字面量防再漂移）
+_VERSION = "4.0.0"  # Req: F384/F420 对齐 pyproject 单源（同 serverv4 字面量防再漂移）
 _TIMEOUT_S = 10
 _SHELL_CODES = {"timeout": -32000, "unavailable": -32000}
 _COLD_START_BACKOFF = (0.5, 1.0, 2.0)

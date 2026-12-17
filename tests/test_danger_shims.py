@@ -1,12 +1,12 @@
-"""Req: F263 — 危险工具审批闸（F225）在 dsh、pi 两个 shim 上源级接线＋
-BOOT 审批工具名按宿主分流。
+"""Req: F263 — 危险工具审批闸（F225）在 dsh、pi 两个 shim 上源级接线。
 
-三段（对齐任务页断言 a/c）：
+Req: F420——B 段（BOOT 审批工具名按宿主分流，v3 TaskService BOOT 面）
+随 v3 栈退役；v4 危险门文案归 plugin hook.ts 与 shim（A 段源级锁）。
+
+段（对齐任务页断言 a）：
   A. 源级锁：两个 shim 均从 agora-plugin/core/ 引入危险门判定并调用
      dangerGate（hook.ts）与 verifyApproval（danger.ts）——禁拷贝判定逻辑；
      index.ts 既有接线仍在（防接线回归）。
-  B. BOOT 工具名按宿主：harness=opencode → agora_approval_request；
-     harness=dsh／pi → mcp__agora__approval_request；各不含另一形态。
 """
 import unittest
 from pathlib import Path
@@ -56,106 +56,6 @@ class TestSourceLevelLock(unittest.TestCase):
         self.assertIn("dangerCategory", src)
         self.assertIn("approvalDenyHint", src)
         self.assertIn("notifyApprovalExecuted", src)
-
-
-# ---- B 段：BOOT 审批工具名按宿主（Req: F263 断言 c） ----
-
-class _CapAdapter:
-    """dsh/pi 桩：捕获 boot 文本＋路由面最小注册表（_DshLike 同形）。"""
-
-    def __init__(self, sid):
-        self.sid = sid
-        self.boots = []
-
-    def has(self, sid):
-        return sid == self.sid
-
-    def create(self, env, boot, title=None, model=None):
-        self.boots.append(boot)
-        return self.sid
-
-    def inject(self, sid, text, model=None):
-        return True
-
-    def inject_silent(self, sid, text):
-        return True
-
-    def inject_notify(self, sid, text):
-        return True
-
-    def alive(self, sid):
-        return sid == self.sid
-
-    def session(self, sid):
-        return {"id": sid} if sid == self.sid else None
-
-    def last_message(self, sid):
-        return None
-
-    def messages(self, sid):
-        return []
-
-
-class TestBootApprovalToolName(unittest.TestCase):
-    """BOOT 危险工具行的审批工具名按 harness 取（Req: F263）。"""
-
-    @classmethod
-    def setUpClass(cls):
-        import tempfile
-        from agorad.gitstore import GitStore
-        from agorad.tasksvc import TaskService
-        from agorad.access.dsh import HarnessRouter
-        from tests.test_v3_task_service import GitxStub, OcStub
-        cls.tmp = Path(tempfile.mkdtemp(prefix="danger-shims-t-"))
-        cls.storage = GitStore(cls.tmp / "state")
-        cls.oc = OcStub()
-        cls.dsh = _CapAdapter("session-d1")
-        cls.pi = _CapAdapter("session-p1")
-        router = HarnessRouter(cls.oc, cls.dsh, cls.pi)
-        cls.svc = TaskService(cls.storage, GitxStub(), router,
-                              home=str(cls.tmp))
-        cls.boots = {
-            "opencode": cls._boot(cls.svc, cls.oc, harness=None),
-            "dsh": cls._boot(cls.svc, cls.dsh, harness="dsh"),
-            "pi": cls._boot(cls.svc, cls.pi, harness="pi"),
-        }
-
-    @classmethod
-    def tearDownClass(cls):
-        cls.storage.close()
-        import shutil
-        shutil.rmtree(cls.tmp, ignore_errors=True)
-
-    @staticmethod
-    def _boot(svc, adapter, harness):
-        execution = {"model": None, "after": None, "req_id": None,
-                     "project_dir": "/repo", "client_key": None,
-                     "quick": None}
-        if harness is not None:
-            execution["harness"] = harness
-        spec = {"goal": "g", "title": None, "execution": execution,
-                "verify": {"cmd": "true", "review_cmd": None,
-                           "verify_pending": None, "verify_base_exempt": None,
-                           "timeout": None},
-                "delivery": {"deliverable": None, "target_branch": None}}
-        tid = svc.create("disp", "dispatcher", spec)
-        svc.dispatch(tid, "disp", "dispatcher")
-        return adapter.boots[0]
-
-    def test_opencode_boot_uses_plugin_tool_name(self):  # Req: F263
-        boot = self.boots["opencode"]
-        self.assertIn("agora_approval_request", boot)
-        self.assertNotIn("mcp__agora__approval_request", boot)
-
-    def test_dsh_boot_uses_mcp_tool_name(self):  # Req: F263
-        boot = self.boots["dsh"]
-        self.assertIn("mcp__agora__approval_request", boot)
-        self.assertNotIn("agora_approval_request", boot)
-
-    def test_pi_boot_uses_mcp_tool_name(self):  # Req: F263
-        boot = self.boots["pi"]
-        self.assertIn("mcp__agora__approval_request", boot)
-        self.assertNotIn("agora_approval_request", boot)
 
 
 if __name__ == "__main__":

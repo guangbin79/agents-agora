@@ -26,8 +26,9 @@ switch），偏差＝silent 类低频 note digest 以一次 turn 代价落上下
 
 写闸/凭据/休眠全在 shim 侧（F182 交付，本模块只消费不改动）：
 dsh-home 每任务独立（``<env>/.dsh-worker-home``，随 env 回收）；
-worker 视角的 env 固定挂载位 /work/task-env（/cred_for_sid 的 env_dir
-按 harness 分流回容器路径，见 httpd/serverv3 接线）。GLM key 只经进程
+worker 视角的 env 固定挂载位 /work/task-env（凭据 env_dir 按 harness
+分流回容器路径——Req: F420 v3 /cred_for_sid 路由已删，v4 归凭据与会话
+动作）。GLM key 只经进程
 env 透传（部署/测试侧供给——agorad 零凭据库接触，禁打印禁落盘）。
 git 面（Req: F187）：任务 env＝linked worktree——spawn 时解析 env/.git
 的 gitdir 指针并把主仓 .git 以同绝对路径 rw 挂载进容器，worker 容器

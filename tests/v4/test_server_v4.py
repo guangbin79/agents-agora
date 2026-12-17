@@ -72,7 +72,7 @@ class TestMakeServerV4(unittest.TestCase):
                          ("v4", 4, port))
         self.assertEqual(raw["url"], f"http://127.0.0.1:{port}")
         self.assertEqual(raw["pid"], os.getpid())
-        self.assertEqual(raw["version"], "1.0.0")
+        self.assertEqual(raw["version"], "4.0.0")  # Req: F420 版本对齐
         self.assertIsInstance(raw["started_at_ms"], int)
         self.assertEqual(
             stat.S_IMODE(os.stat(path).st_mode), 0o600)

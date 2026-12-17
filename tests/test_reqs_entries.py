@@ -1,8 +1,8 @@
-"""Req: F193 — docs/reqs 合并友好形态：迁移逐字保全＋并行追加零冲突＋v3 种子回归。
+"""Req: F193 — docs/reqs 合并友好形态：迁移逐字保全＋并行追加零冲突。
 
 H1/H2：entries/ 条目数与逐字保全（manifest.json＝迁移时归档的 sha256 对账）。
-H3：v3 tasksvc 种子回归（entries 形态同号拒/新号发/并集口径——v2 面在
-tests/test_core_task.py TestReqId 扩展）。
+Req: F420——H3（v3 tasksvc 种子回归）随 v3 栈退役；v4 req_id 语义
+（账本查重/auto 分配）归 agorad/application/task.py（tests/v4 覆盖）。
 H4：真 git 并行追加模拟——两分支各加一独立条目文件，同批合并零冲突（对照：
 旧单文件尾追加形态必冲突）；生成段（索引）撞合并以重跑 regen 机械解决、
 条目真源零丢失。
@@ -18,8 +18,6 @@ import unittest
 from pathlib import Path
 
 import reqs_index
-from agorad.contracts import ContractError
-from tests.test_v3_task_service import _Base as V3Base
 
 REPO = pathlib.Path(__file__).resolve().parent.parent
 ENTRIES = REPO / "docs" / "reqs" / "entries"
@@ -270,44 +268,6 @@ class TestRegenGuards(unittest.TestCase):
                 json.dumps({"entries": [{"file": evil, "sha256": digest,
                                          "bytes": 1}]}), encoding="utf-8")
             self.assertEqual(reqs_index.check(reqs), 1)
-
-
-class TestV3SeedEntriesForm(V3Base):
-    """H3 v3 面：种子扫 entries/F*.md 并与单文件文本取并集（F34 语义不变）。"""
-
-    def entries_repo(self, files, single=None):
-        repo = Path(tempfile.mkdtemp())
-        self.addCleanup(lambda: shutil.rmtree(repo, ignore_errors=True))
-        (repo / "docs" / "reqs" / "entries").mkdir(parents=True)
-        for name, text in files.items():
-            (repo / "docs" / "reqs" / "entries" / name).write_text(text)
-        if single is not None:
-            (repo / "docs" / "reqs" / "opencode-agora.md").write_text(single)
-        return str(repo)
-
-    def test_entries_form_same_number_rejected_new_granted(self):  # Req: F193
-        repo = self.entries_repo({"F33.md": "### F33 x\n"})
-        with self.assertRaises(ContractError) as cm:
-            self.mk(execution={"project_dir": repo, "req_id": "F33"})
-        self.assertIn("已在案", str(cm.exception))
-        tid = self.mk(execution={"project_dir": repo, "req_id": "F34"})
-        self.assertEqual(self.storage.get_task(tid).req_id, "F34")
-
-    def test_entries_union_with_legacy_single_file(self):  # Req: F193
-        repo = self.entries_repo({"F40.md": "### F40 x\n"},
-                                 single="### F33 y\n")
-        with self.assertRaises(ContractError) as cm:
-            self.mk(execution={"project_dir": repo, "req_id": "F34"})
-        self.assertIn("F40", str(cm.exception))  # 并集取大：报因含现存最大 F40
-        tid = self.mk(execution={"project_dir": repo, "req_id": "F41"})
-        self.assertEqual(self.storage.get_task(tid).req_id, "F41")
-
-    def test_entries_noise_names_ignored(self):  # Req: F193
-        # 重复号后缀（F35-2）/非 md/非 F 形态不入种子——种子仍 F33
-        repo = self.entries_repo({"F33.md": "### F33 x\n", "F35-2.md": "x\n",
-                                  "F9.txt": "x", "ag-zz.md": "x\n"})
-        tid = self.mk(execution={"project_dir": repo, "req_id": "F34"})
-        self.assertEqual(self.storage.get_task(tid).req_id, "F34")
 
 
 if __name__ == "__main__":

@@ -3,15 +3,15 @@ Req: F150 — Phase 2 timer 仓库面（spec gitstore-phase2-timers）：objects
 timers/ 同款扩族＋九仓库方法（due 键集游标/next_due/message_for_timer），
 TimerService 零改动跑 Git 后端。
 Req: F151 — Phase 2 凭据生命周期（spec gitstore-phase2-credentials）：
-canonical 凭据对象只记 token 摘要＋外部 secret 引用（明文牌不进任何 Git
-对象），secret 文件按 AuthService 路径约定留在 journal.git 之外；put 先验
-外部文件后记账，get/credentials_all 水合并验摘要；删除＝下一版本 tombstone
-（历史版本仍在树可审计）；AuthService 零改动跑 Git 后端。
+Req: F420 — 该 root.token 存储链已删（canonical 凭据对象/外部 secret 引用/
+get_credential 族随 v3 栈退役，历史记录原文保留）；v4 凭据归 CredentialV4
+族（v4_credentials 桶，Req: F315/F320/F323）。
 Req: F153 — Phase 2 artifact/event 仓库面（spec gitstore-phase2-artifacts-
 gate-verify）：objects/artifacts/<bucket>/<id>.json 不可变追加族（服务端
 单调派号，artifact.path 不入 canonical 路径）＋insert_artifact/
 artifacts_for_task（newest-first）/events_for_task（SQLite _null("")→NULL
-同归一化）；GateVerifyService 零改动跑 Git 后端。
+同归一化）；产物 sink 归 DiskArtifactSink（Req: F420 后 gateverify 唯一
+驻留面）。
 Req: F157 — Phase 3 cutover 面（spec gitstore-phase3-cutover）：bundle
 谓词＋bundle 打包/校验方法（refs/agora/journal 可达对象自包含包）＋
 receipts/cursors 全量投影（Storage 同形——git 导出面）。
@@ -45,8 +45,8 @@ fail-closed；方法面仅 put_system_config_v4/get_system_config_v4
 （无 _all/_at_version/delete）。
 
 裸仓 state/journal.git（HEAD 符号指向 refs/agora/journal）作不可变文本账本：
-canonical 对象（tasks/messages/receipts/mail-cursors＋credentials/events/
-timers 同款 bucket 扩族——get_credential/lineage pull、append_event 与
+canonical 对象（tasks/messages/receipts/mail-cursors/events/
+timers 同款 bucket 扩族——append_event 与
 timer 版本化的持久面）＋每笔 UoW 恰一条 tx 记录与全部变更对象版本，合成
 一个 commit。
 
@@ -76,10 +76,11 @@ import threading
 import time
 
 from agorad.domain import (Approval, ApprovalState, Artifact, BaseProbe,
-                           Credential, DeliveryReceipt, DeliveryState,
+                           DeliveryReceipt, DeliveryState,
                            Event, GateState, MailCursor, Message, Task,
                            Timer, TimerState, VerifySpec,
-                           dispatch_secret_key, epoch_ms)
+                           epoch_ms)  # Req: F420——root.token 存储链（Credential
+# ＋dispatch_secret_key 消费面）已随 v3 栈删除，v4 凭据归 CredentialV4 族
 # Req: F218——v2/SQLite 栈删除后存储错误基族随唯一后端落户本模块
 # （旧家 agorad/storage.py 类定义平移：名字/继承面零变化，消费方 import 改指此处）
 class StorageError(Exception):
@@ -163,11 +164,6 @@ class CommitConflict(StorageError):
 
 class JournalCorruptionError(StorageError):
     """重放校验失败（canonical 损毁/重复 seq/缺引用对象）——fail-closed。"""
-
-
-class CredentialSecretError(StorageError):
-    """活牌外部 secret 文件缺席/牌值不符（Req: F151）——fail-closed，
-    不静默空牌。"""
 
 
 class IdempotencyConflict(StorageError):
@@ -966,39 +962,7 @@ def _v4_repo_from_data(d) -> dict:
     return d
 
 
-def _cred_reg_from_data(d) -> dict | None:
-    """canonical 凭据 data → 注册面 dict（tombstone→None）；错型/坏摘要
-    形态抛错（重放面 fail-closed，Req: F151）。"""
-    if not isinstance(d, dict):
-        raise TypeError("data 非对象")
-    if d.get("deleted") is True:
-        return None
-    digest, spath = d.get("token_sha256"), d.get("secret_path")
-    if not isinstance(digest, str) or not _RE_SHA256.fullmatch(digest):
-        raise ValueError("token_sha256 摘要形态非法")
-    if not isinstance(spath, str) or not spath.endswith(".token"):
-        raise ValueError("secret_path 缺席/形态非法")
-    # 键位白名单（评审环 C 册 R1）：canonical 只许派生键位——绝对路径与
-    # ../ 穿越一律拒（_hydrate join home 后直开，防任意文件绑定/存在性神谕）
-    if not (spath == ".agora/root.token"
-            or (spath.startswith("credentials/")
-                and _ID_CHARSET.fullmatch(
-                    spath[len("credentials/"):-len(".token")]))):
-        raise ValueError("secret_path 须为派生键位（.agora/root.token 或 "
-                         "credentials/<白名单键>.token）")
-    tid, lineage, created = d.get("task_id"), d.get("lineage"), d.get("created_ms")
-    if not (tid is None or isinstance(tid, str)):
-        raise TypeError("task_id 类型不符")
-    if not isinstance(lineage, list) or not all(
-            isinstance(x, str) for x in lineage):
-        raise TypeError("lineage 类型不符")
-    if not (created is None or type(created) is int):
-        raise TypeError("created_ms 类型不符")
-    return {"token_sha256": digest, "secret_path": spath, "task_id": tid,
-            "lineage": lineage, "created_ms": created}
-
-
-# ---- Req: F375——v4 event 追加族（内联契约校验，禁 import agorad.model
+# Req: F420——root.token 凭据族删除后无凭据解析面（v4 凭据族 _v4_cred_from_data 自校验）# ---- Req: F375——v4 event 追加族（内联契约校验，禁 import agorad.model
 # ——gitstore 仅 stdlib＋domain；sequence 高水位独立键 v4_event）----
 
 _V4_EVENT_KEYS = ("id", "type", "sequence", "task_id",
@@ -1070,7 +1034,6 @@ _RE_MSG_META = re.compile(rf"^objects/messages/{_H}/(?P<id>[0-9]{{20}})/meta\.js
 _RE_MSG_BODY = re.compile(rf"^objects/messages/{_H}/(?P<id>[0-9]{{20}})/body\.txt$")
 _RE_RECEIPT = re.compile(rf"^objects/receipts/{_H}/(?P<id>[0-9]{{20}})/(?P<v>[0-9]{{20}})\.json$")
 _RE_CURSOR = re.compile(rf"^objects/mail-cursors/{_H}/(?P<id>.+)/(?P<v>[0-9]{{20}})\.json$")
-_RE_CRED = re.compile(rf"^objects/credentials/{_H}/(?P<id>.+)/(?P<v>[0-9]{{20}})\.json$")
 _RE_TIMER = re.compile(rf"^objects/timers/{_H}/(?P<id>.+)/(?P<v>[0-9]{{20}})\.json$")
 _RE_APPROVAL = re.compile(
     rf"^objects/approvals/{_H}/(?P<id>.+)/(?P<v>[0-9]{{20}})\.json$")
@@ -1143,8 +1106,8 @@ def _obj_bytes(kind, ident, version, seq, data) -> bytes:
 
 def _empty_state():
     return {"head": None, "tasks": {}, "messages": {}, "receipts": {},
-            "cursors": {}, "credentials": {}, "events": {}, "txs": {},
-            "dedup": {}, "timers": {}, "timer_ents": {}, "cred_reg": {},
+            "cursors": {}, "events": {}, "txs": {},
+            "dedup": {}, "timers": {}, "timer_ents": {},
             "artifacts": {}, "approvals": {}, "v4_principals": {},
             "v4_bindings": {}, "v4_credentials": {}, "v4_operations": {},
             "v4_tasks": {}, "v4_messages": {}, "v4_cursors": {},
@@ -1393,8 +1356,8 @@ class GitStore:
             if cur is None or int(m["v"]) > cur[0]:
                 table[m["id"]] = (int(m["v"]), ent)
 
-        tasks, receipts, cursors, creds, timer_ents, artifacts, approvals = (
-            {}, {}, {}, {}, {}, {}, {})
+        tasks, receipts, cursors, timer_ents, artifacts, approvals = (
+            {}, {}, {}, {}, {}, {})  # Req: F420——凭据族 replay 桶随删除退场
         v4_principals, v4_bindings, v4_creds, v4_ops = {}, {}, {}, {}
         v4_tasks = {}
         v4_msgs, v4_msg_ids, v4_cursors = {}, set(), {}
@@ -1467,19 +1430,6 @@ class GitStore:
                 cur = cursors.get(m["id"])
                 if cur is None or int(m["v"]) > cur[0]:
                     cursors[m["id"]] = (int(m["v"]), ent)
-                continue
-            m = _RE_CRED.match(path)
-            if m:
-                obj = checked(obj_of(sha, path), path, "credential", m["id"],
-                              int(m["v"]), m.group(1))
-                obj_seqs.append(obj["seq"])
-                try:  # Req: F151——tombstone→None；错型/坏摘要 fail-closed
-                    reg = _cred_reg_from_data(obj["data"])
-                except (TypeError, KeyError, ValueError) as exc:
-                    bad(path, f"credential 实体还原失败: {exc}")
-                cur = creds.get(m["id"])
-                if cur is None or int(m["v"]) > cur[0]:
-                    creds[m["id"]] = (int(m["v"]), reg)
                 continue
             m = _RE_TIMER.match(path)
             if m:  # timer 版本族：路径唯一即 (id,version) 唯一——重版冒位
@@ -1812,20 +1762,15 @@ class GitStore:
                  if r["msg"].dedup_key is not None}
         timers = {r["timer_id"]: mid for mid, r in messages.items()
                   if r["timer_id"] is not None}
-        # Req: F151——最新版本定 live/tombstone；活牌读外部 secret 文件水合
-        # 并验摘要（缺/不符 CredentialSecretError fail-closed，不静默空牌）
-        cred_reg = {}
-        for sid, (v, reg) in creds.items():
-            if reg is None:
-                continue  # tombstone 最新版＝牌缺席（历史版本仍在树可审计）
-            creds[sid] = (v, self._hydrate(sid, reg))
-            cred_reg[sid] = reg
+        # Req: F420——凭据族（credentials/cred_reg 桶与活牌水合）已随 v3
+        # 栈删除；旧账本遗留 credential 对象经 replay 尾部「非 canonical
+        # 路径：前瞻兼容忽略」安全跳过，v4 凭据归 v4_credentials 桶。
         # 原子切换快照（重载场景高水位只升不降——弃单不复用）
         self._snap = {"head": head, "tasks": tasks, "messages": messages,
                       "receipts": receipts, "cursors": cursors,
-                      "credentials": creds, "events": events, "txs": txs,
+                      "events": events, "txs": txs,
                       "dedup": dedup, "timers": timers,
-                      "timer_ents": timer_ents, "cred_reg": cred_reg,
+                      "timer_ents": timer_ents,
                       "artifacts": artifacts, "approvals": approvals,
                       "v4_principals": v4_principals,
                       "v4_bindings": v4_bindings,
@@ -1849,7 +1794,7 @@ class GitStore:
                          ("v4_event", max(v4_events, default=0))):
             self._hwm[key] = max(self._hwm.get(key, 0), top)
         for table, kind in ((tasks, "task"), (receipts, "receipt"),
-                            (cursors, "cursor"), (creds, "credential"),
+                            (cursors, "cursor"),
                             (timer_ents, "timer"), (approvals, "approval"),
                             (v4_principals, "v4_principal"),
                             (v4_bindings, "v4_binding"),
@@ -1900,9 +1845,9 @@ class GitStore:
             if self._ov is not None:  # 锁下互斥兜底（理论不可达）
                 raise StorageError("UoW 写者互斥冲突")
             self._ov = {"writes": [], "tasks": {}, "messages": {},
-                        "receipts": {}, "cursors": {}, "credentials": {},
+                        "receipts": {}, "cursors": {},
                         "events": {}, "dedup": {}, "timers": {},
-                        "timer_ents": {}, "cred_reg": {}, "artifacts": {},
+                        "timer_ents": {}, "artifacts": {},
                         "approvals": {}, "v4_principals": {},
                         "v4_bindings": {}, "v4_credentials": {},
                         "v4_operations": {}, "v4_tasks": {},
@@ -1978,9 +1923,6 @@ class GitStore:
                     f"{_v(version)}.json")
         if kind == "cursor":
             return (f"objects/mail-cursors/{_bucket(_safe(ident))}/"
-                    f"{_safe(ident)}/{_v(version)}.json")
-        if kind == "credential":
-            return (f"objects/credentials/{_bucket(_safe(ident))}/"
                     f"{_safe(ident)}/{_v(version)}.json")
         if kind == "timer":
             return (f"objects/timers/{_bucket(_safe(ident))}/"
@@ -2125,8 +2067,8 @@ class GitStore:
         s = self._snap
         ns = {"head": new, "txs": {**s["txs"], tx_seq: tx}}
         for key in ("tasks", "messages", "receipts", "cursors",
-                    "credentials", "events", "dedup", "timers",
-                    "timer_ents", "cred_reg", "artifacts", "approvals",
+                    "events", "dedup", "timers",
+                    "timer_ents", "artifacts", "approvals",
                     "v4_principals", "v4_bindings", "v4_credentials",
                     "v4_operations", "v4_messages", "v4_cursors",
                     "v4_msg_tombs", "v4_plan_applications", "v4_events",
@@ -2360,138 +2302,10 @@ class GitStore:
             merged.update(self._ov["cursors"])
         return [merged[k][1] for k in sorted(merged)]
 
-    # ---- credentials（Req: F151——外部 secret＋tombstone 生命周期）----
-
-    def _secret_path(self, cred) -> str:
-        """AuthService 路径约定三形态（authsvc.issue 同款；root 牌钉死
-        sid="root"）：root→.agora/root.token、worker→credentials/<task_id>、
-        dispatcher→credentials/<sid>。返回 home 相对键位——canonical 持久
-        面机器无关（整树搬迁/备份还原后重放照常水合），打开时再 join home。"""
-        if cred.sid == "root":
-            return os.path.join(".agora", "root.token")
-        return os.path.join("credentials", f"{cred.task_id or cred.sid}.token")
-
-    def _read_secret_token(self, path, sid) -> str:
-        full = os.path.join(self._home, path)  # 相对键位join；键位形态重放已拒
-        try:  # O_NOFOLLOW 同 authsvc._write_secret 口径——不跟符号链接
-            fd = os.open(full, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
-        except OSError:
-            token = None
-        else:
-            try:
-                with os.fdopen(fd, encoding="utf-8") as f:
-                    data = json.load(f)
-                token = data["token"] if isinstance(data, dict) else None
-            except (OSError, ValueError, KeyError, TypeError):
-                token = None
-        if not isinstance(token, str):
-            raise CredentialSecretError(
-                f"{sid}: 外部 secret 文件缺席/不可解析（{full}）")
-        return token
-
-    def _secret_ok(self, path, digest) -> bool:
-        try:
-            token = self._read_secret_token(path, "?")
-        except CredentialSecretError:
-            return False
-        return _sha256_hex(token) == digest
-
-    def _hydrate(self, sid, reg) -> Credential:
-        """canonical 注册面 → domain Credential（读外部 secret 文件验摘要）。"""
-        token = self._read_secret_token(reg["secret_path"], sid)
-        if _sha256_hex(token) != reg["token_sha256"]:
-            raise CredentialSecretError(
-                f"{sid}: 外部 secret 牌值与 canonical 摘要不符"
-                f"（{reg['secret_path']}）")
-        return Credential(sid=sid, token=token, task_id=reg["task_id"],
-                          lineage=tuple(reg["lineage"]),
-                          created_ms=reg["created_ms"])
-
-    def _prior_secret(self, sid, digest):
-        """换号继用（authsvc.rebind 不移 secret 文件）：同摘要活牌的既录
-        secret_path——token 不变时文件留在旧键位。"""
-        merged = dict(self._snap["cred_reg"])
-        merged.update(self._ov["cred_reg"])
-        for other, reg in merged.items():
-            if (other != sid and reg is not None
-                    and reg["token_sha256"] == digest
-                    and self._secret_ok(reg["secret_path"], digest)):
-                return reg["secret_path"]
-        return None
-
-    def put_credential(self, cred: Credential) -> Credential:
-        """staging 前先验外部 secret 文件（缺/不符 fail-closed 且零提交）；
-        canonical 只记摘要＋secret_path（明文牌不进 Git 对象）；不写不删
-        外部文件（清理权归 AuthService/TaskService sweep）。"""
-        self._require_uow()
-        if not isinstance(cred.token, str) or not cred.token:
-            raise StorageError("credential token 缺席（fail-closed）")
-        sid = _safe(cred.sid)
-        if cred.task_id is not None:
-            _safe(cred.task_id)  # secret 键位路径穿越纵深（同 authsvc/tasksvc）
-        digest = _sha256_hex(cred.token)
-        path = self._secret_path(cred)
-        if not self._secret_ok(path, digest):
-            prior = self._prior_secret(sid, digest)
-            if prior is not None:
-                path = prior
-            else:
-                # Req: F152——派发签牌 per-dispatch 唯一键位（tasksvc 先落盘
-                # 后记账；本尊键位留作提交后 BOOT 指针回填，不入 canonical）
-                cand = (None if cred.task_id is None else os.path.join(
-                    "credentials",
-                    dispatch_secret_key(cred.task_id, cred.token)))
-                if cand is None or not self._secret_ok(cand, digest):
-                    raise CredentialSecretError(
-                        f"{sid}: 外部 secret 文件缺席/牌值不符"
-                        f"（{os.path.join(self._home, path)}）"
-                        "——签发铁则＝文件先落盘后记账")
-                path = cand
-        cur = self._cred_view(sid)
-        fv = cur[0] if cur is not None else 0
-        v = self._alloc_version("credential", sid, fv)
-        reg = {"token_sha256": digest, "secret_path": path,
-               "task_id": cred.task_id, "lineage": list(cred.lineage),
-               "created_ms": cred.created_ms}
-        self._ov["credentials"][sid] = (v, cred)
-        self._ov["cred_reg"][sid] = reg
-        self._ov["writes"].append(_Write(
-            "put_credential", "credential", sid, v, reg, from_version=fv))
-        return cred
-
-    def delete_credential(self, sid) -> bool:
-        """删除＝下一不可变版本 tombstone（显式 deleted 标记；历史版本仍
-        在对象树/tx 可审计，不作物理抹除）；live 才 True、重删 False；
-        外部 secret 文件不在此清理。"""
-        self._require_uow()
-        sid = _safe(sid)
-        cur = self._cred_view(sid)
-        if cur is None or cur[1] is None:
-            return False
-        v = self._alloc_version("credential", sid, cur[0])
-        self._ov["credentials"][sid] = (v, None)
-        self._ov["cred_reg"][sid] = None
-        self._ov["writes"].append(_Write(
-            "delete_credential", "credential", sid, v,
-            {"deleted": True}, from_version=cur[0]))
-        return True
-
-    def _cred_view(self, sid):
-        if self._in_uow() and sid in self._ov["credentials"]:
-            return self._ov["credentials"][sid]
-        return self._snap["credentials"].get(sid)
-
-    def get_credential(self, sid):
-        cur = self._cred_view(sid)
-        return cur[1] if cur is not None else None
-
-    def credentials_all(self) -> list[Credential]:
-        """全量活牌投影（auth 服务内存索引装载/重载面）；tombstone 缺席。"""
-        merged = dict(self._snap["credentials"])
-        if self._in_uow():
-            merged.update(self._ov["credentials"])
-        return [merged[k][1] for k in sorted(merged)
-                if merged[k][1] is not None]
+    # Req: F420——root.token 凭据存储链（_secret_path/_read_secret_token/
+    # _secret_ok/_hydrate/_prior_secret/put_credential/get_credential/
+    # delete_credential/_cred_view/credentials_all 十一名）随 v3 栈删除；
+    # v4 凭据＝下方 CredentialV4 族（credential_for_session 等）。
 
     # ---- timers（Req: F150——同 SQLite Storage 语义面）----
 

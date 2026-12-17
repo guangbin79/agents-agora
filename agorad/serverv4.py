@@ -29,7 +29,7 @@ from agorad.transport.http_v4 import _V4Handler  # 生产 Handler 复用缝
 __all__ = ["lifecycle_log", "make_server_v4", "serve_forever_v4",
            "write_service_json"]
 
-_VERSION = "1.0.0"  # 对齐 pyproject/main（import 会环——本地定格）
+_VERSION = "4.0.0"  # Req: F420——P4B-14a 版本对齐（同 main 字面量防再漂移）
 
 
 def _atomic_0600(path, text):

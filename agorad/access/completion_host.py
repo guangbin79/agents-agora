@@ -50,7 +50,8 @@ _JOIN_SLACK = 10    # helper join 预算＝verify_timeout＋slack（子进程杀
 # ＋收尸宽限后仍须归位；逾时＝底层挂死——Recoverable 让位，防 t.join()
 # 无界楔死 store 单写者锁（B 册 R1）；僵尸 helper 持 repo flock 待进程
 # 重启由内核回收，恢复需重启）
-# 与 gateverify.GATE_ENV_STRIP 同口径（access 禁 import——两处同步改）
+# 与 v3 gateverify.GATE_ENV_STRIP 同口径的历史副本（Req: F420 原件已删，
+# 本地副本即唯一口径——两处同步改的纪律不再适用，改动即本文件自审）
 _ENV_STRIP = frozenset({"AGORA_HOME", "AGORAD_URL", "AGORA_OC_URL",
                         "AGORA_OC_PASSWORD"})
 _SYS_PRINCIPAL = "system-agorad"

@@ -10,8 +10,8 @@ AGORA_HOME 只读挂载＋四件 ro 钉死）拉起容器化 pi worker，容器�
 - 帧配对：命令携自增 id，应答 ``{type:"response",id,command,success,data}``
   按 id 配对；事件（agent_settled/agent_start/…）无 id，逐帧记账。
 - sid＝pi 会话 id（get_state.data.sessionId）：pi 启动即建会话，id 先于首
-  prompt 可得——与 shim 的 ctx.sessionManager.getSessionId()（/cred_for_sid
-  拉取面 X-Agora-Sid）同源单值，账本 worker_sid 即此（F189 闭环）。
+  prompt 可得——与 shim 的 ctx.sessionManager.getSessionId() 同源单值，
+  账本 worker_sid 即此（F189 闭环）。
 - ``prompt``＝排 user 消息（idle 起新回合）；busy 期须 ``steer`` 排队
   （pi 1.7.0 实证：流式期无 streamingBehavior 的 prompt 直拒）——适配器
   按 get_state.isStreaming 分流（F185 P5 实证口径）。
@@ -32,8 +32,8 @@ create 时逐次重播种再 ro 钉死挂载——W-1 关键补丁：pi-home 落
 经 /work/task-env 路径可写（与 /work/pi-home ro 挂载同 inode），逐次
 重播种使 worker 篡改不跨 spawn 存活（毒 models.json 只影响已死进程的
 残骸文件，新 spawn 前必被覆写）。worker 视角的 env 固定挂载位
-/work/task-env（/cred_for_sid 的 env_dir 按 harness 分流回容器路径，
-见 httpd/serverv3 接线）。GLM key 只经进程 env 透传（部署/测试侧供给
+/work/task-env（凭据 env_dir 按 harness 分流回容器路径——Req: F420
+v3 /cred_for_sid 路由已删）。GLM key 只经进程 env 透传（部署/测试侧供给
 ——agorad 零凭据库接触，禁打印禁落盘）。
 
 git 面（Req: F187 同源复用）：任务 env＝linked worktree——spawn 时解析
@@ -192,7 +192,7 @@ class Pi:
 
         pi-home＝<env>/.pi-worker-home（每任务独立、随 env 回收；四件
         逐次重播种——见模块 docstring W-1 补注）；会话 cwd＝容器挂载位
-        /work/task-env。返回 pi 会话 id（shim /cred_for_sid 同源）。title
+        /work/task-env。返回 pi 会话 id（shim 会话 id 同源）。title
         经 set_session_name 落地（best-effort：失败不废启动）。"""
         sentinel = credential_sentinel(self.repo_root)
         if sentinel:  # Req: F417 拒绝闸最前：凭据目录永不为挂载源；先于

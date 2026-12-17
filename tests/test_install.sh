@@ -262,8 +262,8 @@ chk "install 稳定日志在位含 ready 行（不随 install 清理，gt-e38e41
 chk "install 稳定日志 0600（gt-e38e41）" [ "$(stat -c %a "$A1/.agora/install-agorad.log")" = 600 ]
 chk "日志不留 root 牌行（取牌即抹，gt-e38e41）" bash -c '! grep -q "^AGORA_ROOT_TOKEN: " "$1/.agora/install-agorad.log"' _ "$A1"
 chk "agorad 载荷随装（lift 独立安装解析位，Req: F4）" [ -f "$A1/.agora/agorad/main.py" ]
-chk "载荷含子包（漏包＝ModuleNotFoundError，Req: F4；v4 面三件 Req: F384，勿钉 client_v4.py——F381 在飞）" bash -c '
-for f in access/oc.py access/gitx.py gitstore.py compose.py serverv3.py \
+chk "载荷含子包（漏包＝ModuleNotFoundError，Req: F4；v4 面三件 Req: F384，勿钉 client_v4.py——F381 在飞；Req: F420 v3 两件出列）" bash -c '
+for f in access/oc.py access/gitx.py gitstore.py \
          compose_v4.py serverv4.py access/completion_host.py; do
   [ -f "$1/.agora/agorad/$f" ] || exit 1
 done

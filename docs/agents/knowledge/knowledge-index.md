@@ -14,7 +14,7 @@
 - **board 手动 worker 提示**（F73）：board 任务行 `p` 直发 F70 同源自检、`P` 单行自定义（Esc 取消/空文本缺省）；任意选中任务可触发，不限制僵态；`/task_nudge` 是 board 内部端点不进 MCP 面——root 任意任务、router 血统派发方限己任务；无 worker 零注入零审计，实际注入尝试落 worker_nudge 审计（不落自定义正文）
 - **驻留 done 取消结算不变量**（F36）：cancel 按 in_gate 分流——门内排队（gate_tail 消费）、驻留（in_gate=False）直结（State.settle_parked_cancel）；否则 pending 悬挂至重启；新增「驻留 done」类出口须同步核查取消结算面
 - **三访问层**：agorad 内域核心＋oc（opencode API）＋store（账本）＋gitx（worktree）
-- **12+1 工具面**：12 服务端端点（httpd._TOOLS）＋壳层 wait＝MCP 面 13 工具（agora_mcp._TOOLS）**〔过时 2026-12-10，F273 标记：v2 时代口径——现行 v3 MCP 面＝25 工具（21 服务端工具＋sleep＋3 旧名别名，agorad/serverv3.py v3_mcp_tools；2026-12-11 二审复核不变），root-only 面经 CLI 可达，见 modules/interface-surfaces.md〕**
+- **12+1 工具面**：12 服务端端点（httpd._TOOLS）＋壳层 wait＝MCP 面 13 工具（agora_mcp._TOOLS）**〔过时 2026-12-10，F273 标记：v2 时代口径；v3 MCP 面＝25 工具（agorad/serverv3.py v3_mcp_tools）已二次过时——F420（2026-12-17）删除 v3 栈，现行 v4 MCP 面＝69 动作（agora_mcp_v4 动态自 /api/v4/catalog，resource_action 形，无 sleep 无旧名），root-only 治理经 CLI 可达，见 modules/interface-surfaces.md〕**
 - **会话牌认证**：root/dispatcher/worker 角色矩阵＋附牌链
 - **验收授权全局角色判定**（F37，2026-11-01）：worker 保留嵌套建单/派发，但 verify_cmd 写面（task_create 携带＋task_update 登记）一律按 token 全局 role 拒——子任务局部 dispatcher 归属不构成授权；建单 project_dir/target_branch 强制继承现役父任务，verify_pending 自旗拒且豁免旗不随父，verify 字典缺省随父——未获配置 dispatch 硬闸拒
 - **门记录豁免作用域约束**（F38，2026-11-01）：basename 级豁免（.omo/.req-gate/.review-loop）须配作用域腿——写目标 ∈ 当前 env（cred.envDir）或当前仓根才豁免，跨 env/跨仓一律拒；「路径含字样即放行」类豁免是投毒面，放宽只认工作区＋精确路径授权

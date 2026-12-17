@@ -1,0 +1,58 @@
+{
+ "wheel": {
+  "name": "agents_agora-4.0.0-py3-none-any.whl",
+  "files": 106,
+  "agorad_py": 75,
+  "version": "4.0.0"
+ },
+ "catalog": {
+  "actions": 69,
+  "tools": 69,
+  "equal": true,
+  "serverInfo": "agora-mcp-v4",
+  "version": "4.0.0"
+ },
+ "lifecycle": {
+  "task_id": "ag-1cf00dcfd305",
+  "final_version": 5,
+  "state": "closed",
+  "phases": [
+   "verify_env",
+   "verify_integration"
+  ],
+  "run_id": "wr-b18ce9b3a0c1"
+ },
+ "payload": {
+  "payload_sha256": "4cfda2784a6f8651faf228a1b5dd0de4afc5abbb45513381b634ae650fedcba4",
+  "payload_root_resolves": true,
+  "worker_share_in_place": true,
+  "credential_free": true
+ },
+ "upgrade": {
+  "old_pid": 1368729,
+  "new_pid": 1369561,
+  "serverInfo": "agora-mcp-v4",
+  "tools": 69
+ },
+ "proc_audit_upgrade": {
+  "fixture_processes": 1,
+  "violations": []
+ },
+ "uninstall": {
+  "footprint_removed": true,
+  "home_kept": true,
+  "lock_free": true,
+  "mcp_deregistered": true,
+  "units_deleted": true
+ },
+ "revival": {
+  "no_revival": true,
+  "strays": []
+ },
+ "unverified": "真实 opencode serve＋真实模型 leg：按任务契约以仓内 stub 零模型运行，真服务腿如实报未验证",
+ "proc_audit_final": {
+  "fixture_processes": 0,
+  "violations": []
+ },
+ "sentinel": "before==after（真 HOME 两单元 sha256/is-active/is-enabled 只读快照逐值全等）"
+}

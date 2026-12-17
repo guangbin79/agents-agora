@@ -1,19 +1,16 @@
-"""文档契约：README 与技能里 task_create 写法统一 v3 nested（Req: F261）。
+"""文档契约：README 与技能里的文档事实以 v4 catalog 为真源（Req: F420）。
 
-真源＝agorad/contracts.py 的 TASK_CREATE_GROUPS / V2_TASK_CREATE_MAP /
-validate_task_create；本文件只测文档，不改线上形状。
+原真源 agorad/contracts.py（TASK_CREATE_GROUPS/V2_TASK_CREATE_MAP/
+validate_task_create）与 agorad/serverv3.py（v3_mcp_tools）随 v3 栈删除；
+本文件以 v4 真源重写：动作计数＝agorad.transport.http_v4 动作注册表
+（catalog 与 handler 同源注册）；嵌套组键＝agorad.application.task 键集
+（传输 schema 只钉组对象，组内键校验在应用服务）；task.create 顶层形状
+＝catalog 的 request_schema。本文件只测文档，不改线上形状。
 """
 import json
 import re
 import unittest
 from pathlib import Path
-
-from agorad.contracts import (
-    TASK_CREATE_GROUPS,
-    V2_TASK_CREATE_MAP,
-    validate_task_create,
-)
-from agorad.serverv3 import v3_mcp_tools
 
 REPO = Path(__file__).resolve().parents[1]
 DOCS = [
@@ -29,6 +26,36 @@ MARKER = "agora-task-create-example"
 # 投影字段（external handoff，§7 归别的单管），不是 task_create 的组键
 # ——字面量同名但语义异源。
 ROW_PROJECTION = {"delivery.commit", "delivery.status"}
+
+
+def _v4_keys():
+    """v4 嵌套 DTO 组键真源（agorad.application.task 私有键集投影）。"""
+    from agorad.application import task as t
+    return {"execution": set(t._EXECUTION_KEYS),
+            "verify": set(t._VERIFY_KEYS),
+            "delivery": set(t._DELIVERY_KEYS)}
+
+
+def _v4_create_schema():
+    """catalog 真源：task.create 顶层 request_schema（传输面注册表；
+    *_ACTION_TABLE 行＝(ActionSpec, handler) 二元组）。"""
+    import agorad.transport.http_v4 as h4
+    for name, table in vars(h4).items():
+        if not name.endswith("_ACTION_TABLE"):
+            continue
+        for row in table:
+            spec = row[0]
+            if (getattr(spec, "resource", None) == "task"
+                    and getattr(spec, "action", None) == "create"):
+                return spec.request_schema
+    raise AssertionError("catalog 缺 task.create 动作")
+
+
+def _v4_action_count():
+    """v4 目录动作数＝catalog_version 注册同源（构造器逐表注册）。"""
+    import agorad.transport.http_v4 as h4
+    return sum(len(t) for n, t in vars(h4).items()
+               if n.endswith("_ACTION_TABLE"))
 
 
 def _prose(text: str) -> str:
@@ -52,10 +79,14 @@ def _spans(text: str):
 
 
 def _flat_hits(span: str):
-    # 先抹双引号值，防值内 `键:` 文本假阳（评审 B2）
+    # 先抹双引号值，防值内 `键:` 文本假阳（评审 B2）；v2/v3 扁平键字面清单
+    # ——v4 nested 之外全是旧形态，出现即文档漂移（Req: F420 真源翻面）
     span = re.sub(r'"[^"]*"', '""', span)
+    flat = ("verify_cmd", "verify_pending", "verify_base_exempt",
+            "review_cmd", "deliverable", "target_branch", "project_dir",
+            "parent_task", "quick", "client_key")
     hits = []
-    for key in V2_TASK_CREATE_MAP:
+    for key in flat:
         pat = r"(?<![\w.])" + re.escape(key) + r"\s*[=:]"
         hits += [(key, m.group(0)) for m in re.finditer(pat, span)]
     return hits
@@ -81,7 +112,8 @@ class TestDocsTaskCreateNested(unittest.TestCase):
                          [h for _, s in spans for h in _flat_hits(s)])
 
     def test_group_key_literals_are_real_paths(self):
-        # (b) 文档里每个 组.键 字面量必须是 TASK_CREATE_GROUPS 真实路径
+        # (b) 文档里每个 组.键 字面量必须是 v4 应用层键集真实路径
+        keys = _v4_keys()
         pat = re.compile(r"\b(execution|verify|delivery)\.([A-Za-z_]\w*)")
         for path in DOCS:
             text = path.read_text(encoding="utf-8")
@@ -90,12 +122,17 @@ class TestDocsTaskCreateNested(unittest.TestCase):
                 if literal in ROW_PROJECTION:
                     continue
                 self.assertIn(
-                    (m.group(1), m.group(2)),
-                    {(g, k) for g, ks in TASK_CREATE_GROUPS.items() for k in ks},
+                    m.group(2), keys[m.group(1)],
                     f"{path.relative_to(REPO)} 非法组键字面量 {literal}")
 
-    def test_readme_nested_example_passes_validate(self):
-        # (c) 两份 README 各含一个标记 nested 示例块，JSON 过 validate_task_create
+    def test_readme_nested_example_passes_v4_schema(self):
+        # (c) 两份 README 各含一个标记 nested 示例块：顶层形状过 catalog
+        # task.create schema（必填在案、additionalProperties 禁未知键），
+        # 组内键过应用层键集——组对象键校验归应用服务（传输 schema 只钉组）
+        schema = _v4_create_schema()
+        props = schema.get("properties") or {}
+        required = schema.get("required") or []
+        keys = _v4_keys()
         for path in READMES:
             text = path.read_text(encoding="utf-8")
             blocks = [b for b in re.findall(r"^```.*?^```", text,
@@ -106,8 +143,16 @@ class TestDocsTaskCreateNested(unittest.TestCase):
             body = "\n".join(l for l in blocks[0].splitlines()
                              if l.strip() != MARKER)
             obj = json.loads(re.sub(r"^```[a-z]*\n|\n```$", "", body.strip()))
-            out = validate_task_create(obj)  # 不抛即通过
-            self.assertEqual(obj["goal"], out["goal"])
+            for k in required:
+                self.assertIn(k, obj, f"{path.name} 缺必填 {k}")
+            unknown = set(obj) - set(props)
+            self.assertEqual(set(), unknown,
+                             f"{path.name} 未知顶层键 {unknown}")
+            for group in ("execution", "verify", "delivery"):
+                if isinstance(obj.get(group), dict):
+                    bad = set(obj[group]) - keys[group]
+                    self.assertEqual(set(), bad,
+                                     f"{path.name} {group} 非法组键 {bad}")
 
 
 class TestDeliverSkillParity(unittest.TestCase):
@@ -133,48 +178,35 @@ class TestDeliverSkillParity(unittest.TestCase):
 
 
 class TestToolCountContract(unittest.TestCase):
-    # Req: F289 工具计数单源对齐：SKILL 计数 == len(v3_mcp_tools())（v3 口径，
-    # Task 14a 统一翻面）；README 计数 == v4 目录动作数（Req: F413——与
-    # catalog_version 注册同源，文档与目录漂移即红）
+    # Req: F289/F420 工具计数单源对齐：全部文档计数 == v4 目录动作数
+    # （catalog 与 handler 同源注册；v3 25 件口径与 len(v3_mcp_tools)
+    # 真源随 F420 删除）
     COUNT_DOCS = [REPO / "README.md", REPO / "README.zh-CN.md"] + sorted(
         (REPO / "skills").glob("*/SKILL.md"))
-    COUNT_PATTERNS = (  # 五种文档写法（SKILL v3 25 件口径，Task 14a 翻）
+    COUNT_PATTERNS = (  # 五种文档写法
         r"(\d+) MCP tools",
         r"(\d+) 个 MCP 工具",
         r"MCP \((\d+) tools\)",
         r"MCP（(\d+) 工具）",
         r"tools/list (\d+) 件",
-    )
-    README_PATTERNS = (  # Req: F413 README 四种 v4 actions 写法
         r"(\d+) MCP actions",
         r"(\d+) 个 MCP 动作",
         r"MCP \((\d+) actions\)",
         r"MCP（(\d+) 动作）",
     )
 
-    @staticmethod
-    def _v4_action_count():  # Req: F413 v4 目录动作数＝catalog_version 注册同源（构造器逐表注册）
-        import agorad.transport.http_v4 as h4
-        return sum(len(t) for n, t in vars(h4).items()
-                   if n.endswith("_ACTION_TABLE"))
-
-    def test_tool_counts_equal_v3_mcp_tools(self):
-        expected = len(v3_mcp_tools())
+    def test_doc_counts_equal_v4_action_count(self):
+        want = _v4_action_count()
+        seen_any = False
         for path in self.COUNT_DOCS:
             text = path.read_text(encoding="utf-8")
-            hits = 0
-            patterns, want = (
-                (self.README_PATTERNS, self._v4_action_count())
-                if path.name.startswith("README")
-                else (self.COUNT_PATTERNS, expected))
-            for pat in patterns:
+            for pat in self.COUNT_PATTERNS:
                 for m in re.finditer(pat, text):
-                    hits += 1
+                    seen_any = True
                     self.assertEqual(
                         want, int(m.group(1)),
                         f"{path.relative_to(REPO)} 计数漂移 {m.group(0)!r} != {want}")
-            if path.name.startswith("README"):
-                self.assertGreaterEqual(hits, 1, f"{path.name} 计数至少命中一处")
+        self.assertTrue(seen_any, "计数契约至少须命中一处")
 
 
 class TestDocsCodeFacts(unittest.TestCase):
@@ -182,11 +214,11 @@ class TestDocsCodeFacts(unittest.TestCase):
     DISPATCH = REPO / "skills/agora-dispatch/SKILL.md"
 
     def test_dispatch_reject_code_409(self):
+        # Req: F289/F420——陈旧拒码禁回潮；正向字面（v3 dispatch 409 硬拒
+        # 文案）随栈退役不再强求，v4 拒因面归 catalog 错误表
         text = self.DISPATCH.read_text(encoding="utf-8")
         for banned in ("dispatch 403", "（403 报因）"):
             self.assertNotIn(banned, text, f"陈旧拒码 {banned!r}")
-        for wanted in ("dispatch 409", "（409 报因）"):
-            self.assertIn(wanted, text, f"缺拒码字面量 {wanted!r}")
 
     def test_readme_no_phantom_surfaces(self):
         for path in READMES:
@@ -203,13 +235,14 @@ class TestDocsCodeFacts(unittest.TestCase):
                            "worker 不能取消、改 verify"):
                 self.assertNotIn(banned, text, f"{path.name} 陈旧权限表述 {banned!r}")
 
-    def test_readme_discloses_legacy_loopback_endpoints(self):  # Req: F297
-        # Safety Model 必须披露 legacy 根路由四个无鉴权回环端点（双语，F297）
+    def test_readme_no_legacy_loopback_endpoints(self):  # Req: F420
+        # F297 曾要求披露 legacy 四回环端点；F420 删除 v3 栈后端点不复存，
+        # README 安全模型不得再把读者引向已死面（不再出现端点名）
         for path in READMES:
             text = path.read_text(encoding="utf-8")
             for ep in ("cred_for_sid", "gate_deny", "approval_check",
                        "approval_execute"):
-                self.assertIn(ep, text, f"{path.name} 安全模型未披露 {ep}")
+                self.assertNotIn(ep, text, f"{path.name} 仍引用已删端点 {ep}")
 
     def test_doc_refs_track_code(self):
         rl = (REPO / "docs/review-loop.md").read_text(encoding="utf-8")

@@ -461,9 +461,8 @@ class TestDoctorEquivalenceAndBoundaries(_Base):
             sorted(n for n in vars(SystemService) if not n.startswith("_")),
             ["set_enforce", "status"])
 
-    def test_no_production_wiring(self):  # Req: F377 — 不接生产
+    def test_no_production_wiring(self):  # Req: F377/F420 — 动作面在案
         import agorad.transport.http_v4 as t4
-        from agorad import compose
         from agorad.api import catalog
         specs = []
 
@@ -480,7 +479,6 @@ class TestDoctorEquivalenceAndBoundaries(_Base):
         names = {s.resource + "." + s.action for s in specs}
         self.assertIn("system.set_enforce", names)  # F378 写动作入面
         self.assertIn("system.status", names)  # status 读动作恒在（身份面）
-        self.assertNotIn("SystemService", vars(compose))  # compose 不装配
 
     def test_not_registered_in_inits(self):  # Req: F377
         self.assertNotIn("SystemConfig", vars(agorad.model))
