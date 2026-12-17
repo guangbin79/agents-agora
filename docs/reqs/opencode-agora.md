@@ -423,6 +423,7 @@ v2 全新开发，无数据迁移：任务状态从零开始。`~/plaza` wiki �
 - F414 P4B-12 无复活卸载——agora-uninstall/--purge-home 单源卸载器（2026-12-17，ag-288f5a） → entries/F414.md
 - F415 P4B-fix 卸载确认闸——非交互无显式确认即拒绝（2026-12-17，ag-de98bf） → entries/F415.md
 - F416 P4B-13 干净的 wheel 与 pipx 生命周期（2026-12-17，ag-83ef12） → entries/F416.md
+- F417 P4B-13b worker share 全布局解析＋root 凭据拒绝闸（2026-12-17，ag-3c233c） → entries/F417.md
 - F418 P4B-9e OffGuard 预算覆盖 dsh create＋到期收杀 helper 子进程组（2026-12-17，ag-3a9bee） → entries/F418.md
 - ag-1488c5 审批 outcome 回流闭环——派发方代执行写回 pending→executed＋登记方回流（2026-12-08，HXNativeApp 三案三现） → entries/ag-1488c5.md
 - ag-419ad3 board_tui 桶归属口径对齐服务端——失败桶漂移修复（2026-11-30） → entries/ag-419ad3.md
