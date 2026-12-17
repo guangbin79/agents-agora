@@ -262,7 +262,7 @@ class Dsh:
         # ——残名蹲占曾致 reinject/startup 车道逐 tick 名冲突永久失败）：
         # 非 running 残名＝已死容器幂等收割（一处覆盖全 create 车道）；
         # running 残名＝活物在场照旧冲突拒派（fail-closed 防同 env 双
-        # worker——tasksvc 旁路收割另有审计，此处纯回收）
+        # worker——v3 tasksvc 旁路收割面已随栈删除（Req: F420），此处纯回收）
         if self.container_dead(env_dir):
             self.terminate_env(env_dir)
         route = model or self.model
@@ -701,7 +701,8 @@ class HarnessRouter:
 
     def terminate(self, sid):
         # Req: F223 worker 收割终止面（v1＝oc 宿主；dsh/pi 容器收割后续留位
-        # ——tasksvc 恒按任务 harness 闸在非 oc 宿主跳过收割，路由面仅 oc sid）
+        # ——v3 tasksvc 按 harness 闸跳过非 oc 收割的面已随栈删除（Req: F420），
+        # v4 收割闸居组合根/工作流装配）
         return self._route(sid).terminate(sid)
 
     # ---- Req: F231 判死探针/世代/容器收割（harness 路由） ----

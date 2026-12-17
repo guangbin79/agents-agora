@@ -95,7 +95,7 @@ agora-install
 
 任务生命周期：`创建 → 派发 → worker 干活 → verify（服务真跑）→ 自动合并（ff-only）→ 关闭`
 
-账本栈：agorad 恒跑 v3+git 唯一后端——只追加的 git journal（`state/journal.git`）是唯一权威，派生平铺视图（`$AGORA_HOME/view/`）供人/脚本直读；无 JSONL、无 SQLite 账本。从 v2 时代升级＝全新 `AGORA_HOME` 从头开始（有意不做数据迁移——仓史的 `v2-final` tag 保留旧差分基线）。
+账本栈：agorad 恒跑 git 唯一后端——只追加的 git journal（`state/journal.git`）是唯一权威；无 JSONL、无 SQLite 账本。v3 时代的派生平铺视图（`$AGORA_HOME/view/`）已于 4.0.0 随 legacy 栈删除（Req: F420）——读面走 v4 动作（`task_get`/`task_list`、`message_list`）与离线 `agora ledger log/diff` 动词直读 journal。从 v2 时代升级＝全新 `AGORA_HOME` 从头开始（有意不做数据迁移——仓史的 `v2-final` tag 保留旧差分基线）。
 
 装好后，你的会话获得三个 skill（agora-dispatch / agora-dispatch-gate / agora-ops）与 69 个 MCP 动作。没有后台规划器：与你对话的模型**就是**编排者——建单、`after:` 链、取消、失控应答，全部是模型基于对话上下文的实时决策。agorad 只做状态权威：verify 执行者、合并门、消息路由、审计账本。
 
@@ -245,7 +245,7 @@ mkdir -p .review-loop && printf '%s\n' "$sha" > .review-loop/.last-reviewed
 
 **接受面**（单机信任模型）：
 - worker 用裸 `bash` 可绕写闸（审计兜底）
-- worker 可直读 `$AGORA_HOME/view/`（tasks、messages）与整个 wiki——读面按设计开放（wiki_read 全角色）；仅 worker 的 wiki 写面收窄到 `handoff/`（F264）
+- worker 可直读整个 wiki——读面按设计开放（`wiki_get`/`wiki_list` 全角色；v3 的 `$AGORA_HOME/view/` 平铺树已于 4.0.0 随 legacy 栈删除，Req: F420）；仅 worker 的 wiki 写面收窄到 `handoff/`（F264）
 - 同用户下偷牌
 - legacy 根路由（四个无鉴权回环端点）已于 4.0.0 删除——现仅存 canonical `/api/v4` 动作，全部要求身份服务签发的 Bearer 凭据；agorad 只监听 127.0.0.1，仍在上述单机单用户信任模型之内
 - 评审锚是流程协议不是反作弊：worker 写、服务读。真正的质量底线是 verify 门；评审加的是纪律，不是安全

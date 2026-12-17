@@ -29,7 +29,8 @@ class ContractError(Exception):
     """契约校验失败（业务 code 携带）；message 含字段名，details 供机器判读。
 
     Req: F420 自 agorad/contracts.py 搬入（v3 错误表机器已删，to_dict
-    不再随行）；字段面不变：code/message/details。
+    不再随行）；字段面不变：code/message/details。当前生产代码零消费者
+    （判别字面量钉住保留，供 v4 消费面接入）。
     """
 
     def __init__(self, code, message, details=None):

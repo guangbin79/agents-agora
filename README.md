@@ -22,7 +22,7 @@ agora:   └─ spawns a worker in an isolated git worktree
 You:    "How's it going?"   →   board: ✅ merged
 ```
 
-Ledger stack: agorad runs the v3 git-only backend — an append-only git journal (`state/journal.git`) is the single authority, with a derived flat view (`$AGORA_HOME/view/`) for humans and scripts; there is no JSONL or SQLite ledger. Upgrading from the v2-era stack starts a fresh `AGORA_HOME` (no data migration by design — the `v2-final` tag in the repo history preserves the old differential baseline).
+Ledger stack: agorad runs the git-only backend — an append-only git journal (`state/journal.git`) is the single authority; there is no JSONL or SQLite ledger. The v3-era derived flat view (`$AGORA_HOME/view/`) was removed with the legacy stack in 4.0.0 (Req: F420) — reads go through the v4 actions (`task.get`/`task.list`, `message.list`) and the offline `agora ledger log/diff` verbs over the journal. Upgrading from the v2-era stack starts a fresh `AGORA_HOME` (no data migration by design — the `v2-final` tag in the repo history preserves the old differential baseline).
 
 The difference in one line: **the LLM holds the steering wheel; the machine holds the brakes.** Orchestration — what to run, in what order, when to replan — stays in your conversation, so mid-flight intent (*"now apply the same fix to repoB and repoC"*) becomes a new schedule on the spot. And agents don't grade their own homework here: the verify command runs under the service, not the worker — green means the tests actually passed on the exact commit being merged.
 
@@ -246,7 +246,7 @@ Honest by design — what's machine-checked vs what's trusted:
 
 **Accepted risks** (single-machine trust model):
 - A worker using raw `bash` can bypass the write gate (audit is the backstop)
-- A worker can read `$AGORA_HOME/view/` (tasks, messages) and the whole wiki directly — read access stays open by design (`wiki_read` is all-role); only the worker's wiki write face is confined to `handoff/` (F264)
+- A worker can read the whole wiki directly — read access stays open by design (`wiki_get`/`wiki_list` are all-role; the v3 `$AGORA_HOME/view/` flat tree was removed with the legacy stack in 4.0.0, Req: F420); only the worker's wiki write face is confined to `handoff/` (F264)
 - Token theft within the same user account
 - Legacy root routes (four unauthenticated loopback endpoints) were removed in 4.0.0 — only canonical `/api/v4` actions exist now, each requiring a Bearer credential issued by the identity service; agorad listens on 127.0.0.1 only, within the single-machine single-user trust model above
 - The review anchor is a process protocol, not an anti-cheat: the worker writes it, the service reads it. The verify gate is the real quality bar; review adds discipline, not security

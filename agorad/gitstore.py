@@ -332,10 +332,8 @@ def _artifact_from_data(d) -> Artifact:
 
 _RE_SHA256 = re.compile(r"[0-9a-f]{64}")
 
-
-def _sha256_hex(token: str) -> str:
-    return hashlib.sha256(token.encode("utf-8")).hexdigest()
-
+# Req: F420——root.token 凭据链孤儿 _sha256_hex 一并删除（唯一消费方在被删
+# 凭据函数内；hashlib 本体保留：_bucket/wiki-repo id 派生仍直调）。
 
 # ---- Req: F315——API v4 身份/operation 记录（store 内联形状，禁 import
 # agorad.model——gitstore 仅 stdlib＋domain 约束；token 只记摘要不记明文）----
@@ -962,7 +960,9 @@ def _v4_repo_from_data(d) -> dict:
     return d
 
 
-# Req: F420——root.token 凭据族删除后无凭据解析面（v4 凭据族 _v4_cred_from_data 自校验）# ---- Req: F375——v4 event 追加族（内联契约校验，禁 import agorad.model
+# Req: F420——root.token 凭据族删除后无凭据解析面（v4 凭据族 _v4_cred_from_data 自校验）。
+
+# ---- Req: F375——v4 event 追加族（内联契约校验，禁 import agorad.model
 # ——gitstore 仅 stdlib＋domain；sequence 高水位独立键 v4_event）----
 
 _V4_EVENT_KEYS = ("id", "type", "sequence", "task_id",

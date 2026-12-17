@@ -22,7 +22,9 @@ application task_map＋task.get；bind 随 application.task_map 退役（tid
 面向遗留 .md 页。
 现状面读 $AGORA_HOME/view/ 派生只读平铺树（Req:
 F215——view/tasks/<tid>.json、view/messages/<id>.md，视图毫秒级跟随
-但写风暴下可滞后），实时判断走服务面。
+但写风暴下可滞后），实时判断走服务面。〔Req: F420——view/ 生产者已随
+v3 栈删除：v4 现状面走 client_v4 动作（task_list/briefing），view/ 读
+面仅对旧账本目录降级可用（缺席→空表）〕
 非 MCP agora sleep（那是 agent 回合内本地睡眠，两者不互替）。
 """
 import argparse
