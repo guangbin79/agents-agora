@@ -1,5 +1,6 @@
 """Req: F414 卸载自验收：活服务停且不复活／缺省保留 home／--purge-home 四道闸／
 文件缺失幂等／部分安装卸载／MCP 外科手术／无指纹单元保留。
+Req: F415 卸载确认闸：非交互无显式确认＝任何动作之前拒绝（拒则零动土）。
 
 隔离硬规则（契约 6/7）：每测试临时 HOME＋AGORA_HOME（monkeypatch），假 systemctl
 shim 在 PATH 首位（purge/拒绝类用零 systemctl 的最小 PATH 双保险）；零触真机
@@ -63,13 +64,15 @@ def _real_machine_sentinel():
 
 def _mkfix(tmp_path, monkeypatch, shim_dir=None, path_only=False):
     """临时 HOME/AGORA_HOME；PATH 前缀 shim（path_only＝最小 PATH 零 systemctl，
-    即使实现顺序 bug 也触不到真机——purge/拒绝类双保险）。"""
+    即使实现顺序 bug 也触不到真机——purge/拒绝类双保险）。
+    Req: F415 确认变量随夹具设为 plaza realpath（无按路径豁免，测试一律显式确认）。"""
     home = tmp_path / "home"
     plaza = tmp_path / "plaza"
     home.mkdir()
     plaza.mkdir()
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("AGORA_HOME", str(plaza))
+    monkeypatch.setenv("AGORA_UNINSTALL_CONFIRM", os.path.realpath(str(plaza)))
     if path_only:
         nosys = tmp_path / "nosysctl"
         nosys.mkdir()
@@ -130,6 +133,73 @@ def _kill_leftover(plaza):
             os.kill(int(pid), signal.SIGTERM)
     except (OSError, ValueError):
         pass
+
+
+def _tree(root):
+    """Req: F415 零副作用断言用：目录树 rel 路径排序＋文件内容 sha256。"""
+    return [f"{p.relative_to(root)}:{hashlib.sha256(p.read_bytes()).hexdigest() if p.is_file() else 'dir'}"
+            for p in sorted(root.rglob("*"))]
+
+
+def test_confirm_gate_pure_matrix():
+    """Req: F415 契约 5 纯函数矩阵：终端/非终端 × 匹配/不匹配——匹配放行 None，
+    不匹配返回拒因；realpath 归一由闸内完成。"""
+    g = _u()._confirm_gate
+    assert g(False, "/x/plaza", "/x/plaza") is None           # 非交互恰等→放行
+    assert g(True, "/x/plaza", "/x/plaza") is None            # 交互原样输入→放行
+    assert g(False, None, "/x/plaza") is not None             # 非交互无变量→拒
+    assert g(False, "wrong", "/x/plaza") is not None          # 非交互错值→拒
+    assert g(True, "wrong", "/x/plaza") is not None           # 交互输错→拒
+
+
+def test_noninteractive_no_confirm_refused(tmp_path, monkeypatch, sysctl_shim_dir,
+                                           capsys):
+    """Req: F415 契约 1：非交互且无确认变量——任何动作之前拒绝：rc1、shim 调用
+    日志为空（第一步 systemctl 都没碰）、home 与 plaza 树前后全等；拒因含解析
+    home 的 realpath 与确切的确认命令。"""
+    home, plaza = _mkfix(tmp_path, monkeypatch, sysctl_shim_dir)
+    (plaza / ".agora/agorad").mkdir(parents=True)
+    (plaza / ".agora/agorad/main.py").write_text("# payload\n")
+    (plaza / ".agora/service.json").write_text('{"pid": 4194304, "port": 1}')
+    (home / ".local/bin").mkdir(parents=True)
+    (home / ".local/bin/agora").write_text("#!/bin/sh\n")
+    monkeypatch.delenv("AGORA_UNINSTALL_CONFIRM", raising=False)
+    before = (_tree(home), _tree(plaza))
+    assert _u().main([]) == 1
+    err = capsys.readouterr().err
+    want = os.path.realpath(str(plaza))
+    assert f"AGORA_UNINSTALL_CONFIRM={want} agora-uninstall" in err
+    assert want in err
+    assert not (plaza / ".sysctl-calls.log").exists()
+    assert (_tree(home), _tree(plaza)) == before               # 零副作用
+
+
+def test_noninteractive_wrong_confirm_refused(tmp_path, monkeypatch,
+                                              sysctl_shim_dir):
+    """Req: F415 契约 1：非交互但变量值错误——同上拒则零动土。"""
+    _home, plaza = _mkfix(tmp_path, monkeypatch, sysctl_shim_dir)
+    (plaza / ".agora/agorad").mkdir(parents=True)
+    (plaza / ".agora/agorad/main.py").write_text("# payload\n")
+    (plaza / ".agora/service.json").write_text('{"pid": 4194304, "port": 1}')
+    monkeypatch.setenv("AGORA_UNINSTALL_CONFIRM", str(plaza) + "-other")
+    before = (_tree(plaza),)
+    assert _u().main([]) == 1
+    assert not (plaza / ".sysctl-calls.log").exists()
+    assert (_tree(plaza),) == before
+
+
+def test_noninteractive_correct_confirm_uninstalls(tmp_path, monkeypatch,
+                                                   sysctl_shim_dir):
+    """Req: F415 契约 1/3：非交互且确认变量恰为 plaza realpath——照常完成卸载
+    （既有行为保持），足迹删净、单元步骤已走。"""
+    _home, plaza = _mkfix(tmp_path, monkeypatch, sysctl_shim_dir)  # 夹具已设正确确认
+    (plaza / ".agora/agorad").mkdir(parents=True)
+    (plaza / ".agora/agorad/main.py").write_text("# payload\n")
+    (plaza / ".agora/service.json").write_text('{"pid": 4194304, "port": 1}')
+    assert _u().main([]) == 0
+    assert not (plaza / ".agora/agorad").exists()
+    assert not (plaza / ".agora/service.json").exists()
+    assert (plaza / ".sysctl-calls.log").exists()
 
 
 def test_discriminating_literals_and_packaging():
@@ -350,11 +420,14 @@ def test_purge_gates_refuse(tmp_path, monkeypatch):
     (plaza / ".agora").mkdir()
     (plaza / ".agora/root.json").write_text("{}")
     monkeypatch.setenv("AGORA_HOME", str(home))
+    monkeypatch.setenv("AGORA_UNINSTALL_CONFIRM", os.path.realpath(str(home)))  # F415 同步
     assert _u().main(["--purge-home"]) == 1          # ② $HOME 本体
     assert home.exists() and plaza.exists()
     monkeypatch.setenv("AGORA_HOME", "/")
+    monkeypatch.setenv("AGORA_UNINSTALL_CONFIRM", "/")                          # F415 同步
     assert _u().main(["--purge-home"]) == 1          # ② "/"
     monkeypatch.setenv("AGORA_HOME", str(tmp_path))         # ② $HOME 的祖先
+    monkeypatch.setenv("AGORA_UNINSTALL_CONFIRM", os.path.realpath(str(tmp_path)))
     assert _u().main(["--purge-home"]) == 1
     assert home.exists()
     real = tmp_path / "realplaza"
@@ -363,17 +436,21 @@ def test_purge_gates_refuse(tmp_path, monkeypatch):
     link = tmp_path / "linkdir"
     link.symlink_to(real)
     monkeypatch.setenv("AGORA_HOME", str(link / "inside"))  # ① realpath 别名
+    monkeypatch.setenv("AGORA_UNINSTALL_CONFIRM",
+                       os.path.realpath(str(link / "inside")))
     assert _u().main(["--purge-home"]) == 1
     assert (real / "keepme").exists()
     flink = tmp_path / "plaza-link"
     flink.symlink_to(real)
     monkeypatch.setenv("AGORA_HOME", str(flink))            # ③ 末段符号链接
+    monkeypatch.setenv("AGORA_UNINSTALL_CONFIRM", os.path.realpath(str(flink)))
     assert _u().main(["--purge-home"]) == 1
     assert (real / "keepme").exists()
     plain = tmp_path / "plain"
     plain.mkdir()
     (plain / "notagorahome").write_text("x")
     monkeypatch.setenv("AGORA_HOME", str(plain))            # ④ 缺 .agora
+    monkeypatch.setenv("AGORA_UNINSTALL_CONFIRM", os.path.realpath(str(plain)))
     assert _u().main(["--purge-home"]) == 1
     assert (plain / "notagorahome").exists()
 
@@ -383,6 +460,8 @@ def test_purge_default_layout_inside_home(tmp_path, monkeypatch):
     的后代——四道闸必须放行（gate② 只拒本体/祖先/根，后代放行）。"""
     home, _plaza = _mkfix(tmp_path, monkeypatch, path_only=True)
     monkeypatch.delenv("AGORA_HOME", raising=False)          # 走缺省发现链
+    monkeypatch.setenv("AGORA_UNINSTALL_CONFIRM",
+                       os.path.realpath(str(home / ".agents-agora-plaza")))  # F415 同步
     assert not (home / ".agora-home").exists()
     plaza = home / ".agents-agora-plaza"
     (plaza / ".agora").mkdir(parents=True)

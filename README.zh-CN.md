@@ -281,7 +281,7 @@ mkdir -p .review-loop && printf '%s\n' "$sha" > .review-loop/.last-reviewed
 agora-uninstall       # PyPI 路线（pipx console script）；代码本体再 `pipx uninstall agents-agora`
 ```
 
-卸载会停服务并移除 systemd 单元、MCP 注册、bin 链接、插件、载荷与服务元数据——此后任何路径都拉不起服务。缺省保留 `AGORA_HOME`（你的 `root.json`、凭据与 `.agora/worker-home/` 暂存 token 副本都在）；加 `--purge-home` 连 home 一起清除——home 由 env/指针/缺省链重新解析，绝不接受手敲路径。卸载不回收任务的 env、也不停 worker 容器——那是 daemon 回收器的职责：卸载前让在飞任务到达终态，卸载后残留的容器手动停。（装到 `~/.config/opencode/skills/agora-*` 的是无执行面的 markdown 剧本，想清爽可手动删。）
+卸载有确认闸防误触发——一次无意的运行会停掉活服务，这正是闸存在的原因。非交互调用在没有显式确认时，任何动作之前即拒绝：环境变量 `AGORA_UNINSTALL_CONFIRM` 须恰等于解析 home 的 realpath，拒绝信息会给出确切的确认命令（`AGORA_UNINSTALL_CONFIRM=<realpath> agora-uninstall`）；交互运行提示一次，原样输入该 realpath 才继续。没有任何按路径的豁免。本闸只防误触发，不防同 uid 的蓄意行为。卸载会停服务并移除 systemd 单元、MCP 注册、bin 链接、插件、载荷与服务元数据——此后任何路径都拉不起服务。缺省保留 `AGORA_HOME`（你的 `root.json`、凭据与 `.agora/worker-home/` 暂存 token 副本都在）；加 `--purge-home` 连 home 一起清除——home 由 env/指针/缺省链重新解析，绝不接受手敲路径。卸载不回收任务的 env、也不停 worker 容器——那是 daemon 回收器的职责：卸载前让在飞任务到达终态，卸载后残留的容器手动停。（装到 `~/.config/opencode/skills/agora-*` 的是无执行面的 markdown 剧本，想清爽可手动删。）
 
 **没有 review-loop 能用吗？** verify 照跑照拦，但 `done` 需要锚：没有就拒收退回 worker 并附补建指引。实现[开放标准](docs/review-loop.md)即解锁自动合并。
 

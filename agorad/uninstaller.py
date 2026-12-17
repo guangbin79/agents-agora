@@ -214,11 +214,36 @@ def _probe(home, port):
     else:
         raise Fail(f"终检: 端口 {port} 仍应答——有 daemon 复活，卸载未完成")
 
+def _confirm_gate(is_tty, value, home):
+    """Req: F415 确认闸（纯函数，拒则零动土）：放行 None，否则拒因。
+    确认值（非交互＝AGORA_UNINSTALL_CONFIRM，交互＝原样输入）须恰等于解析 home
+    的 realpath；无按路径豁免（临时/测试/空目录同闸）。"""
+    want = os.path.realpath(home)
+    if value == want:
+        return None
+    if is_tty:
+        return f"输入与 home realpath 不一致——拒绝（期望原样输入 {want}）"
+    return (f"非交互调用未确认：解析 home={want}，"
+            f"确切的确认命令: AGORA_UNINSTALL_CONFIRM={want} agora-uninstall"
+            f"（一次无意的运行会停掉服务，故须显式确认）")
+
 def main(argv=None):  # 入口（console script 与 uninstall.sh 薄壳共用）：返回 0/1
     ap = argparse.ArgumentParser(description="停 agorad 服务并移除 systemd 单元、MCP 注册、bin 链接、插件、载荷与服务元数据（缺省保留 AGORA_HOME）。")
     ap.add_argument("--purge-home", action="store_true", help="连发现链解析出的 AGORA_HOME 一起清除（不接路径值；过四道闸）")
     args = ap.parse_args(argv)
     home = _resolve_home()
+    # Req: F415 确认闸最先：先于 --purge-home 四道闸与第一步 systemctl，拒则零动土
+    value = os.environ.get("AGORA_UNINSTALL_CONFIRM")
+    if sys.stdin.isatty():
+        print(f"uninstall: 解析 home={os.path.realpath(home)}——原样输入该路径以确认卸载（其余输入即拒绝）")
+        try:
+            value = input()
+        except (EOFError, KeyboardInterrupt):
+            value = None
+    deny = _confirm_gate(sys.stdin.isatty(), value, home)
+    if deny:
+        print(f"uninstall: 确认闸拒: {deny}", file=sys.stderr)
+        return 1
     user_home = os.path.expanduser("~")
     try:
         if args.purge_home:
