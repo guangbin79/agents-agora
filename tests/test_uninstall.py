@@ -205,6 +205,42 @@ def test_noninteractive_correct_confirm_uninstalls(tmp_path, monkeypatch,
     assert (plaza / ".sysctl-calls.log").exists()
 
 
+def test_purge_gate1_sole_defender_realpath(tmp_path, monkeypatch):
+    """Req: F415（派发方补充，源自 F414 终审破坏试验）闸① 唯一防线钉：
+    AGORA_HOME 含「链接/..」词面折叠——abspath 把链接段折没（③ 沿 abspath 走链
+    查扑空）、realpath 却经链接落到别处（canonical 别名），②（$HOME 后代放行）
+    与④（canonical 处 .agora 在）皆放行——唯①（realpath 相等）拦得住；禁①则
+    --purge-home 直捣 canonical 本尊。全程临时目录＋零 systemctl。"""
+    _home, _plaza = _mkfix(tmp_path, monkeypatch, path_only=True)
+    t = tmp_path
+    (t / "real/sub").mkdir(parents=True)                     # 链接落点须嵌套，.. 才折回 real/
+    (t / "real/plaza/.agora").mkdir(parents=True)
+    (t / "real/plaza/keepme").write_text("x")
+    (t / "jump").symlink_to(t / "real/sub")
+    monkeypatch.setenv("AGORA_UNINSTALL_CONFIRM",
+                       os.path.realpath(str(t / "real/plaza")))
+    monkeypatch.setenv("AGORA_HOME", f"{t}/jump/../plaza")   # abspath=t/plaza，realpath=t/real/plaza
+    assert _u().main(["--purge-home"]) == 1                  # ① 唯一防线：拒
+    assert (t / "real/plaza/keepme").exists()                # canonical 本尊完好
+    assert (t / "real/plaza/.agora").is_dir()
+
+
+def test_purge_gate2_sole_defender_home_body(tmp_path, monkeypatch):
+    """Req: F415（派发方补充，源自 F414 终审破坏试验）闸② 唯一防线钉：
+    AGORA_HOME 恰为 HOME 本体且带 .agora——①（realpath 相等）放行、③（无链接）
+    放行、④（.agora 在）放行——唯②（拒 $HOME 本体）拦得住；禁②则 purge 直捣
+    HOME 本体。全程临时目录造 HOME 并指过去，零触真实家目录。"""
+    base = tmp_path / "homebase"
+    (base / ".agora").mkdir(parents=True)
+    (base / "keepme").write_text("x")
+    monkeypatch.setenv("HOME", str(base))
+    monkeypatch.setenv("AGORA_HOME", str(base))
+    monkeypatch.setenv("AGORA_UNINSTALL_CONFIRM", os.path.realpath(str(base)))
+    assert _u().main(["--purge-home"]) == 1                  # ② 唯一防线：拒
+    assert (base / "keepme").exists()
+    assert (base / ".agora").is_dir()
+
+
 def test_discriminating_literals_and_packaging():
     """Req: F414 判别门（正向）＋打包面：卸载器/薄壳在位、pyproject 注册、
     sdist 清单同源。"""
