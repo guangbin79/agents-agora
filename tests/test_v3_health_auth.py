@@ -1097,6 +1097,79 @@ class TestDeliveryWatch(_Base):  # 断言10
         self.assertEqual(self.escalate_kinds(tid), [KIND_UNPUBLISHED])  # 即停
         self.assertEqual(self.health._unpub_esc, {})  # 账本出账
 
+    def test_unpublished_refresh_rescues_before_escalate(self):
+        # ag-0d30a7 升级前联网核验：拍人前拉远端补偿读数滞后——fetch 后
+        # 三层命中即本窗零升级；rescue 占窗（末拍推进不计数），下轮出账
+        self.seed("ag-r", state="merged",
+                  updated_ms=self.clock.ms - 61 * MIN, commit="a" * 40,
+                  delivery=DeliveryState(mode="managed", status="delivered",
+                                         commit="a" * 40))
+        calls = []
+
+        def refresher(repo_dir, branch):
+            calls.append((repo_dir, branch))
+            self.gitx.published = True  # fetch 后 origin 读数翻真
+            return True
+
+        h = HealthService(self.storage, self.oc, self.messaging,
+                          clock=self.clock, tasks=self.tasksvc,
+                          emailer=self.email_fn, gitx=self.gitx,
+                          origin_refresher=refresher)
+        h.tick()
+        self.assertEqual(self.escalate_kinds("ag-r"), [])  # 本窗零升级
+        self.assertEqual(calls, [("/repo", "v3-runtime")])  # 恰拉一次
+        self.assertEqual(h._unpub_esc[("/repo", "v3-runtime", DISPATCHER)],
+                         (0, self.clock.ms, 2))  # 占窗不升级
+        h.tick()  # 新读数下三层命中：账本出账
+        self.assertEqual(h._unpub_esc, {})
+
+    def test_unpublished_refresh_false_still_escalates(self):
+        # ag-0d30a7 降级路径：拉失败按原判升级（离线安全退化），照常计数
+        self.seed("ag-f", state="merged",
+                  updated_ms=self.clock.ms - 61 * MIN, commit="a" * 40,
+                  delivery=DeliveryState(mode="managed", status="delivered",
+                                         commit="a" * 40))
+        calls = []
+
+        def refresher(repo_dir, branch):
+            calls.append((repo_dir, branch))
+            return False  # 离线：拉失败
+
+        h = HealthService(self.storage, self.oc, self.messaging,
+                          clock=self.clock, tasks=self.tasksvc,
+                          emailer=self.email_fn, gitx=self.gitx,
+                          origin_refresher=refresher)
+        h.tick()
+        self.assertEqual(self.escalate_kinds("ag-f"), [KIND_UNPUBLISHED])
+        self.assertEqual(calls, [("/repo", "v3-runtime")])
+        self.assertEqual(h._unpub_esc[("/repo", "v3-runtime", DISPATCHER)],
+                         (1, self.clock.ms, 2))
+
+    def test_unpublished_refresh_rereads_ahead_after_pull(self):
+        # ag-0d30a7 评审 R1-F1：自家 fetch 推进跟踪 ref 非新合并——拉后
+        # 重取 ahead 落账，防下轮 ahead0 失配误清 F299 计数（绕退避与 cap）
+        self.seed("ag-a", state="merged",
+                  updated_ms=self.clock.ms - 61 * MIN, commit="a" * 40,
+                  delivery=DeliveryState(mode="managed", status="delivered",
+                                         commit="a" * 40))
+
+        def refresher(repo_dir, branch):
+            self.gitx.pub = dict(self.gitx.pub, ahead=1)  # 拉后 ahead 2→1
+            return True  # 交付仍真未出版（published 不翻真）
+
+        h = HealthService(self.storage, self.oc, self.messaging,
+                          clock=self.clock, tasks=self.tasksvc,
+                          emailer=self.email_fn, gitx=self.gitx,
+                          origin_refresher=refresher)
+        h.tick()
+        self.assertEqual(self.escalate_kinds("ag-a"), [KIND_UNPUBLISHED])
+        self.assertEqual(h._unpub_esc[("/repo", "v3-runtime", DISPATCHER)],
+                         (1, self.clock.ms, 1))  # 新 ahead 落账
+        h.tick()  # ahead 稳定：计数不清零，退避续拍 streak 连续
+        self.clock.advance(GAP0_MS + 1_000)
+        h.tick()
+        self.assertEqual(self.escalate_kinds("ag-a"), [KIND_UNPUBLISHED] * 2)
+
     def test_unpublished_sequences_per_branch_independent(self):
         # Req: F299 不同分支各一条序列互不影响；单支推送只出该支的账
         self.gitx.pub_by_branch = {

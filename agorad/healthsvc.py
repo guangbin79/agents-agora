@@ -194,6 +194,7 @@ class PublicationGitx(typing.Protocol):
                                since=None) -> bool: ...
     def lines_settled_on_origin(self, repo_dir, commit, branch,
                                 since=None) -> bool: ...
+    def fetch_origin_ref(self, repo_dir, branch) -> bool: ...  # ag-0d30a7 唯一联网方法（升级前最后核验）
 
 
 class Notifier(typing.Protocol):
@@ -232,13 +233,17 @@ class HealthService:
                  emailer=None, gitx=None, stale_after_ms=STALE_AFTER_MS,
                  ext_stale_after_ms=EXT_STALE_AFTER_MS,
                  unpublished_after_ms=UNPUBLISHED_AFTER_MS,
-                 infra_grace_ms=INFRA_GRACE_MS, requeue=None):
+                 infra_grace_ms=INFRA_GRACE_MS, requeue=None,
+                 origin_refresher=None):
         self._store, self._oc, self._msg = store, oc, notifier
         self._clock = clock or (lambda: epoch_ms(time.time()))
         self._recover = recover
         self._tasks = tasks
         self._emailer = emailer  # 邮件缝：(tid, body) -> bool（缺省无）
         self._gitx = gitx
+        # ag-0d30a7 升级前最后核验：callable(repo_dir, branch) -> bool
+        # （缺省 None＝现行为零变化；compose 装 gitx.fetch_origin_ref）
+        self._origin_refresher = origin_refresher
         self._stale_after_ms = stale_after_ms
         self._ext_stale_after_ms = ext_stale_after_ms
         self._unpublished_after_ms = unpublished_after_ms
@@ -1120,25 +1125,8 @@ class HealthService:
                 key = (t.project_dir, t.target_branch,
                        to.dispatcher_sid if to is not None else None)
                 try:
-                    if self._gitx is None:
-                        pub, unpublished = None, False
-                    else:
-                        pub = self._gitx.publication(t.project_dir,
-                                                     t.target_branch)
-                        # 分支 ahead 可能来自无关提交；交付 commit 也可能被
-                        # rebase 改 sha 后出版；rebase 孪生还可能上下文漂移/
-                        # 纯二进制交付致 patch-id 两层失明——sha、补丁与内容
-                        # 落定（ag-b0efd4）均不在 origin 才拍
-                        unpublished = bool(
-                            pub and pub.get("origin_ref") and d.commit
-                            and not self._gitx.published_on_origin(
-                                t.project_dir, d.commit, pub["branch"])
-                            and not self._gitx.patch_equivalent_on_origin(
-                                t.project_dir, d.commit, pub["branch"])
-                            and not self._content_settled(
-                                tid, t.project_dir, d.commit,
-                                pub["branch"],
-                                delivered_base / 1000.0))
+                    pub, unpublished = self._unpub_judged(tid, t, d,
+                                                          delivered_base)
                 except Exception:
                     unpub_sick.add(key)  # 对账不可得：保账不清（下轮重试）
                     continue
@@ -1153,6 +1141,29 @@ class HealthService:
             if ahead0 is not None and ahead != ahead0:
                 n = 0
             elif now - last < self._gap(n) or n >= 3:
+                continue
+            # ag-0d30a7 升级前最后核验：拍人前拉一次远端补偿读数滞后
+            # （squash 整合下 origin 已含交付而跟踪 ref 未 fetch 的误报），
+            # 按新读数重估三层——刷新后已出版＝本窗不出账；rescue 也推进
+            # 末拍占掉本窗动作槽（每退避窗至多拉一次）；拉/重估失败按
+            # 原判升级（离线安全退化）
+            if self._origin_refresher is not None:
+                try:
+                    pulled = self._origin_refresher(key[0],
+                                                    rows[0][2].get("branch"))
+                except Exception:
+                    pulled = False
+                if pulled:
+                    try:  # 拉后读数已变：重取 ahead 落账/上行——自家 fetch
+                        # 推进跟踪 ref 非新合并，落拉前值会致下轮 ahead0
+                        # 失配误清 F299 计数（绕过退避档与 cap）
+                        ahead = self._gitx.publication(
+                            key[0], key[1]).get("ahead", ahead)
+                    except Exception:
+                        pass  # 读数不可得：按拉前值落账（离线安全退化）
+                    self._unpub_esc[key] = (n, now, ahead)
+                    rows = [r for r in rows if self._row_still_unpub(tasks, r)]
+            if not rows:
                 continue
             rows.sort(reverse=True)  # delivered 最新的单做路由载体
             self.escalate(
@@ -1170,6 +1181,38 @@ class HealthService:
         for tid in list(self._settled_audit):
             if tid not in tasks:
                 del self._settled_audit[tid]
+
+    def _unpub_judged(self, tid, t, d, delivered_base):
+        """unpublished 三层判据单源（sha 祖先/patch-id/内容落定，ag-b0efd4）：
+        分支 ahead 可能来自无关提交；交付 commit 也可能被 rebase 改 sha 后
+        出版；rebase 孪生还可能上下文漂移/纯二进制交付致 patch-id 两层失明
+        ——sha、补丁与内容落定均不在 origin 才判未出版。gitx 缺席＝不判；
+        读数不可得（异常）上抛交调用方保账（unknown≠不适用，R1 B8）。"""
+        if self._gitx is None:
+            return None, False
+        pub = self._gitx.publication(t.project_dir, t.target_branch)
+        unpublished = bool(
+            pub and pub.get("origin_ref") and d.commit
+            and not self._gitx.published_on_origin(
+                t.project_dir, d.commit, pub["branch"])
+            and not self._gitx.patch_equivalent_on_origin(
+                t.project_dir, d.commit, pub["branch"])
+            and not self._content_settled(
+                tid, t.project_dir, d.commit, pub["branch"],
+                delivered_base / 1000.0))
+        return pub, unpublished
+
+    def _row_still_unpub(self, tasks, row):
+        """fetch 后按新读数重估单行三层（ag-0d30a7 刷新核验）：任务已除籍
+        /交付缺失/重估不可得按原判保留（离线安全退化）。"""
+        t = tasks.get(row[1])
+        if t is None or t.delivery is None:
+            return True
+        try:
+            _, unpub = self._unpub_judged(row[1], t, t.delivery, row[0])
+        except Exception:
+            return True
+        return unpub
 
     def _content_settled(self, tid, project_dir, commit, branch,
                          since=None) -> bool:

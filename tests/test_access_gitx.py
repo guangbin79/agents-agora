@@ -870,6 +870,35 @@ class TestPublishedOnOrigin(unittest.TestCase):
         self.assertFalse(self.gx.patch_equivalent_on_origin(
             str(self.repo), delivery, "ghost"))  # 无跟踪 ref：无从证实
 
+    def test_fetch_origin_ref_advances_tracking_ref(self):
+        # ag-0d30a7 唯一联网方法：真拉远端。滞后期态复刻（ag-125652）：
+        # 出版经他仓合并线推进——origin 已含交付而本仓跟踪 ref 未 fetch，
+        # fetch 前判未出版（误报形态），fetch 后跟踪 ref 前进、判据翻真
+        origin = self.tmp / "origin.git"
+        self._git(["init", "--bare", "-b", "main", str(origin)])
+        self._git(["remote", "add", "origin", str(origin)])
+        self._git(["push", "origin", "main"])
+        clone = self.tmp / "pub"
+        self._git(["clone", "-q", str(origin), str(clone)])  # 出版走他仓
+        self._git(["config", "user.email", "t@t"], cwd=clone)
+        self._git(["config", "user.name", "t"], cwd=clone)
+        (clone / "src.py").write_text("v2")
+        self._git(["add", "-A"], cwd=clone)
+        self._git(["commit", "-m", "work"], cwd=clone)
+        self._git(["push", "-q", "origin", "main"], cwd=clone)
+        work = self._git(["rev-parse", "main"], cwd=clone).stdout.strip()
+        self.assertNotEqual(
+            self._git(["rev-parse", "refs/remotes/origin/main"])
+            .stdout.strip(), work)  # 未 fetch：跟踪 ref 停旧值（误报形态）
+        self.assertTrue(self.gx.fetch_origin_ref(str(self.repo), "main"))
+        self.assertEqual(self._git(
+            ["rev-parse", "refs/remotes/origin/main"]).stdout.strip(),
+            work)  # 跟踪 ref 前进
+        self.assertTrue(self.gx.published_on_origin(
+            str(self.repo), work, "main"))  # fetch 后判据翻真
+        self.assertFalse(self.gx.fetch_origin_ref(  # 拉失败如实 False
+            str(self.repo), "nosuch"))
+
 
 class TestContentSettledOnOrigin(TestPublishedOnOrigin):
     """内容落定（ag-b0efd4 第三层）：unpublished 探针 rebase 孪生残留两

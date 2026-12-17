@@ -520,6 +520,20 @@ class Gitx:
                                f"（refs/heads/{branch}: {sha!r}）")
         return sha
 
+    def fetch_origin_ref(self, repo_dir: str, branch: str) -> bool:
+        """git fetch origin <branch>——gitx 唯一联网方法（ag-0d30a7）：
+        仅供 healthsvc unpublished 升级前最后核验（squash 整合下 origin
+        已含交付但跟踪 ref 未 fetch 的读数滞后补偿）；其余方法零网络
+        as-of-last-fetch 是 F110 刻意设计，语义不动。True＝拉取成功
+        （跟踪 ref 是否前进交调用方按新读数重估）；失败/超时/异常一律
+        False（离线安全退化，调用方按原判升级）。"""
+        try:
+            r = self._git(["fetch", "origin", branch], cwd=repo_dir,
+                          check=False, timeout=30)
+        except Exception:
+            return False
+        return r.returncode == 0
+
     def publication(self, repo_dir: str, branch: str = None) -> dict:  # P1b ag-454fbe
         """origin 出版投影（零网络，refs-only）：本地权威交付后 merged≠已出版
         origin——target_ref=本地目标支 tip、origin_ref=origin/<branch> 跟踪 ref

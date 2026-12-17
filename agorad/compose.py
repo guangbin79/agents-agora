@@ -1014,6 +1014,8 @@ class V3Stack:
                                     tasks=self.tasks, emailer=emailer,
                                     gitx=gitx, recover=self.recover,
                                     infra_grace_ms=self._infra_grace_ms,
+                                    origin_refresher=getattr(
+                                        gitx, "fetch_origin_ref", None),  # ag-0d30a7 升级前联网核验（gitx 未投影 fetch 面＝缺省 None 现行为）
                                     requeue=self.enqueue)  # Req: F130 门队列晚绑投递缝
         self.peer = PeerBoard(repo, self.home, clock=self.clock,
                               lock=self.write_lock)
