@@ -376,3 +376,64 @@ def test_purge_gates_refuse(tmp_path, monkeypatch):
     monkeypatch.setenv("AGORA_HOME", str(plain))            # ④ 缺 .agora
     assert _u().main(["--purge-home"]) == 1
     assert (plain / "notagorahome").exists()
+
+
+def test_purge_default_layout_inside_home(tmp_path, monkeypatch):
+    """Req: F414（评审 C2 回归）：缺省装位 $HOME/.agents-agora-plaza 是 $HOME
+    的后代——四道闸必须放行（gate② 只拒本体/祖先/根，后代放行）。"""
+    home, _plaza = _mkfix(tmp_path, monkeypatch, path_only=True)
+    monkeypatch.delenv("AGORA_HOME", raising=False)          # 走缺省发现链
+    assert not (home / ".agora-home").exists()
+    plaza = home / ".agents-agora-plaza"
+    (plaza / ".agora").mkdir(parents=True)
+    (plaza / "keepme").write_text("x")
+    assert _u().main(["--purge-home"]) == 0
+    assert not plaza.exists()
+
+
+def test_service_json_malformed_tolerated(tmp_path, monkeypatch, sysctl_shim_dir):
+    """Req: F414（评审 B2/C3 回归）：service.json 坏形（顶层非对象/NaN/超大整数/
+    字符串 pid）＝(None, None) 优雅路径——不裸崩，照常卸载其余足迹。"""
+    _home, plaza = _mkfix(tmp_path, monkeypatch, sysctl_shim_dir)
+    (plaza / ".agora/agorad").mkdir(parents=True)
+    for raw in ("[]", '{"pid": NaN, "port": 1}', f'{{"pid": {2 ** 63}, "port": 1}}',
+                '{"pid": "str", "port": true}'):
+        (plaza / ".agora/service.json").write_text(raw)
+        assert _u().main([]) == 0, raw
+    assert not (plaza / ".agora/agorad").exists()
+
+
+def test_recorded_pid_refused(tmp_path, monkeypatch, sysctl_shim_dir):
+    """Req: F414（评审 B1/C1 回归）：记录 pid≤1（组级信号语义）拒绝发信号——
+    响亮 Fail rc1，绝不把自己/全用户进程卷进来。"""
+    _home, plaza = _mkfix(tmp_path, monkeypatch, sysctl_shim_dir)
+    (plaza / ".agora").mkdir(parents=True)
+    (plaza / ".agora/service.json").write_text('{"pid": 0, "port": 1}')
+    assert _u().main([]) == 1
+    assert _pid_alive(os.getpid())                            # 自身无恙
+
+
+def test_purge_partial_failure_loud(tmp_path, monkeypatch):
+    """Req: F414（评审 B5/C4/A1 回归）：purge 部分删除失败＝响亮 Fail rc1，
+    不假报「已 purge」。（不可删夹具仅临时目录，finally 还权限。）"""
+    _home, plaza = _mkfix(tmp_path, monkeypatch, path_only=True)
+    locked = plaza / ".agora/locked"
+    locked.mkdir(parents=True)
+    (locked / "f").write_text("x")
+    os.chmod(locked, 0o000)
+    try:
+        assert _u().main(["--purge-home"]) == 1
+        assert plaza.exists()                                 # 未假报清净
+    finally:
+        os.chmod(locked, 0o700)
+
+
+def test_wants_not_a_directory_tolerated(tmp_path, monkeypatch, sysctl_shim_dir):
+    """Req: F414（评审 B6 回归）：default.target.wants 为普通文件时摘链接
+    不裸崩（NotADirectoryError 容忍），卸载照常完成。"""
+    home, _plaza = _mkfix(tmp_path, monkeypatch, sysctl_shim_dir)
+    ud = home / ".config/systemd/user"
+    ud.mkdir(parents=True)
+    (ud / "default.target.wants").write_text("not a dir")
+    (ud / "agorad.path").write_text(f"[Path]\n{_u().PATH_UNIT_FINGERPRINT}\n")
+    assert _u().main([]) == 0
