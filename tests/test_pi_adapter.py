@@ -30,7 +30,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from agorad.access import worker_home  # Req: F409 暂存 home
 from agorad.access.dsh import HarnessRouter  # noqa: E402
-from agorad.access.pi import Pi, PiUnavailable  # noqa: E402
+from agorad.access.pi import (  # noqa: E402  # payload_root: Req: F417
+    Pi, PiUnavailable, payload_root)
 
 
 _DIGEST = hashlib.sha256(b"tok").hexdigest()[:16]  # 暂存测试牌摘要段
@@ -536,6 +537,91 @@ class TestPiAdapter(unittest.TestCase):
             self.pi.create(str(self.tmp / "nope"), "boot")
         with self.assertRaises(PiUnavailable):  # 坏 model 形
             self.pi.create(str(self.env_dir), "boot", model="nodash")
+
+    def test_create_refuses_credential_payload_root(self):  # Req: F417
+        """拒绝闸（dsh 同形钉）：repo_root 含 credential.token 即拒——任何
+        容器参数存在之前（spawn 桩零调用）；.agora 即 root 凭据本身。"""
+        (self.tmp / "credential.token").write_text("t", encoding="utf-8")
+        with self.assertRaises(PiUnavailable):
+            self.pi.create(str(self.env_dir), "boot")
+        self.assertEqual(self.proc_holder, {})  # 容器参数未构造
+
+
+class TestPayloadRootResolutionPi(unittest.TestCase):
+    """Req: F417 三布局解析（pi 同形钉，先红：解析函数尚不存在）。
+
+    仓库检出→仓根；pipx 安装→sys.prefix/share/agents-agora；安装态部署
+    daemon→worker-share（绝非 .agora）；未知布局→回退 parents[2]。
+    getuserbase 一层经 PYTHONUSERBASE env 注入（site.getuserbase 逐调用读）。
+
+    注：仓库布局判据是 pi 自己钉的载荷件（pi-shim/agora-pi-shim.ts）——
+    同形不同字面量；仓检出里 dsh/pi 载荷件同在，两适配器解析结果恒一致。"""
+
+    MARKER = Path("pi-shim") / "agora-pi-shim.ts"  # pi 适配器钉的载荷件
+
+    def _tmp(self):
+        import shutil
+        import tempfile
+        root = Path(tempfile.mkdtemp(prefix="f417-pi-t-"))
+        self.addCleanup(shutil.rmtree, root, ignore_errors=True)
+        return root
+
+    def _start(self, root):
+        """注入起点＝<root>/agorad/access/pi.py 形（parents[2]＝root）。"""
+        (root / "agorad" / "access").mkdir(parents=True)
+        (root / "agorad" / "access" / "pi.py").write_text(
+            "# stub\n", encoding="utf-8")
+        return root / "agorad" / "access" / "pi.py"
+
+    def _write_marker(self, base):
+        (base / self.MARKER).parent.mkdir(parents=True)
+        (base / self.MARKER).write_text("x", encoding="utf-8")
+
+    def test_repo_layout_resolves_to_repo_root(self):
+        root = self._tmp()
+        start = self._start(root)
+        self._write_marker(root)
+        self.assertEqual(payload_root(start), root)
+
+    def test_installed_layout_resolves_to_worker_share_not_agora(self):
+        root = self._tmp()
+        start = self._start(root)
+        share = root / "worker-share"
+        self._write_marker(share)
+        (root / "root.json").write_text("{}", encoding="utf-8")  # .agora 同构
+        (root / "credential.token").write_text("t", encoding="utf-8")
+        self.assertEqual(payload_root(start), share)  # 绝不落凭据所在
+
+    def test_pipx_layout_resolves_to_share_agents_agora(self):
+        venv = self._tmp()
+        start = self._start(venv / "site-packages")  # parents[2]＝site-packages
+        share = venv / "share" / "agents-agora"
+        self._write_marker(share)
+        ubase = self._tmp()
+        with mock.patch("sys.prefix", str(venv)), \
+                mock.patch.dict(os.environ, {"PYTHONUSERBASE": str(ubase)}):
+            self.assertEqual(payload_root(start), share)
+
+    def test_userbase_layout_resolves_to_userbase_share(self):
+        import site
+        venv, ubase = self._tmp(), self._tmp()
+        start = self._start(venv / "site-packages")
+        share = ubase / "share" / "agents-agora"
+        self._write_marker(share)
+        with mock.patch("sys.prefix", str(venv)), \
+                mock.patch.dict(os.environ, {"PYTHONUSERBASE": str(ubase)}), \
+                mock.patch.object(site, "USER_BASE", None):  # getuserbase 缓存重置
+            self.assertEqual(payload_root(start), share)
+
+    def test_unknown_layout_falls_back_to_parents2(self):
+        root = self._tmp()
+        start = self._start(root)  # 零候选在位＝回退 parents[2]
+        import site
+        venv, ubase = self._tmp(), self._tmp()
+        with mock.patch("sys.prefix", str(venv)), \
+                mock.patch.dict(os.environ, {"PYTHONUSERBASE": str(ubase)}), \
+                mock.patch.object(site, "USER_BASE", None):
+            self.assertEqual(payload_root(start), root)
 
 
 # ---- B 段：HarnessRouter（pi 路由） ----

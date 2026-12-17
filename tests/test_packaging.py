@@ -130,6 +130,14 @@ class PyprojectContractTest(unittest.TestCase):
     def test_version_attr(self):
         self.assertIn('attr = "agorad.main._VERSION"', self.text)
 
+    def test_mcp_module_in_share_data_files(self):  # Req: F417
+        """agora_mcp_v4.py 入 share/agents-agora 数据面（容器 worker-share
+        载荷件——cordis.worker.yml 钉 /work/repo/agora_mcp_v4.py，安装态
+        与 pipx 布局都靠数据面供件；py-modules 仅 console script 面）。"""
+        self.assertIn(
+            '"share/agents-agora" = ["install.sh", "agora", '
+            '"uninstall.sh", "agora_mcp_v4.py"]', self.text)
+
 
 class EntryPointsTest(unittest.TestCase):
     """四 entry callable 可导入（Req: F31；agora-mcp 指向 v4 壳 Req: F384）。"""

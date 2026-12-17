@@ -54,7 +54,9 @@ import json
 import math
 import os
 import pathlib
+import site
 import subprocess
+import sys
 import threading
 import time
 
@@ -100,9 +102,37 @@ _AGENT_FILES = {
 }
 
 
-def payload_root():
-    """pi 载荷根（仓/安装 payload 顶层：pi-shim/＋agora-plugin/ 所在）。"""
-    return pathlib.Path(__file__).resolve().parents[2]
+_CREDENTIAL_SENTINELS = ("root.json", "credential.token", "root.token")
+
+
+def payload_root(start=None):
+    """pi 载荷根解析（Req: F417 三布局按序尝试＋末位回退；dsh 同形）。
+
+    谁含本适配器钉的 worker 配置（pi-shim/agora-pi-shim.ts）谁当选，
+    按序：仓库检出（parents[2]）、安装态部署 daemon（install.sh 拷出的
+    parents[2]/worker-share）、pipx/venv 安装（sys.prefix/share/
+    agents-agora）、userbase 同形一层（installer.py 三候选先例）——
+    site-packages 不含数据面，旧 parents[2] 判据在安装态必碎。全不中
+    回退 parents[2]：未知布局与今日同款响亮失败。start＝测试注入起点
+    （缺省本文件）。"""
+    here = pathlib.Path(start) if start is not None else pathlib.Path(__file__)
+    base = here.resolve().parents[2]
+    for cand in (base, base / "worker-share",
+                 pathlib.Path(sys.prefix) / "share" / "agents-agora",
+                 pathlib.Path(site.getuserbase()) / "share" / "agents-agora"):
+        if (cand / "pi-shim" / "agora-pi-shim.ts").is_file():
+            return cand
+    return base
+
+
+def credential_sentinel(root):
+    """Req: F417 凭据哨兵探针：root.json/credential.token/root.token 任一
+    在场即返回其名——.agora 本身即 root 凭据所在地，永不可作挂载源。"""
+    base = pathlib.Path(root)
+    for name in _CREDENTIAL_SENTINELS:
+        if (base / name).exists():
+            return name
+    return None
 
 
 class PiUnavailable(Exception):
@@ -164,6 +194,10 @@ class Pi:
         逐次重播种——见模块 docstring W-1 补注）；会话 cwd＝容器挂载位
         /work/task-env。返回 pi 会话 id（shim /cred_for_sid 同源）。title
         经 set_session_name 落地（best-effort：失败不废启动）。"""
+        sentinel = credential_sentinel(self.repo_root)
+        if sentinel:  # Req: F417 拒绝闸最前：凭据目录永不为挂载源；先于
+            raise PiUnavailable(  # 一切容器参数构造（F411 转译收口 failed）
+                f"worker 载荷根含 root 凭据（{sentinel}）——拒启动")
         env_dir = str(pathlib.Path(env_dir))
         agora_home = str(self.home or os.environ.get("AGORA_HOME") or "")
         if not os.path.isdir(env_dir):

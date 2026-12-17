@@ -67,11 +67,18 @@ git、opencode、pipx）：
 9. 真机哨兵尾拍（首尾全等；真 HOME 零新增 agorad.* 单元文件，不等即
    harness 失败）。
 
-已装布局解析注记（F406 终审）：容器 shim 打包在 share/agents-agora 下，而
-`agorad/access/dsh.py` 的 `payload_root()` 解析到 site-packages，dsh.py 钉
-`/work/repo/dsh-shim/cordis.worker.yml`（容器内挂载位）。harness 在已装
-venv 里断言 shim 文件在网关将挂载的路径上能否解析并如实报告——不一致是
-finding，不是通过。
+已装布局解析口径（Req: F417 封洞）：此前容器 shim 打包在 share/agents-agora
+下，而 `payload_root()` 判 `parents[2]`——pipx 安装解析到 site-packages
+（载荷件不在，容器 worker 起不来），安装态部署 daemon（install.sh 装的
+`$AGORA_HOME/.agora/agorad/main.py`）解析到 `.agora` 本身——那是 root
+凭据所在地，会把 root 牌只读挂进走宿主网络的容器。影响范围：OpenCode
+宿主与从检出目录直接运行的 daemon 不受影响；pipx 安装与安装态部署 daemon
+（两种安装模式）此前都受影响。现已三层收口：`payload_root()` 按序解析
+（仓检出→worker-share→share/agents-agora→userbase），install.sh 把容器
+载荷拷进 `$AGORA_HOME/.agora/worker-share`（独立挂载源，与凭据分居），
+网关在构造任何容器参数前拒绝解析结果含 root.json/credential.token/
+root.token 的目录（适配器 unavailable，run 落 failed 可再派发）。harness
+同项检查已从「报告 finding」改为失败。
 
 ## 证据归档
 
@@ -80,9 +87,13 @@ finding，不是通过。
 终态、unverified 清单、哨兵结论）。归档经脱敏与终检：无牌值/Bearer/密钥形
 字符串，无真实 home 路径与用户名。
 
-- 归档 stamp：`20261217T064330Z`（本提交引入；运行时代码＝基线 5f1d7a6＋
-  本单交付文件，与入库版逐字一致——归档生成后交付文件零改动）
+- 归档 stamp：`20261217T064330Z`（F416 引入；运行时代码＝基线 5f1d7a6＋
+  其交付文件，与入库版逐字一致）
 - unverified（如实记录）：真实 opencode serve＋真实模型 leg——按任务契约
   以仓内 stub 零模型运行，真服务腿未验证。
-- 已知 finding（不判 fail）：已装布局下 `dsh.py payload_root()` 解析到
-  site-packages，shim 打包在 share/agents-agora，网关挂载位不解析。
+- 已封洞记录（Req: F417）：已装布局下 `payload_root()` 曾解析到
+  site-packages（pipx）或 `.agora` 本身（安装态 daemon）——后者会把 root
+  凭据挂进容器；现按三布局解析＋凭据拒绝闸封堵，harness 同项检查改为失败。
+- 归档 stamp：`20261217T084525Z`（F417 完整 harness 运行，含解析面
+  fail 闸与 worker-share 断言；运行时代码＝本单交付文件，与入库版逐字
+  一致——归档生成后交付文件零改动）

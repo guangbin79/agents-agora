@@ -222,7 +222,9 @@ def phase_lifecycle(repo_dir):
     record("lifecycle", {"task_id": tid, "final_version": after["version"], "state": after["state"], "phases": phases, "run_id": done["run"]["id"]})
     print(f"lifecycle: {tid} closed v{after['version']} verify_only meta={phases}")
 def phase_payload():
-    # 契约 8/10：载荷哈希==新 venv site-packages/agorad；不写 PAYLOAD_VERSION；shim 挂载位如实报
+    # 契约 8/10＋Req: F417：载荷哈希==新 venv site-packages/agorad；不写
+    # PAYLOAD_VERSION；解析面 fail 闸（旧口径「报告 finding」已废除——解析
+    # 错位或凭据在场一律 harness 失败）
     payload = HOME / ".agora" / "agorad"
     venv_pkg = pathlib.Path(_venv_site()) / "agorad"
     if not venv_pkg.is_dir() or not payload.is_dir():
@@ -232,13 +234,54 @@ def phase_payload():
     hp, hv = _tree_hash(payload), _tree_hash(venv_pkg)
     if hp != hv:
         _fail(f"载荷哈希 ≠ 新 venv site-packages/agorad（{hp[:12]}≠{hv[:12]}）")
-    share = glob.glob(os.environ["PIPX_HOME"] + "/venvs/agents-agora/share/agents-agora/dsh-shim/*")
-    sp_shim = venv_pkg.parent / "dsh-shim"  # 网关挂载位解析面（payload_root）
-    record("payload", {"payload_sha256": hp, "share_dsh_shim": sorted(pathlib.Path(p).name for p in share),
-                       "site_packages_dsh_shim_resolves": sp_shim.is_dir()})
-    print("payload: 哈希一致；" + ("shim 挂载位解析在位" if sp_shim.is_dir() else
-          "finding: dsh.py payload_root() 解析到 site-packages，而 shim 打包在 "
-          "share/agents-agora（挂载位不解析）——不一致为 finding，不判 fail"))
+    # Req: F417 解析面：在已装 venv 解释器内取 payload_root() 结果（网关
+    # 生产语义＝console script 跑在 venv python——sys.prefix 才是 venv 根；
+    # 本 verify 进程是系统 python，直调会拿 /usr 当 prefix 误判）。
+    # 断言：三布局解析结果含全部容器载荷件且零 root 凭据；安装态（daemon
+    # 从 .agora 载荷运行）必须解析到 worker-share 而非 .agora
+    venv_py = pathlib.Path(_venv_site()).parents[2] / "bin" / "python"
+    probe = (
+        "import json, sys\n"
+        "sys.path.insert(0, sys.argv[1])\n"
+        "from agorad.access import dsh as dsh_acc, pi as pi_acc\n"
+        "root = dsh_acc.payload_root()\n"
+        "print(json.dumps({\n"
+        "    'dsh': str(root), 'pi': str(pi_acc.payload_root()),\n"
+        "    'daemon': str(dsh_acc.payload_root(sys.argv[2])),\n"
+        "    'sentinel': dsh_acc.credential_sentinel(root)}))\n"
+    )
+    try:
+        out = subprocess.run(
+            [str(venv_py), "-c", probe, _venv_site(),
+             str(payload / "access" / "dsh.py")],
+            capture_output=True, text=True, timeout=120, check=True).stdout
+    except (OSError, subprocess.SubprocessError) as e:
+        _fail(f"已装适配器解析探针失败: {e}")
+    view = json.loads(out)
+    root = pathlib.Path(view["dsh"])
+    if view["dsh"] != view["pi"]:
+        _fail(f"dsh/pi 解析不一致: {view['dsh']} != {view['pi']}")
+    need = ["dsh-shim/cordis.worker.yml", "pi-shim/agora-pi-shim.ts",
+            "agora_mcp_v4.py"]
+    missing = [n for n in need if not (root / n).is_file()]
+    if missing:
+        _fail(f"解析挂载位 {root} 缺载荷件: {missing}")
+    if view["sentinel"]:
+        _fail(f"挂载位 {root} 含 root 凭据（{view['sentinel']}）——拒挂（F417）")
+    if root == HOME / ".agora":
+        _fail(".agora 本身成了挂载源——凭据闸应拒（F417）")
+    share = HOME / ".agora" / "worker-share"  # agora-install 拷出的独立目录
+    missing = [n for n in need if not (share / n).is_file()]
+    if missing:
+        _fail(f"安装态 worker-share 载荷缺失 {share}: {missing}")
+    if view["daemon"] != str(share):
+        _fail(f"安装态布局解析未落 worker-share: {view['daemon']}")
+    record("payload", {"payload_sha256": hp,
+                       "payload_root_resolves": True,
+                       "worker_share_in_place": True,
+                       "credential_free": True})
+    print("payload: 哈希一致；解析挂载位含全部载荷件零凭据；worker-share 在位"
+          "（安装态解析 worker-share，.agora 非挂载源）")
 def phase_procaudit(label):
     # 契约 8 收尾（夹具范围——生产面与本机其他 agora 进程不在本夹具生命周期内）：
     # 夹具进程无 v3 壳 agora_mcp.py 引用、无已删除载荷可执行

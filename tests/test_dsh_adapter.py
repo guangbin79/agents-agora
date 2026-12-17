@@ -26,7 +26,8 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from agorad.access import worker_home  # Req: F409 暂存 home
-from agorad.access.dsh import Dsh, DshUnavailable, HarnessRouter  # noqa: E402
+from agorad.access.dsh import (  # noqa: E402  # payload_root: Req: F417
+    Dsh, DshUnavailable, HarnessRouter, payload_root)
 
 
 # ---- A 段基件：进程内假 JSON-RPC 服务端 ----
@@ -489,6 +490,97 @@ class TestDshAdapter(unittest.TestCase):
         # 坏帧后注入通道照常（读线程活着）
         self._proc().server.requests.clear()
         self.assertTrue(self.dsh.inject(sid, "still-alive"))
+
+    def test_create_refuses_credential_payload_root(self):  # Req: F417
+        """拒绝闸（本单最要紧钉子）：repo_root 含 root.json 即拒——任何
+        容器参数存在之前（spawn 桩零调用）；.agora 即 root 凭据本身，
+        布局漂移不得把凭据只读挂进走宿主网络的容器。"""
+        (self.tmp / "root.json").write_text("{}", encoding="utf-8")
+        with self.assertRaises(DshUnavailable):
+            self.dsh.create(str(self.env_dir), "boot")
+        self.assertEqual(self.proc_holder, {})  # 容器参数未构造
+
+
+class TestPayloadRootResolution(unittest.TestCase):
+    """Req: F417 三布局解析（先红：解析函数尚不存在）。
+
+    同形钉四枚：仓库检出→仓根；pipx 安装→sys.prefix/share/agents-agora；
+    安装态部署 daemon→worker-share（绝非 .agora）；未知布局→回退
+    parents[2]（响亮失败与今日同款）。getuserbase 一层经 PYTHONUSERBASE
+    env 注入（site.getuserbase 逐调用读 env）。"""
+
+    MARKER = Path("dsh-shim") / "cordis.worker.yml"  # dsh 适配器钉的载荷件
+
+    def _tmp(self):
+        import shutil
+        import tempfile
+        root = Path(tempfile.mkdtemp(prefix="f417-dsh-t-"))
+        self.addCleanup(shutil.rmtree, root, ignore_errors=True)
+        return root
+
+    def _start(self, root):
+        """注入起点＝<root>/agorad/access/dsh.py 形（parents[2]＝root）。"""
+        (root / "agorad" / "access").mkdir(parents=True)
+        (root / "agorad" / "access" / "dsh.py").write_text(
+            "# stub\n", encoding="utf-8")
+        return root / "agorad" / "access" / "dsh.py"
+
+    def _sandbox(self):
+        """候选 3/4 沙箱：sys.prefix 与 PYTHONUSERBASE 全指空目录（解析
+        判定与宿主安装态解耦）；site.USER_BASE 重置＝getuserbase 缓存
+        （模块全局，首调后固化）不吞本次 env。"""
+        import site
+        venv, ubase = self._tmp(), self._tmp()
+        return (mock.patch("sys.prefix", str(venv)),
+                mock.patch.dict(os.environ, {"PYTHONUSERBASE": str(ubase)}),
+                mock.patch.object(site, "USER_BASE", None))
+
+    def test_repo_layout_resolves_to_repo_root(self):
+        root = self._tmp()
+        start = self._start(root)
+        (root / self.MARKER).parent.mkdir(parents=True)
+        (root / self.MARKER).write_text("x", encoding="utf-8")
+        self.assertEqual(payload_root(start), root)
+
+    def test_installed_layout_resolves_to_worker_share_not_agora(self):
+        root = self._tmp()
+        start = self._start(root)
+        share = root / "worker-share"
+        (share / self.MARKER).parent.mkdir(parents=True)
+        (share / self.MARKER).write_text("x", encoding="utf-8")
+        (root / "root.json").write_text("{}", encoding="utf-8")  # .agora 同构
+        (root / "credential.token").write_text("t", encoding="utf-8")
+        self.assertEqual(payload_root(start), share)  # 绝不落凭据所在
+
+    def test_pipx_layout_resolves_to_share_agents_agora(self):
+        venv = self._tmp()
+        start = self._start(venv / "site-packages")  # parents[2]＝site-packages
+        share = venv / "share" / "agents-agora"
+        (share / self.MARKER).parent.mkdir(parents=True)
+        (share / self.MARKER).write_text("x", encoding="utf-8")
+        ubase = self._tmp()
+        with mock.patch("sys.prefix", str(venv)), \
+                mock.patch.dict(os.environ, {"PYTHONUSERBASE": str(ubase)}):
+            self.assertEqual(payload_root(start), share)
+
+    def test_userbase_layout_resolves_to_userbase_share(self):
+        import site
+        venv, ubase = self._tmp(), self._tmp()
+        start = self._start(venv / "site-packages")
+        share = ubase / "share" / "agents-agora"
+        (share / self.MARKER).parent.mkdir(parents=True)
+        (share / self.MARKER).write_text("x", encoding="utf-8")
+        with mock.patch("sys.prefix", str(venv)), \
+                mock.patch.dict(os.environ, {"PYTHONUSERBASE": str(ubase)}), \
+                mock.patch.object(site, "USER_BASE", None):  # 缓存重置
+            self.assertEqual(payload_root(start), share)
+
+    def test_unknown_layout_falls_back_to_parents2(self):
+        root = self._tmp()
+        start = self._start(root)  # 零候选在位＝回退 parents[2]
+        patch_prefix, patch_env, patch_ub = self._sandbox()
+        with patch_prefix, patch_env, patch_ub:
+            self.assertEqual(payload_root(start), root)
 
 
 class TestWorkerHome(unittest.TestCase):

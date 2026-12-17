@@ -167,6 +167,16 @@ else
     > "$AGORA_HOME/.agora/agorad/PAYLOAD_VERSION"
 fi
 
+# ---- 4b+) worker 载荷独立共享目录（Req: F417）：容器 worker 的挂载源独立于
+#      .agora——.agora 本身是 root 凭据所在地（root.json/credential.token），
+#      网关凭据闸拒绝挂它；worker-share 与凭据分居，容器内钉路径不变。
+#      SRC 统一两模式拷贝源（repo 模式＝$REPO，pkg 模式＝wheel 数据面 $PKG）
+WSHARE="$AGORA_HOME/.agora/worker-share"
+rm -rf "$WSHARE"
+mkdir -p "$WSHARE"
+cp -r "$SRC/dsh-shim" "$SRC/pi-shim" "$SRC/agora-plugin" "$WSHARE/"
+cp -f "$SRC/agora_mcp_v4.py" "$WSHARE/"
+
 # ---- 4c) agora CLI（F14：wait 阻塞谓词；bin 目录 4b 已建）----
 cp -f "$SRC/agora" "$HOME/.local/bin/agora"
 chmod +x "$HOME/.local/bin/agora"

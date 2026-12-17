@@ -152,6 +152,19 @@ class UninstallLegTest(unittest.TestCase):
         self.assertIn("revival", py)  # 等待探测无复活面
 
 
+class WorkerShareResolutionLockTest(unittest.TestCase):
+    """Req: F417：解析面 fail 闸与安装态 worker-share 源级锁。
+
+    payload_root 断言（旧「报告 finding」口径废除）＋worker-share 断言
+    （安装态独立共享目录——.agora 本身是 root 凭据所在地永不为挂载源）。"""
+
+    def test_payload_root_and_worker_share_literals(self):
+        sh, py = _texts(self)
+        self.assertIn("payload_root", py)
+        self.assertIn("worker-share", py)
+        self.assertIn("worker-share", sh)
+
+
 class SentinelTest(unittest.TestCase):
     """真机哨兵：裸 systemctl 只读快照首尾全等＋真 HOME 零新单元文件。"""
 

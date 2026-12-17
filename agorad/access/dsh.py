@@ -49,8 +49,10 @@ import itertools
 import json
 import os
 import pathlib
+import site
 import stat
 import subprocess
+import sys
 import threading
 import time
 import uuid
@@ -68,9 +70,37 @@ _EVENT_CAP = 4000       # 每会话累计事件上限（用量原料/健康摘�
 _STDERR_TAIL = 60       # 容器诊断尾舱行数（失败报因用）
 
 
-def payload_root():
-    """dsh 载荷根（仓/安装 payload 顶层：dsh-shim/＋agora-plugin/ 所在）。"""
-    return pathlib.Path(__file__).resolve().parents[2]
+_CREDENTIAL_SENTINELS = ("root.json", "credential.token", "root.token")
+
+
+def payload_root(start=None):
+    """dsh 载荷根解析（Req: F417 三布局按序尝试＋末位回退）。
+
+    谁含本适配器钉的 worker 配置（dsh-shim/cordis.worker.yml）谁当选，
+    按序：仓库检出（parents[2]）、安装态部署 daemon（install.sh 拷出的
+    parents[2]/worker-share）、pipx/venv 安装（sys.prefix/share/
+    agents-agora）、userbase 同形一层（installer.py 三候选先例）——
+    site-packages 不含数据面，旧 parents[2] 判据在安装态必碎。全不中
+    回退 parents[2]：未知布局与今日同款响亮失败。start＝测试注入起点
+    （缺省本文件）。"""
+    here = pathlib.Path(start) if start is not None else pathlib.Path(__file__)
+    base = here.resolve().parents[2]
+    for cand in (base, base / "worker-share",
+                 pathlib.Path(sys.prefix) / "share" / "agents-agora",
+                 pathlib.Path(site.getuserbase()) / "share" / "agents-agora"):
+        if (cand / "dsh-shim" / "cordis.worker.yml").is_file():
+            return cand
+    return base
+
+
+def credential_sentinel(root):
+    """Req: F417 凭据哨兵探针：root.json/credential.token/root.token 任一
+    在场即返回其名——.agora 本身即 root 凭据所在地，永不可作挂载源。"""
+    base = pathlib.Path(root)
+    for name in _CREDENTIAL_SENTINELS:
+        if (base / name).exists():
+            return name
+    return None
 
 
 def container_name(env_dir, prefix):
@@ -207,6 +237,10 @@ class Dsh:
         dsh-home＝<env>/.dsh-worker-home（每任务独立、随 env 回收）；
         会话 cwd＝容器挂载位 /work/task-env。返回自造 sid（session-<uuid>）。
         title 无 SDK 通道（运行时禁模型标题）——接受形参但不落地。"""
+        sentinel = credential_sentinel(self.repo_root)
+        if sentinel:  # Req: F417 拒绝闸最前：凭据目录永不为挂载源；先于
+            raise DshUnavailable(  # 一切容器参数构造（F411 转译收口 failed）
+                f"worker 载荷根含 root 凭据（{sentinel}）——拒启动")
         env_dir = str(pathlib.Path(env_dir))
         agora_home = str(self.home or os.environ.get("AGORA_HOME") or "")
         if not os.path.isdir(env_dir):

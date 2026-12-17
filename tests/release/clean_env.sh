@@ -137,6 +137,8 @@ SHIMEOF
     || { echo "install 后无 service.json/root.json（daemon 未拉起）——fail-loud"; exit 1; }
   python3 -c 'import json,os; d=json.load(open(os.path.join(os.environ["AGORA_HOME"],".agora","service.json"))); assert d["backend"]=="v4" and len(d)==7, d'
   python3 -c 'import json,os; ocj=json.load(open(os.path.join(os.environ["HOME"],".config/opencode/opencode.json"))); assert ocj["mcp"]["agora"]["command"]==["agora-mcp"], ocj["mcp"]["agora"]'
+  [ -f "$AGORA_HOME/.agora/worker-share/dsh-shim/cordis.worker.yml" ] \
+    || { echo "worker-share 缺失——安装态挂载源不成立（Req: F417）"; exit 1; }
   python3 tests/release/clean_env_verify.py catalog "$WHEEL"
   # ---- 契约 6 verify_only 全链：夹具内临时真实 git 仓为任务项目 ----
   PROJ="$FIX/proj/myrepo"; mkdir -p "$PROJ"
