@@ -417,6 +417,7 @@ v2 全新开发，无数据迁移：任务状态从零开始。`~/plaza` wiki �
 - F408 P4A-4d orch regression pins and renderer tests（2026-12-16，ag-baa7c0） → entries/F408.md
 - F409 P4B-9b 容器挂载收窄为暂存 worker home——整 home 零挂载＋pullEnforce worker 自牌（2026-12-17，ag-25582e） → entries/F409.md
 - F410 P4B-9c env 身份稳定与终态回收——恢复/重派复用在盘 env＋closed/取消/门尾回收（2026-12-17，ag-16fb6e） → entries/F410.md
+- F411 P4B-9d v4 装配容器宿主面——Dsh/Pi 进 compose_v4 装配根＋缺席收口＋回收先停容器（2026-12-17，ag-259215） → entries/F411.md
 - F412 P4B-fix 归档守卫认得截断形 mock 牌——前缀形脱敏＋守卫自检＋归档残留清零（2026-12-17，ag-af3c57） → entries/F412.md
 - F413 P4B-11 v4 安装与巡检——残留拒装、注册后置、安装探针与零副作用 checkup（2026-12-17，ag-d0c78b） → entries/F413.md
 - ag-1488c5 审批 outcome 回流闭环——派发方代执行写回 pending→executed＋登记方回流（2026-12-08，HXNativeApp 三案三现） → entries/ag-1488c5.md
