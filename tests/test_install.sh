@@ -379,11 +379,20 @@ cp "$REPO/skills/agora-ops/SKILL.md" "$PKGROOT/skills/agora-ops/"
 cp "$REPO/install.sh" "$PKGROOT/install.sh"
 cp "$REPO/agora" "$PKGROOT/agora"
 mkdir -p "$PKGROOT/scripts"; cp "$REPO/scripts/agora-checkup.py" "$PKGROOT/scripts/"  # ag-a0812b：pkg 数据面 scripts/ 同清单
+mkdir -p "$PKGROOT/dsh-shim" "$PKGROOT/pi-shim"  # Req: F417 worker-share 拷贝源（wheel 数据面运行时清单）
+cp "$REPO/dsh-shim/agora-shim.ts" "$REPO/dsh-shim/cordis.worker.yml" "$PKGROOT/dsh-shim/"
+cp "$REPO/pi-shim/agora-pi-shim.ts" "$REPO/pi-shim/pi-shim-core.ts" "$PKGROOT/pi-shim/"
+cp "$REPO/agora_mcp_v4.py" "$PKGROOT/"
 
 out5=$(env -u AGORA_PORT -u AGORA_OC_URL -u AGORA_OC_PASSWORD HOME="$H5" AGORA_HOME="$A5" AGORA_PKG_ROOT="$PKGROOT" AGORA_AGORAD_SRC="$REPO/agorad" \
        PATH="$SHIM:$BIN5:$PATH" bash "$PKGROOT/install.sh" 2>&1)
 rc5=$?
 chk "pkg 模式 install 退出 0 (Req: F31)" [ "$rc5" -eq 0 ]
+chk "pkg: worker-share 运行时载荷在位 (Req: F417)" bash -c '
+for f in dsh-shim/cordis.worker.yml dsh-shim/agora-shim.ts pi-shim/agora-pi-shim.ts pi-shim/pi-shim-core.ts agora-plugin/index.ts agora_mcp_v4.py; do
+  [ -f "$1/.agora/worker-share/$f" ] || exit 1
+done
+[[ -z "$(find "$1/.agora/worker-share" -name "*.test.ts" -o -name "verify-out" -o -name "Dockerfile")" ]]' _ "$A5"
 chk "pkg: 8 个非测试 ts 落插件目录且无测试件 (Req: F176)" bash -c '
 [ "$(find "$1/plugins/agora" -name "*.ts" | wc -l)" -eq 8 ] && [[ -z "$(find "$1/plugins/agora" -name "*.test.ts")" ]]' _ "$H5/.config/opencode"
 chk "pkg: skills 两剧本在位 (Req: F31)" bash -c '

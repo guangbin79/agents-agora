@@ -94,6 +94,8 @@ root.token 的目录（适配器 unavailable，run 落 failed 可再派发）。
 - 已封洞记录（Req: F417）：已装布局下 `payload_root()` 曾解析到
   site-packages（pipx）或 `.agora` 本身（安装态 daemon）——后者会把 root
   凭据挂进容器；现按三布局解析＋凭据拒绝闸封堵，harness 同项检查改为失败。
-- 归档 stamp：`20261217T084525Z`（F417 完整 harness 运行，含解析面
-  fail 闸与 worker-share 断言；运行时代码＝本单交付文件，与入库版逐字
-  一致——归档生成后交付文件零改动）
+- 归档 stamp：`20261217T084525Z`（F417 首次完整 harness 通过；运行代码＝评审环
+  R1 修复前交付文件）
+- 归档 stamp（评审环 R1 修复后终版）：`20261217T092056Z`（install.sh
+  worker-share 改显式运行时清单＋uninstaller 足迹登记后的完整重跑；卸载腿
+  worker-share 移除断言同过）

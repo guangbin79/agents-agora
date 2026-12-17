@@ -245,37 +245,48 @@ def phase_payload():
         "sys.path.insert(0, sys.argv[1])\n"
         "from agorad.access import dsh as dsh_acc, pi as pi_acc\n"
         "root = dsh_acc.payload_root()\n"
+        "daemon = dsh_acc.payload_root(sys.argv[2])\n"
         "print(json.dumps({\n"
         "    'dsh': str(root), 'pi': str(pi_acc.payload_root()),\n"
-        "    'daemon': str(dsh_acc.payload_root(sys.argv[2])),\n"
-        "    'sentinel': dsh_acc.credential_sentinel(root)}))\n"
+        "    'daemon': str(daemon),\n"
+        "    'sentinel': dsh_acc.credential_sentinel(root),\n"
+        "    'daemon_sentinel': dsh_acc.credential_sentinel(daemon)}))\n"
     )
     try:
         out = subprocess.run(
             [str(venv_py), "-c", probe, _venv_site(),
              str(payload / "access" / "dsh.py")],
             capture_output=True, text=True, timeout=120, check=True).stdout
+    except subprocess.CalledProcessError as e:  # 子解释器败因带 stderr 尾（评审 R1）
+        _fail(f"已装适配器解析探针失败 rc={e.returncode}: "
+              f"{(e.stderr or '')[-400:]}")
     except (OSError, subprocess.SubprocessError) as e:
         _fail(f"已装适配器解析探针失败: {e}")
-    view = json.loads(out)
-    root = pathlib.Path(view["dsh"])
+    try:  # 解码/取键同收口（评审 R1：stdout 污染场景裸 traceback≠fail-loud）
+        view = json.loads(out)
+        root = pathlib.Path(view["dsh"])
+        daemon_root = pathlib.Path(view["daemon"])
+        sentinels = {"venv": view["sentinel"], "daemon": view["daemon_sentinel"]}
+    except (ValueError, KeyError) as e:
+        _fail(f"解析探针输出形状不符: {e}; stdout[:200]={out[:200]!r}")
     if view["dsh"] != view["pi"]:
         _fail(f"dsh/pi 解析不一致: {view['dsh']} != {view['pi']}")
     need = ["dsh-shim/cordis.worker.yml", "pi-shim/agora-pi-shim.ts",
-            "agora_mcp_v4.py"]
+            "agora_mcp_v4.py", "agora-plugin/index.ts"]  # 评审 R1：plugin 件同查
     missing = [n for n in need if not (root / n).is_file()]
     if missing:
         _fail(f"解析挂载位 {root} 缺载荷件: {missing}")
-    if view["sentinel"]:
-        _fail(f"挂载位 {root} 含 root 凭据（{view['sentinel']}）——拒挂（F417）")
+    for where, sentinel in sentinels.items():  # 评审 R1：daemon 根（worker-share，
+        if sentinel:  # 生产真正挂的那个）与 venv 根同闸——两个挂载源各自零凭据
+            _fail(f"{where} 挂载位含 root 凭据（{sentinel}）——拒挂（F417）")
     if root == HOME / ".agora":
         _fail(".agora 本身成了挂载源——凭据闸应拒（F417）")
     share = HOME / ".agora" / "worker-share"  # agora-install 拷出的独立目录
     missing = [n for n in need if not (share / n).is_file()]
     if missing:
         _fail(f"安装态 worker-share 载荷缺失 {share}: {missing}")
-    if view["daemon"] != str(share):
-        _fail(f"安装态布局解析未落 worker-share: {view['daemon']}")
+    if daemon_root != share:
+        _fail(f"安装态布局解析未落 worker-share: {daemon_root}")
     record("payload", {"payload_sha256": hp,
                        "payload_root_resolves": True,
                        "worker_share_in_place": True,
@@ -302,7 +313,8 @@ def phase_procaudit(label):
 def phase_uninstalled(port):
     # 契约 9：足迹移除＋注册摘＋指针移＋单元删＋home 保留＋释锁＋等待探测无复活
     user = pathlib.Path(os.environ["HOME"])
-    for base, rels in ((HOME, (".agora/agorad", ".agora/service.json", "bin/agora-checkup.py")),
+    for base, rels in ((HOME, (".agora/agorad", ".agora/service.json", "bin/agora-checkup.py",
+                               ".agora/worker-share")),  # Req: F417 容器载荷随卸（评审 R1）
                        (user, (".config/opencode/plugins/agora", ".local/bin/agora",
                                ".agora-home", ".config/systemd/user/agorad.service",
                                ".config/systemd/user/agorad.path"))):

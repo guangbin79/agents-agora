@@ -20,7 +20,8 @@ from pathlib import Path
 SERVICE_UNIT_FINGERPRINT = "# B 面刹车（判例 108 遗留条）：真失败风暴限 60s 内 3 次"  # install.sh service heredoc 原行
 PATH_UNIT_FINGERPRINT = "PathModified=%h/.local/state/opencode/service.json"  # install.sh path heredoc 原行
 HOME_FOOTPRINT = (".agora/agorad", ".agora/board_tui.py",  # 载荷（lift/冷启动唯一脚本源）＋board 载荷
-                  ".agora/service.json", "bin/agora-checkup.py")  # 服务元数据＋体检脚本（相对 $AGORA_HOME）
+                  ".agora/service.json", "bin/agora-checkup.py",  # 服务元数据＋体检脚本（相对 $AGORA_HOME）
+                  ".agora/worker-share")  # Req: F417 容器 worker 载荷（可再生产物——install.sh 每轮重拷，非用户数据）
 USER_FOOTPRINT = (".config/opencode/plugins/agora", ".local/bin/agora")  # 插件＋CLI 链接（相对 HOME）
 
 class Fail(Exception):

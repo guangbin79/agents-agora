@@ -170,11 +170,19 @@ fi
 # ---- 4b+) worker 载荷独立共享目录（Req: F417）：容器 worker 的挂载源独立于
 #      .agora——.agora 本身是 root 凭据所在地（root.json/credential.token），
 #      网关凭据闸拒绝挂它；worker-share 与凭据分居，容器内钉路径不变。
-#      SRC 统一两模式拷贝源（repo 模式＝$REPO，pkg 模式＝wheel 数据面 $PKG）
+#      SRC 统一两模式拷贝源（repo 模式＝$REPO，pkg 模式＝wheel 数据面 $PKG）。
+#      显式清单＝wheel 运行时面（评审环 R1：整目录 cp -r 会把 verify-out/
+#      Dockerfile/测试件拖进每容器 ro 挂载面——「测试件不随装」惯例同款）
 WSHARE="$AGORA_HOME/.agora/worker-share"
 rm -rf "$WSHARE"
-mkdir -p "$WSHARE"
-cp -r "$SRC/dsh-shim" "$SRC/pi-shim" "$SRC/agora-plugin" "$WSHARE/"
+mkdir -p "$WSHARE/dsh-shim" "$WSHARE/pi-shim" "$WSHARE/agora-plugin/core"
+cp -f "$SRC/dsh-shim/agora-shim.ts" "$SRC/dsh-shim/cordis.worker.yml" "$WSHARE/dsh-shim/"
+cp -f "$SRC/pi-shim/agora-pi-shim.ts" "$SRC/pi-shim/pi-shim-core.ts" "$WSHARE/pi-shim/"
+cp -f "$SRC/agora-plugin/index.ts" "$SRC/agora-plugin/scope.ts" "$WSHARE/agora-plugin/"
+for f in "$SRC/agora-plugin/core/"*.ts; do
+  case "$f" in *.test.ts) continue ;; esac
+  cp -f "$f" "$WSHARE/agora-plugin/core/"
+done
 cp -f "$SRC/agora_mcp_v4.py" "$WSHARE/"
 
 # ---- 4c) agora CLI（F14：wait 阻塞谓词；bin 目录 4b 已建）----
