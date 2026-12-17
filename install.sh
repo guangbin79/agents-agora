@@ -178,7 +178,12 @@ rm -rf "$WSHARE"
 mkdir -p "$WSHARE/dsh-shim" "$WSHARE/pi-shim" "$WSHARE/agora-plugin/core"
 cp -f "$SRC/dsh-shim/agora-shim.ts" "$SRC/dsh-shim/cordis.worker.yml" "$WSHARE/dsh-shim/"
 cp -f "$SRC/pi-shim/agora-pi-shim.ts" "$SRC/pi-shim/pi-shim-core.ts" "$WSHARE/pi-shim/"
-cp -f "$SRC/agora-plugin/index.ts" "$SRC/agora-plugin/scope.ts" "$WSHARE/agora-plugin/"
+# 顶层接线层与第 4 节同款 glob 自同步（评审 R2：第三手清单无锁会静默漏件；
+# glob 不下钻 tests/，*.test.ts 过滤同惯例）
+for f in "$SRC/agora-plugin/"*.ts; do
+  case "$f" in *.test.ts) continue ;; esac
+  cp -f "$f" "$WSHARE/agora-plugin/"
+done
 for f in "$SRC/agora-plugin/core/"*.ts; do
   case "$f" in *.test.ts) continue ;; esac
   cp -f "$f" "$WSHARE/agora-plugin/core/"

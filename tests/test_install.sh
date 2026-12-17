@@ -119,6 +119,14 @@ chk "启动失败转储抹牌行（流式 sed，task-bb4ad2）" grep -qF "sed '/
 chk "cleanup 连 .1 一起抹（前轮信号中断残留，task-bb4ad2）" grep -qF 'for f in "$LOG" "$LOG.1"' "$REPO/install.sh"
 chk ".bak 残牌无条件扫尾在位（AD_LOG 键，与 step6 同源防漂移，task-bb4ad2）" grep -qF 'rm -f "$AD_LOG.bak" "$AD_LOG.1.bak"' "$REPO/install.sh"
 chk "P2-13 载荷指纹落盘且==源仓 HEAD" bash -c '[ "$(sed -n 1p "$1/.agora/agorad/PAYLOAD_VERSION")" = "$2" ] && [ "$(sed -n 2p "$1/.agora/agorad/PAYLOAD_VERSION")" = "$(git -C "$2" rev-parse HEAD)" ]' _ "$A1" "$REPO"
+chk "repo: worker-share 运行时闭包在位且零测试件/夹具/构建面 (Req: F417，评审 R2——repo 模式是 cp -r 回归的真实暴露面)" bash -c '
+dbg=/tmp/opencode/f417-repo-chk-debug.log; : > "$dbg"
+for f in dsh-shim/cordis.worker.yml dsh-shim/agora-shim.ts pi-shim/agora-pi-shim.ts pi-shim/pi-shim-core.ts \
+         agora-plugin/index.ts agora_mcp_v4.py agora-plugin/core/lift.ts agora-plugin/core/cred.ts; do
+  [ -f "$1/.agora/worker-share/$f" ] || { echo "missing: $f" >> "$dbg"; exit 1; }
+done
+hits=$(find "$1/.agora/worker-share" \( -name "*.test.ts" -o -name "verify-out" -o -name "Dockerfile" -o -name "mock-agorad.py" -o -name "run-worker.sh" -o -name "run-pi-worker.sh" \) )
+[ -z "$hits" ] || { echo "hits: $hits" >> "$dbg"; exit 1; }' _ "$A1"
 
 chk "零调度面源级锁：install.sh 无 crontab/AGORA_CHECKUP 触点（ag-a0812b）" bash -c '! grep -qE "crontab|AGORA_CHECKUP" "$1"' _ "$REPO/install.sh"
 chk "体检脚本随装且与仓内一致、可执行（ag-a0812b）" bash -c 'cmp -s "$1/scripts/agora-checkup.py" "$2/bin/agora-checkup.py" && [ -x "$2/bin/agora-checkup.py" ]' _ "$REPO" "$A1"
@@ -371,7 +379,7 @@ for f in index scope; do  # 顶层接线层＋scope（wheel 数据面同清单�
   cp "$REPO/agora-plugin/$f.ts" "$PKGROOT/agora-plugin/"
 done
 mkdir -p "$PKGROOT/agora-plugin/core"  # Req: F176 判定核心子目录（含 audit）
-for f in audit cred envPath hook inject lift; do
+for f in audit cred danger envPath hook inject lift; do  # Req: F417 R2——补 danger.ts（pyproject 7 件同清单，shim 容器启动即 import）
   cp "$REPO/agora-plugin/core/$f.ts" "$PKGROOT/agora-plugin/core/"
 done
 cp "$REPO/skills/agora-dispatch/SKILL.md" "$PKGROOT/skills/agora-dispatch/"
@@ -388,13 +396,17 @@ out5=$(env -u AGORA_PORT -u AGORA_OC_URL -u AGORA_OC_PASSWORD HOME="$H5" AGORA_H
        PATH="$SHIM:$BIN5:$PATH" bash "$PKGROOT/install.sh" 2>&1)
 rc5=$?
 chk "pkg 模式 install 退出 0 (Req: F31)" [ "$rc5" -eq 0 ]
-chk "pkg: worker-share 运行时载荷在位 (Req: F417)" bash -c '
-for f in dsh-shim/cordis.worker.yml dsh-shim/agora-shim.ts pi-shim/agora-pi-shim.ts pi-shim/pi-shim-core.ts agora-plugin/index.ts agora_mcp_v4.py; do
+chk "pkg: worker-share 运行时导入闭包在位 (Req: F417，评审 R2)" bash -c '
+for f in dsh-shim/cordis.worker.yml dsh-shim/agora-shim.ts pi-shim/agora-pi-shim.ts pi-shim/pi-shim-core.ts \
+         agora-plugin/index.ts agora-plugin/scope.ts agora_mcp_v4.py \
+         agora-plugin/core/lift.ts agora-plugin/core/cred.ts agora-plugin/core/audit.ts \
+         agora-plugin/core/hook.ts agora-plugin/core/danger.ts agora-plugin/core/envPath.ts \
+         agora-plugin/core/inject.ts; do
   [ -f "$1/.agora/worker-share/$f" ] || exit 1
 done
-[[ -z "$(find "$1/.agora/worker-share" -name "*.test.ts" -o -name "verify-out" -o -name "Dockerfile")" ]]' _ "$A5"
-chk "pkg: 8 个非测试 ts 落插件目录且无测试件 (Req: F176)" bash -c '
-[ "$(find "$1/plugins/agora" -name "*.ts" | wc -l)" -eq 8 ] && [[ -z "$(find "$1/plugins/agora" -name "*.test.ts")" ]]' _ "$H5/.config/opencode"
+[[ -z "$(find "$1/.agora/worker-share" -name "*.test.ts" -o -name "verify-out" -o -name "Dockerfile" -o -name "mock-agorad.py")" ]]' _ "$A5"
+chk "pkg: 9 个非测试 ts 落插件目录且无测试件 (Req: F176，R2 补 danger)" bash -c '
+[ "$(find "$1/plugins/agora" -name "*.ts" | wc -l)" -eq 9 ] && [[ -z "$(find "$1/plugins/agora" -name "*.test.ts")" ]]' _ "$H5/.config/opencode"
 chk "pkg: skills 两剧本在位 (Req: F31)" bash -c '
 for s in agora-dispatch agora-ops; do
   cmp -s "$1/skills/$s/SKILL.md" "$2/skills/$s/SKILL.md" || exit 1
