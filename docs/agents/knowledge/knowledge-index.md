@@ -1,7 +1,7 @@
 # opencode-agora 项目知识索引
 
 > 2026-10-27 首次归档（三天全弧：需求→设计→三计划→实装→狗粮）
-> Last updated: 2026-12-17（P4B-9c Req: F410：env 身份稳定与终态回收——recorded_env 复用优先读面＋remove_env 非幂等的 probe-first 回收＋校验闸三拒＋在飞期 fail-closed 语义边界，见 modules/session-lifecycle.md §6）
+> Last updated: 2026-12-17（P4B-9c Req: F410：env 身份稳定与终态回收——recorded_env 复用优先读面＋remove_env 非幂等的 probe-first 回收＋校验闸四查（leaf 命名/parent 同级/非符号链接/非主检出，四查全有测试钉）＋在飞期 fail-closed 语义边界，见 modules/session-lifecycle.md §6）
 
 ## 架构决策
 

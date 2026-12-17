@@ -47,10 +47,14 @@ import time
 
 from agorad.access import worker_home  # Req: F409 暂存 home 组合根缝
 from agorad.access.completion_gate import CompletionGate
-from agorad.access.dsh import HarnessRouter
-from agorad.access.effect_runner import recorded_env  # Req: F410 权威读面
+from agorad.access.dsh import Dsh, DshUnavailable, HarnessRouter
+from agorad.access.effect_runner import (
+    UnrecoverableEffectError,
+    recorded_env,  # Req: F410 权威读面
+)
 from agorad.access.env_reclaim import EnvReclaimer  # Req: F410 终态回收
 from agorad.access.gate_resources import GateResources
+from agorad.access.pi import Pi, PiUnavailable  # Req: F411 容器宿主面
 from agorad.application.approval import ApprovalService
 from agorad.application.artifact import ArtifactService
 from agorad.application.event import EventService
@@ -83,6 +87,10 @@ ROOT_PRINCIPAL_ID = (
     "pr-root-bootstrap"  # identity.bootstrap_root 固定 pid（escalate 兜底收件人）
 )
 
+# Req: F411 面注入哨兵：显式 dsh/pi=None＝面缺席合法缝（该 harness 派发以
+# 适配器 unavailable 错落 failed，契约3）；未注入＝缺省构造生产面（v3 同款）。
+_UNSET = object()
+
 
 def gate_max_concurrent_from_env():
     """Req: F206 F116 全局 gate 并行槽上限（同一 home 下异仓 gate 并行
@@ -114,7 +122,13 @@ class SessionAdapter:
         self._face = face
 
     def create(self, env, boot, model=None, harness=None):
-        return self._face.create(env, boot, model=model, harness=harness)
+        try:
+            return self._face.create(env, boot, model=model, harness=harness)
+        except (DshUnavailable, PiUnavailable) as e:
+            # Req: F411——面/容器缺席是永久配置错，转译 Unrecoverable 让
+            # run 落 failed、task blocked 可再派发（裸错穿透只会遗留
+            # waiting in-flight run）；oc 路径（契约4）不在此列零改动。
+            raise UnrecoverableEffectError(str(e)) from e
 
     def alive(self, session_id):
         return self._face.alive(session_id)
@@ -322,6 +336,8 @@ class V4Stack:
         clock=None,
         status_provider=None,
         artifact_keep=50,
+        dsh=_UNSET,
+        pi=_UNSET,
     ):
         if host is None:  # 生产宿主缝禁缺省伪造（Task2 落真件）
             raise ValueError(
@@ -342,10 +358,16 @@ class V4Stack:
         self.clock = clock or (lambda: int(time.time() * 1000))
         self.host = host
         self.oc, self.gitx = oc, gitx
+        # Req: F411 容器宿主面：未注入即构造（home=栈 home，v3 compose 先例
+        # compose.py:967-969）；构造零副作用（只设字段）。显式 None＝面缺席。
+        self.dsh = Dsh(home=self.home) if dsh is _UNSET else dsh
+        self.pi = Pi(home=self.home) if pi is _UNSET else pi
         self.store = GitStore(os.path.join(self.home, "state"), clock=self.clock)
         self.operations = OperationService(self.store, clock=self.clock)
         self.gate_resources = GateResources(self.home, self.max_concurrent)
-        face = HarnessRouter(oc)
+        # Req: F411 三面一并进路由器：harness=dsh/pi 的 create 到容器面，
+        # opencode 仍到 oc（契约4）；缺席面由路由器 own unavailable 错拒。
+        face = HarnessRouter(oc, self.dsh, self.pi)
         # F403 生产接线：sessions 适配器整体 off-guard（UoW 守卫按线程换装，
         # 真网关 oc HTTP 须在 helper 线程跑——单实例包装保 identity/
         # dispatch/recovery/response/review/timer/approval 七处 assertIs 共享）
@@ -376,9 +398,12 @@ class V4Stack:
         # 门尾取消/external 确认各挂点共享单实例（挂点在 UoW 外但多持
         # task_lock——gitx 经 _OffGuard 封顶 join 预算，挂死转 RuntimeError
         # 让锁；gitx 缺省 None＝装配留空合法，reclaimer=None 零效果）。
+        # Req: F411 terminate 回调同经 _OffGuard（docker 子进程，封顶同
+        # 预算）——容器任务回收先停容器再删盘，防删正被挂载的 env。
         reclaimer = (
             EnvReclaimer(_OffGuard(gitx), self.store, self.operations,
-                         home=self.home)
+                         home=self.home,
+                         terminate=_OffGuard(face).terminate_env)
             if gitx is not None else None
         )
         self.completion = CompletionWorkflow(

@@ -5,7 +5,8 @@
 读面回退 recovery create_session 记录（重建后解析新路径、deliver 快进
 新分支）；closed／取消直迁／门尾 queued cancel 三挂点回收
 （verify_failed/blocked 保留 env 钉）；回收失败落 reclaim_failed 永不
-触碰任务状态；校验闸三拒（命名约定外／符号链接／等于主检出）；worker
+触碰任务状态；校验闸四查（命名约定外／parent 非主检出同级／符号链接／
+等于主检出，四查全钉）；worker
 home 暂存随行清扫＋发散注册行 fail-closed 不暂存 token。
 """
 import json
@@ -108,6 +109,13 @@ class FakeHost:
 
     def notify(self, task_id, *, effect_id):
         return {"sent": True}
+
+
+class _NonFfHost(FakeHost):
+    """deliver 按 completion_host 真形回 non_ff（completion_host.py:284）。"""
+
+    def deliver(self, task_id, *, head, base, effect_id):
+        return {"outcome": "failed", "error": "non_ff"}
 
 
 class Recorder:
@@ -358,6 +366,42 @@ class TestRetain(_Base):
         self.assertEqual(self.store.get_task_v4(tid2)["state"], "blocked")
         self.assertTrue(pathlib.Path(env2).exists())  # env 保留
 
+    def test_non_ff_and_failed_delivery_keep_env(self):  # Req: F410——终审钉
+        # 结构性保证钉：回收只在 CLOSED/取消挂点——non_ff（真 merge 判定
+        # ＋workflow 收口两端）与 delivery failed 保留 env、回收器零调用。
+        tid = "ag-nf"
+        env, base = self.seed_dispatch(tid)
+        _git("commit", "--allow-empty", "-q", "-m", "main-advance",
+             cwd=self.repo)  # 主干超前
+        _git("commit", "--allow-empty", "-q", "-m", "env-diverge", cwd=env)
+        head = self.gitx.head(env)
+        self.put_task(tid, state="done",
+                      completion_result={"kind": "commit", "sha": head})
+        host = ProductionCompletionHost(self.gitx, None, None,
+                                        store=self.store)
+        self.assertEqual(
+            host.deliver(tid, head=self.gitx.head(env), base=base,
+                         effect_id="e"),
+            {"outcome": "failed", "error": "non_ff"})  # 真 merge 判 non-ff
+        wf, registry = self.drive_wf(_NonFfHost())
+        out = wf.drive(tid, registry.new_run(
+            WorkflowName.COMPLETION, tid).id)
+        self.assertEqual(out["outcome"]["outcome"], "delivery_failed")
+        self.assertEqual(out["outcome"].get("error"), "non_ff")
+        self.assertEqual(self.store.get_task_v4(tid)["state"], "blocked")
+        self.assertTrue(pathlib.Path(env).exists())  # env 保留
+        self.assertEqual(wf._reclaimer.calls, [])  # 回收器零调用
+        tid2 = "ag-nf2"
+        env2, base2 = self.seed_dispatch(tid2, run_id="run-d2")
+        self.put_task(tid2, state="done",
+                      completion_result={"kind": "commit", "sha": base2})
+        wf2, registry2 = self.drive_wf(FakeHost(deliver="failed"))
+        out2 = wf2.drive(tid2, registry2.new_run(
+            WorkflowName.COMPLETION, tid2).id)
+        self.assertEqual(out2["outcome"]["outcome"], "delivery_failed")
+        self.assertTrue(pathlib.Path(env2).exists())  # env 保留
+        self.assertEqual(wf2._reclaimer.calls, [])  # 回收器零调用
+
 
 class TestCancel(_Base):
     def test_cancel_direct_reclaims_env(self):  # Req: F410
@@ -429,19 +473,41 @@ class TestFailureSemantics(_Base):
         self.assertIn("boom", (rec.result or {}).get("error", ""))
 
     def test_gate_rejects_out_of_convention(self):  # Req: F410 校验闸
+        # 越规 env 须真实在盘且是登记在册的 worktree——否则禁掉命名拒绝后
+        # remove_env 会以「主仓定位失败」兜底落 reclaim_failed，钉子空转
+        # （F410 终审破坏试验）。
         tid = "ag-g1"
         self.put_task(tid)
-        rogue = self.fix / "rogue-dir"
-        rogue.mkdir()
+        rogue = self.fix / "rogue-not-wt"  # leaf 不含 __wt-<tid>
+        _git("worktree", "add", "-b", rogue.name, str(rogue), "HEAD",
+             cwd=self.repo)
         self.put_run("run-x", "dispatch", tid)
         self.put_effect("dispatch_effect", "run-x-start-1-1",
-                        {"env": str(rogue / "not-wt"), "base": "0" * 40})
+                        {"env": str(rogue), "base": "0" * 40})
         self.assertIsNone(self.reclaimer(tid, "closed"))
         self.assertTrue(rogue.is_dir())  # 拒删
         self.assertIsNotNone(self.op("reclaim_failed",
-                                     f"{tid}-env-reclaim-not-wt"))
+                                     f"{tid}-env-reclaim-{rogue.name}"))
         self.assertIsNone(self.op("env_removed",
-                                  f"{tid}-env-reclaim-not-wt"))
+                                  f"{tid}-env-reclaim-{rogue.name}"))
+
+    def test_gate_rejects_foreign_parent(self):  # Req: F410 校验闸 parent 拒
+        # leaf 合规、在盘、但 parent 非主检出同级——在他仓下登记真 worktree：
+        # 禁掉 parent 拒绝时 remove_env 经 .git 指针定位到他仓、真删成功，
+        # 断言即红（删掉的就是 gate 要保的「非本任务同级目录」）。
+        tid = "ag-g4"
+        self.put_task(tid)
+        other = self.fix / "nested" / "other"
+        _init_repo(other)  # 自带 mkdir——他仓主检出
+        rogue = other.parent / f"other__wt-{tid}__x"
+        _git("worktree", "add", "-b", rogue.name, str(rogue), "HEAD",
+             cwd=other)
+        self.seed_dispatch(tid, env=str(rogue))
+        self.assertIsNone(self.reclaimer(tid, "closed"))
+        self.assertTrue(rogue.is_dir())  # 拒删
+        rec = self.op("reclaim_failed", f"{tid}-env-reclaim-{rogue.name}")
+        self.assertIsNotNone(rec)
+        self.assertIn("非主检出同级", (rec.result or {}).get("error", ""))
 
     def test_gate_rejects_symlink(self):  # Req: F410 校验闸
         tid = "ag-g2"

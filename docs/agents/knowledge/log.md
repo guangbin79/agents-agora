@@ -108,4 +108,5 @@
 
 ## [2026-12-17] ingest | session-lifecycle
 - env 身份稳定与终态回收知识落稿（Req: F410，ag-16fb6e）：§6 三判据——①复用优先读面 recorded_env（dispatch＋recovery 记录按运行新近度取一，重建后读新路径；env_on_disk 在盘复用），路径稳定即 F409 暂存键前提；②remove_env 非幂等（分支已删 branch -D 抛）→回收面确定性 oid probe-first＋reclaim_failed error 入 result 不入 payload（canonical 稳定）；③记录路径不可信校验闸（leaf 命名/parent 同级/非符号链接/非主检出）＋remove_env 恒 UoW 外（F403 教训）。坑位：bind 在 run 在飞期，fail-closed 暂存闸用 succeeded-only 读面会整链误杀 F409 暂存（规则＝有权威记录且发散才拒、无记录放行）；鸭子网关无 head 面→with_base 参数隔离，health_tick 逐任务隔离吞 AttributeError 成 skipped 假绿。测试：tests/v4/test_env_reclaim.py 16 例；全量 tests/v4 1283 绿（终测数以 done 说明为准）。
+- 更正（2026-12-17，ag-259215 F411 终审代录）：上条「全量 tests/v4 1283 绿」数字不可复现——可复现口径为 1269；且 test_gate_rejects_out_of_convention 当时空转（越规 env 不在盘，remove_env 兜底失败同样落 reclaim_failed，断言照绿），F411 起夹具改真实在盘 worktree 并补 parent 拒/非 ff 保留两钉（tests/v4/test_env_reclaim.py 18 例）。
 - Types: Decision/Bug Experience

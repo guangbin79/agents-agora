@@ -1,0 +1,176 @@
+""" — v4 容器宿主面装配测试：路由器双容器面缺省构造（显式 None＝
+面缺席缝）；dsh/pi create 到容器面、opencode 仍到 oc；面/容器缺席派发
+run failed＋blocked 可再派发＋零残迹；回收先 terminate 后 remove
+（opencode 不触 terminate）；V4Stack 无 close/stop 收口面。
+"""
+import os
+import pathlib
+import unittest
+from unittest import mock
+
+from agorad.access.dsh import Dsh
+from agorad.access.effect_runner import UnrecoverableEffectError
+from agorad.access.pi import Pi
+from agorad.compose_v4 import ROOT_PRINCIPAL_ID, V4Stack
+from agorad.model import TaskCreateSpec
+from tests import v3_harness as harness
+from tests.v4.test_compose_v4 import FakeFace, FakeGitx, FakeHost
+
+
+class _Stub:
+    """容器适配器替身（dsh/pi 同形）：create/terminate_env 记账。"""
+
+    def __init__(self, order):
+        self.order = order  # 与 gitx.remove_env 共享的时序账
+        self.created = []
+        self.terminated = []
+
+    def create(self, env, boot, title=None, model=None):
+        self.created.append((env, boot, model))
+        return f"sess-{id(self)}-{len(self.created)}"  # 唯一 sid（占用闸）
+
+    def terminate_env(self, env_dir):
+        self.terminated.append(env_dir)
+        self.order.append(("terminate", env_dir))
+        return True
+
+
+class _Gitx(FakeGitx):
+    """build_env 落真目录＋head/remove_env 记账（回收时序断言）。"""
+
+    def __init__(self, root):
+        super().__init__()
+        self.root = pathlib.Path(root)
+        self.order = []
+
+    def build_env(self, project_dir, tid, branch=None):
+        env = self.root / f"env__wt-{tid}"
+        env.mkdir(parents=True, exist_ok=True)
+        self.envs.append((project_dir, tid))
+        return str(env)
+
+    def head(self, env):
+        return "9" * 40
+
+    def remove_env(self, env):
+        self.order.append(("remove", env))
+
+
+class _Base(unittest.TestCase):
+    def setUp(self):
+        self.home = harness.TempAgoraHome()
+        self.addCleanup(self.home.cleanup)
+        self.face, self.host = FakeFace(), FakeHost()
+
+    def make_stack(self, gitx=None, **kw):
+        with mock.patch.dict(os.environ):
+            os.environ.pop("AGORA_GATE_MAX_CONCURRENT", None)
+            stack = V4Stack(self.home.path, host=self.host, oc=self.face,
+                            gitx=gitx or _Gitx(self.home.path), **kw)
+        stack.start()
+        return stack
+
+    def new_task(self, stack, harness_=None, tag="t"):
+        proj = pathlib.Path(self.home.path, f"proj-{tag}")
+        proj.mkdir(exist_ok=True)
+        execution = {"project_dir": str(proj), "harness": harness_}
+        t = stack.tasks.create(
+            ROOT_PRINCIPAL_ID, "root",
+            TaskCreateSpec(goal="g", title="T", execution=execution),
+            f"op-create-{tag}")
+        return stack.store.get_task_v4(t.id)
+
+    def dispatch(self, stack, row, op):
+        return stack.dispatch.start(row["id"], ROOT_PRINCIPAL_ID, "root",
+                                    expected_version=row["version"],
+                                    operation_id=op)
+
+    def run_state(self, stack, tid):
+        return next(r["state"] for r in stack.store.workflow_runs_all()
+                    if r["task_id"] == tid and r["name"] == "dispatch")
+
+    def assert_failed_blocked(self, stack, tid):  # 契约3 全要素
+        self.assertEqual(self.run_state(stack, tid), "failed")
+        row = stack.store.get_task_v4(tid)
+        self.assertEqual(row["state"], "blocked")
+        pid = f"pr-worker-{tid}"
+        self.assertEqual((stack.identity.current_session(pid),
+                          stack.store.get_session_binding(pid)),
+                         (None, None))
+        self.assertFalse([c for c in stack.store.credentials_v4_all()
+                          if c.principal_id == pid])
+        with self.assertRaises(UnrecoverableEffectError):  # 非 state_conflict
+            self.dispatch(stack, row, f"op-re-{tid}")
+
+
+class TestWiring(_Base):
+    def test_faces_wired_and_no_lifecycle(self):  # Req: F411
+        stack = self.make_stack()
+        self.assertIsInstance(stack.dsh, Dsh)
+        self.assertIsInstance(stack.pi, Pi)
+        router = stack.sessions._inner._face._face
+        self.assertIs(router._dsh, stack.dsh)
+        self.assertIs(router._pi, stack.pi)
+        self.assertFalse(hasattr(V4Stack, "close"))  # 契约2 fallback：
+        self.assertFalse(hasattr(V4Stack, "stop"))   # V4Stack 无收口面
+
+    def test_container_to_face_opencode_to_oc(self):  # Req: F411
+        order = []
+        dsh, pi = _Stub(order), _Stub(order)
+        stack = self.make_stack(dsh=dsh, pi=pi)
+        for h, stub in (("dsh", dsh), ("pi", pi)):
+            row = self.new_task(stack, h, tag=h)
+            self.dispatch(stack, row, f"op-{h}")
+            self.assertEqual(self.run_state(stack, row["id"]), "succeeded")
+            self.assertEqual(len(stub.created), 1)  # create 到容器面
+        row = self.new_task(stack, tag="oc")  # 缺省 harness=opencode
+        self.dispatch(stack, row, "op-oc")
+        self.assertEqual(self.run_state(stack, row["id"]), "succeeded")
+        self.assertEqual((len(dsh.created), len(pi.created)), (1, 1))
+        self.assertEqual(len(self.face.calls), 1)  # opencode 仍到 oc
+
+    def test_absent_faces_settle_failed(self):  # Req: F411——契约3
+        svc = pathlib.Path(self.home.path, ".agora", "service.json")
+        svc.parent.mkdir(parents=True, exist_ok=True)
+        svc.write_text("{}")  # worker_home.prepare 每次重拷的源
+        boom = mock.Mock(side_effect=OSError(2, "docker missing"))
+        cases = (("dsh", {"dsh": None}, "未配置"),
+                 ("pi", {"pi": None}, "未配置"),
+                 ("dsh", {"dsh": Dsh(home=self.home.path, spawn=boom)},
+                  "拉起失败"))
+        with mock.patch.dict(os.environ):
+            os.environ["GLM_API_KEY"] = "k"
+            os.environ["AGORA_DSH_DOCKER"] = "/nonexistent-docker"
+            for h, kw, msg in cases:
+                with self.subTest(face=h):
+                    self._absent(self.make_stack(**kw), h, msg)
+
+    def _absent(self, stack, h, msg):
+        row = self.new_task(stack, h, tag=h)
+        with self.assertRaises(UnrecoverableEffectError) as cm:
+            self.dispatch(stack, row, f"op-{h}")
+        self.assertIn(msg, str(cm.exception))  # 适配器自有错文
+        self.assert_failed_blocked(stack, row["id"])
+
+    def _seeded(self, h):  # 真实派发落 build_env 权威记录
+        order = []
+        gitx = _Gitx(self.home.path)
+        gitx.order = order  # 与 stub 共账
+        stub = _Stub(order)
+        stack = self.make_stack(gitx=gitx, dsh=stub)
+        row = self.new_task(stack, h, tag=h)
+        self.dispatch(stack, row, f"op-{h}")
+        return order, stub, str(gitx.root / f"env__wt-{row['id']}"), \
+            stack, row["id"]
+
+    def test_dsh_reclaim_terminates_before_remove(self):  # Req: F411
+        order, stub, env, stack, tid = self._seeded("dsh")
+        self.assertEqual(stack.completion._reclaimer(tid, "closed"), env)
+        self.assertEqual(order, [("terminate", env), ("remove", env)])
+        self.assertEqual(stub.terminated, [env])
+
+    def test_opencode_reclaim_skips_terminate(self):  # Req: F411
+        order, stub, env, stack, tid = self._seeded("opencode")
+        self.assertEqual(stack.completion._reclaimer(tid, "closed"), env)
+        self.assertEqual(order, [("remove", env)])  # 不触 terminate
+        self.assertEqual(stub.terminated, [])

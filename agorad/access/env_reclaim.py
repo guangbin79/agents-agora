@@ -41,11 +41,15 @@ SYSTEM_PRINCIPAL = "system-agorad"  # 与 workflows.registry 同值（孤岛禁 
 class EnvReclaimer:
     """终态回收单实例（closed/取消直迁/门尾取消三挂点共享）。"""
 
-    def __init__(self, gitx, store, operations, *, home=None):
+    def __init__(self, gitx, store, operations, *, home=None, terminate=None):
         self._gitx = gitx
         self._store = store
         self._operations = operations
         self._home = home
+        # Req: F411 容器终止回调 terminate(harness, env_dir)（组合根以
+        # 路由器 terminate_env 填入，UoW 外执行）；缺省 None＝零效果，
+        # 行为与本参数缺席时完全一致（F410 原语义）。
+        self._terminate = terminate
 
     def __call__(self, task_id, site):
         """挂点入口：异常零穿出（回收永不置换终态结果）。"""
@@ -68,6 +72,13 @@ class EnvReclaimer:
         reason = self._reject_reason(task_id, env)
         if reason is None:
             try:
+                harness = (self._store.get_task_v4(task_id) or {}).get(
+                    "harness")
+                if self._terminate is not None and harness in ("dsh", "pi"):
+                    # Req: F411 容器先停再删盘：容器正挂 env 时 worktree
+                    # remove --force/rmtree 即毁活容器挂载面（docker 子
+                    # 进程调用在挂点 UoW 之外，经 _OffGuard 封顶预算）。
+                    self._terminate(harness, env)
                 self._gitx.remove_env(env)  # UoW 外（挂点契约）
                 self._record("env_removed", oid, payload, None)  # 先落账后清扫
                 if self._home is not None:
