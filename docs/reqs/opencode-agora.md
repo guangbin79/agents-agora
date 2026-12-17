@@ -422,6 +422,7 @@ v2 全新开发，无数据迁移：任务状态从零开始。`~/plaza` wiki �
 - F413 P4B-11 v4 安装与巡检——残留拒装、注册后置、安装探针与零副作用 checkup（2026-12-17，ag-d0c78b） → entries/F413.md
 - F414 P4B-12 无复活卸载——agora-uninstall/--purge-home 单源卸载器（2026-12-17，ag-288f5a） → entries/F414.md
 - F415 P4B-fix 卸载确认闸——非交互无显式确认即拒绝（2026-12-17，ag-de98bf） → entries/F415.md
+- F416 P4B-13 干净的 wheel 与 pipx 生命周期（2026-12-17，ag-83ef12） → entries/F416.md
 - ag-1488c5 审批 outcome 回流闭环——派发方代执行写回 pending→executed＋登记方回流（2026-12-08，HXNativeApp 三案三现） → entries/ag-1488c5.md
 - ag-419ad3 board_tui 桶归属口径对齐服务端——失败桶漂移修复（2026-11-30） → entries/ag-419ad3.md
 - ag-49312d 合并门基线语义——本地严格落后取 origin 基线＋push 直通（收编，2026-11-03，主树累计评审 H-5，8e41a21） → entries/ag-49312d.md
