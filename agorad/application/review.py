@@ -164,7 +164,9 @@ class ReviewService:
     @staticmethod
     def _mode(mode):
         if not isinstance(mode, str) or mode not in _MODES:
-            raise ApiError(code="invalid_argument", message=f"mode 非法: {mode!r}")
+            raise ApiError(code="invalid_argument",
+                           message=f"mode 非法: {mode!r}（可选: "
+                                   f"{'|'.join(_MODES)}）")
         return mode
 
     @staticmethod
@@ -645,7 +647,8 @@ class ReviewService:
                 continue
             if not isinstance(v, str) or v not in allowed:
                 raise ApiError(code="invalid_argument",
-                               message=f"未知 {nm}: {v!r}")
+                               message=f"未知 {nm}: {v!r}（可选: "
+                                       f"{'|'.join(allowed)}）")
         empty = {"items": [], "next_page_token": None}
         task = self._store.get_task_v4(tid)
         if task is None or not self._visible(actor, role, {"task_id": tid}):

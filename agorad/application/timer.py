@@ -246,7 +246,8 @@ class TimerService:
                                     or not task_id):
             raise _invalid("task_id 须非空 str 或缺省")
         if state is not None and state not in _TIMER_STATES:
-            raise _invalid(f"state 非法: {state!r}")
+            raise _invalid(f"state 非法: {state!r}（可选: "
+                           f"{'|'.join(_TIMER_STATES)}）")
         if overdue is not None and type(overdue) is not bool:
             raise _invalid("overdue 须 bool 或缺省（int 0/1 拒）")
         if type(limit) is not int or not 1 <= limit <= 50:

@@ -5,7 +5,7 @@
 ## 版本
 
 - api_version: 4；catalog_version: 9（每次注册 +1，单调）
-- content_hash: dcbf7d2c824d707c92a9e84c02fe43e53e5efe448adc4feb38d5c30685eb0325
+- content_hash: 81b65b5ffae466c812d02653d560a4ee0af28baad50a9977f19035f189204df7
 
 ## 信封（静态规范）
 

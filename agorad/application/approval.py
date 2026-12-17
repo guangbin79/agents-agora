@@ -440,7 +440,8 @@ class ApprovalService:
                                     or not task_id):
             raise _invalid("task_id 须非空 str 或缺省")
         if state is not None and state not in _APPROVAL_STATES:
-            raise _invalid(f"state 非法: {state!r}")
+            raise _invalid(f"state 非法: {state!r}（可选: "
+                           f"{'|'.join(_APPROVAL_STATES)}）")
         if type(limit) is not int or not 1 <= limit <= 50:
             raise _invalid("limit 须 int 1..50（bool 拒）")
         start = self._parse_token(page_token)

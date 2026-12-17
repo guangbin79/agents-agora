@@ -32,7 +32,10 @@ from agorad.api import (API_VERSION, ActionSpec, ApiCatalog, ApiError,
 from agorad.access.credential_files_v4 import SecretFileError
 from agorad.access.effect_runner import (RecoverableEffectError,
                                          UnrecoverableEffectError)
-from agorad.model import TaskCreateSpec
+from agorad.model import Channel, MessageKind, TaskCreateSpec, TaskState
+from agorad.model.approval import ApprovalState
+from agorad.model.review import ReviewState
+from agorad.model.timer import TimerState
 
 _S = {"type": "string"}
 _SN = {"type": ["string", "null"]}
@@ -41,6 +44,20 @@ _ANY = ("root", "dispatcher", "worker")
 _O = {"type": "object"}  # 松检：对象/数组/bool 业务层严守（task 面）
 _B = {"type": "boolean"}
 _ARR = {"type": "array"}
+# Req: F423 枚举 property：新建字典，共享常量 _S 零改动；值同源 model
+# 枚举，view/mode 两字面量副本以 application 层为源（test_f423 守卫漂移）
+_S_CHANNEL = {"type": "string", "enum": [c.value for c in Channel]}
+_S_KIND = {"type": "string", "enum": [k.value for k in MessageKind]}
+_S_VIEW = {"type": "string",
+           "enum": ["summary", "detail", "board", "diagnostic", "marks"]}
+_S_TASK_STATE = {"type": "string", "enum": [s.value for s in TaskState]}
+_S_APPROVAL_STATE = {"type": "string",
+                     "enum": [s.value for s in ApprovalState]}
+_S_TIMER_STATE = {"type": "string", "enum": [s.value for s in TimerState]}
+_S_REVIEW_MODE = {"type": "string",
+                  "enum": ["verify_only", "opencode", "command",
+                           "attestation"]}
+_S_REVIEW_STATE = {"type": "string", "enum": [s.value for s in ReviewState]}
 
 
 def _schema(*required, **props):
@@ -68,9 +85,9 @@ _SCHEMA_TASK_GET = _schema("task_id", task_id=_S)
 # ＝str（page_token opaque "<sort_key>:<id>" 串，不复制 message int）、
 # updated_since/limit＝int，全可选；handler 传参，响应＝service
 # {items,next_page_token,summary?} 直返无双层。
-_SCHEMA_TASK_LIST = _schema(view=_S, fields=_ARR, repo=_S, state=_S,
-                            owner=_S, sort=_S, page_token=_S,
-                            updated_since=_I, limit=_I)
+_SCHEMA_TASK_LIST = _schema(view=_S_VIEW, fields=_ARR, repo=_S,
+                            state=_S_TASK_STATE, owner=_S, sort=_S,
+                            page_token=_S, updated_since=_I, limit=_I)
 _SCHEMA_TASK_UPDATE = _schema("task_id", "patch", "expected_version",
                               task_id=_S, patch=_O, expected_version=_I)
 _SCHEMA_TASK_START = _schema("task_id", "expected_version",
@@ -157,15 +174,16 @@ _DISPATCH_ACTION_TABLE = tuple(
 # message 5 动作（Req: F336）：ACL 语义归 MailboxService（F334：task 链
 # 边/direct root+dispatcher/peer worker/staff root+dispatcher）；retention
 # 维护不入 HTTP/MCP 面。
-_SCHEMA_MESSAGE_CREATE = _schema("channel", "kind", "body", channel=_S,
-                                 kind=_S, body=_S, tag=_S, task_id=_S,
-                                 to_principal_id=_S, repo=_S)
+_SCHEMA_MESSAGE_CREATE = _schema("channel", "kind", "body",
+                                 channel=_S_CHANNEL, kind=_S_KIND, body=_S,
+                                 tag=_S, task_id=_S, to_principal_id=_S,
+                                 repo=_S)
 _SCHEMA_MESSAGE_GET = _schema("message_id", message_id=_S)
 # F402：latest＝尾窗读（true 与 page_token 互斥，业务层严检）
-_SCHEMA_MESSAGE_LIST = _schema(channel=_S, kind=_S, tag=_S, task_id=_S,
-                               repo=_S, from_principal_id=_S,
-                               to_principal_id=_S, page_token=_I, limit=_I,
-                               latest=_B)
+_SCHEMA_MESSAGE_LIST = _schema(channel=_S_CHANNEL, kind=_S_KIND, tag=_S,
+                               task_id=_S, repo=_S,
+                               from_principal_id=_S, to_principal_id=_S,
+                               page_token=_I, limit=_I, latest=_B)
 _SCHEMA_MESSAGE_PULL = _schema(limit=_I)
 _SCHEMA_MESSAGE_ACK = _schema("through_sequence", "expected_cursor_version",
                               through_sequence=_I,
@@ -211,9 +229,10 @@ _ROOT_WORKER = ("root", "worker")
 _SCHEMA_REVIEW_RUN = _schema("task_id", "head_sha", "base_sha",
                              "expected_version", "mode", task_id=_S,
                              head_sha=_S, base_sha=_S, expected_version=_I,
-                             mode=_S, command=_S)  # verify_only 亦须 ev int
+                             mode=_S_REVIEW_MODE, command=_S)  # verify_only 亦须 ev int
 _SCHEMA_REVIEW_GET = _schema("review_id", review_id=_S)
-_SCHEMA_REVIEW_LIST = _schema("task_id", task_id=_S, mode=_S, state=_S,
+_SCHEMA_REVIEW_LIST = _schema("task_id", task_id=_S, mode=_S_REVIEW_MODE,
+                              state=_S_REVIEW_STATE,
                               page_token=_S, limit=_I)
 _SCHEMA_REVIEW_ATTEST = _schema("task_id", "attestation",
                                 "expected_version", task_id=_S,
@@ -264,16 +283,16 @@ _P2B_ACTION_TABLE = tuple(
 _SCHEMA_TIMER_CREATE = _schema("task_id", "target", "body", task_id=_S,
                                target=_S, body=_S, after_ms=_I, due_at_ms=_I)
 _SCHEMA_TIMER_GET = _schema("timer_id", timer_id=_S)
-_SCHEMA_TIMER_LIST = _schema(task_id=_S, state=_S, page_token=_S,
-                             overdue=_B, limit=_I)
+_SCHEMA_TIMER_LIST = _schema(task_id=_S, state=_S_TIMER_STATE,
+                             page_token=_S, overdue=_B, limit=_I)
 _SCHEMA_TIMER_CANCEL = _schema("timer_id", "expected_version",
                                timer_id=_S, expected_version=_I)
 _SCHEMA_APPROVAL_CREATE = _schema("task_id", "question", task_id=_S,
                                   question=_S, reason=_S, timeout_ms=_I,
                                   spec=_O)
 _SCHEMA_APPROVAL_GET = _schema("approval_id", approval_id=_S)
-_SCHEMA_APPROVAL_LIST = _schema(task_id=_S, state=_S, page_token=_S,
-                                limit=_I)
+_SCHEMA_APPROVAL_LIST = _schema(task_id=_S, state=_S_APPROVAL_STATE,
+                                page_token=_S, limit=_I)
 _SCHEMA_APPROVAL_REPLY = _schema("approval_id", "decision",
                                  "expected_version", approval_id=_S,
                                  decision=_S, expected_version=_I, reason=_S)

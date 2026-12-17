@@ -44,6 +44,7 @@ __all__ = ["GateState", "TaskProjection", "TaskService", "TaskStore",
 
 _REQ_ID_RE = re.compile(r"F\d+")
 _MODEL_RE = re.compile(r"[^/]+/[^/]+")
+_VIEWS = ("summary", "detail", "board", "diagnostic", "marks")
 _HARNESSES = frozenset({"opencode", "dsh", "pi"})
 _DELIVERABLES = frozenset({"managed", "external_branch", "out_of_band"})
 _EXECUTION_KEYS = frozenset(
@@ -612,8 +613,8 @@ class TaskService:
         空页，禁枚举他仓）。全只读零 operation。"""
         role = self._role(actor_role)
         actor = self._seg(actor_principal_id)
-        if view not in ("summary", "detail", "board", "diagnostic", "marks"):
-            raise _invalid(f"未知 view: {view!r}")
+        if view not in _VIEWS:
+            raise _invalid(f"未知 view: {view!r}（可选: {'|'.join(_VIEWS)}）")
         field, desc = parse_sort(sort)
         if type(limit) is not int or not 1 <= limit <= 50:
             raise _invalid("limit 须 int 1..50（bool 拒）")
@@ -621,7 +622,8 @@ class TaskService:
             try:
                 state = TaskState(state).value
             except ValueError:
-                raise _invalid(f"state 非法 TaskState: {state!r}") from None
+                raise _invalid(f"state 非法 TaskState: {state!r}（可选: "
+                               f"{'|'.join(s.value for s in TaskState)}）") from None
         if owner is not None and (not isinstance(owner, str) or not owner):
             raise _invalid("owner 须非空 str 或缺省")
         if repo is not None and (not isinstance(repo, str) or not repo):

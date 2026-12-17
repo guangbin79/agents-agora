@@ -203,7 +203,8 @@ def _relations(items, labels):
         if not isinstance(rtype, str) or rtype not in _REL_KEYS:
             # 先 type 闸：JSON 可产 []/{}/1 等，dict membership 不可哈希
             # 值会裸 TypeError 穿 invalid_argument 单源（评审环 B 册）
-            raise _invalid(f"relation type 非法: {rtype!r}")
+            raise _invalid(f"relation type 非法: {rtype!r}"
+                           f"（可选: {'|'.join(_REL_KEYS)}）")
         keys = set(it)
         if not (_REL_KEYS[rtype] <= keys <= _REL_KEYS[rtype] | _REL_REASON):
             raise _invalid(f"{rtype} 恰键 {sorted(_REL_KEYS[rtype])}"

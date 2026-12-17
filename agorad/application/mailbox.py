@@ -171,7 +171,8 @@ class MailboxService:
         try:
             ch = Channel(channel)
         except ValueError:
-            raise _invalid(f"未知 channel: {channel!r}") from None
+            raise _invalid(f"未知 channel: {channel!r}（可选: "
+                           f"{'|'.join(c.value for c in Channel)}）") from None
         if ch is Channel.SYSTEM:
             raise ApiError(code="unauthorized",
                            message="system channel 用户不可写")
@@ -181,11 +182,14 @@ class MailboxService:
         try:
             kd = MessageKind(kind)
         except ValueError:
-            raise _invalid(f"未知 kind: {kind!r}") from None
+            raise _invalid(f"未知 kind: {kind!r}（可选: "
+                           f"{'|'.join(k.value for k in MessageKind)}）") from None
         if kd not in _KINDS[ch]:
+            opts = '|'.join(sorted(k.value for k in _KINDS[ch]))
             raise ApiError(code="unauthorized",
                            message=f"{ch.value} channel 不接受 kind "
-                                   f"{kind!r}（系统 kind 伪造即拒）")
+                                   f"{kind!r}（系统 kind 伪造即拒；"
+                                   f"可选: {opts}）")
         body = params.get("body")
         if not isinstance(body, str) or not body:
             raise _invalid("body 须非空 str")
@@ -446,7 +450,8 @@ class MailboxService:
             try:
                 enum(v)
             except ValueError:
-                raise _invalid(f"未知 {name}: {v!r}") from None
+                raise _invalid(f"未知 {name}: {v!r}（可选: "
+                               f"{'|'.join(e.value for e in enum)}）") from None
         for name, v in (("task_id", task_id), ("repo", repo), ("tag", tag),
                         ("from_principal_id", from_principal_id),
                         ("to_principal_id", to_principal_id)):
