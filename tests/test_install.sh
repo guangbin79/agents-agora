@@ -120,9 +120,12 @@ chk "cleanup 连 .1 一起抹（前轮信号中断残留，task-bb4ad2）" grep 
 chk ".bak 残牌无条件扫尾在位（AD_LOG 键，与 step6 同源防漂移，task-bb4ad2）" grep -qF 'rm -f "$AD_LOG.bak" "$AD_LOG.1.bak"' "$REPO/install.sh"
 chk "P2-13 载荷指纹落盘且==源仓 HEAD" bash -c '[ "$(sed -n 1p "$1/.agora/agorad/PAYLOAD_VERSION")" = "$2" ] && [ "$(sed -n 2p "$1/.agora/agorad/PAYLOAD_VERSION")" = "$(git -C "$2" rev-parse HEAD)" ]' _ "$A1" "$REPO"
 chk "repo: worker-share 运行时闭包在位且零测试件/夹具/构建面 (Req: F417，评审 R2——repo 模式是 cp -r 回归的真实暴露面)" bash -c '
-dbg=/tmp/opencode/f417-repo-chk-debug.log; : > "$dbg"
+dbg="${TMPDIR:-/tmp}/f417-repo-chk-debug.$$.log"; : > "$dbg"
 for f in dsh-shim/cordis.worker.yml dsh-shim/agora-shim.ts pi-shim/agora-pi-shim.ts pi-shim/pi-shim-core.ts \
-         agora-plugin/index.ts agora_mcp_v4.py agora-plugin/core/lift.ts agora-plugin/core/cred.ts; do
+         agora-plugin/index.ts agora-plugin/scope.ts agora_mcp_v4.py \
+         agora-plugin/core/lift.ts agora-plugin/core/cred.ts agora-plugin/core/audit.ts \
+         agora-plugin/core/hook.ts agora-plugin/core/danger.ts agora-plugin/core/envPath.ts \
+         agora-plugin/core/inject.ts; do
   [ -f "$1/.agora/worker-share/$f" ] || { echo "missing: $f" >> "$dbg"; exit 1; }
 done
 hits=$(find "$1/.agora/worker-share" \( -name "*.test.ts" -o -name "verify-out" -o -name "Dockerfile" -o -name "mock-agorad.py" -o -name "run-worker.sh" -o -name "run-pi-worker.sh" \) )
