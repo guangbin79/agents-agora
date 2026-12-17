@@ -87,8 +87,7 @@ ROOT_PRINCIPAL_ID = (
     "pr-root-bootstrap"  # identity.bootstrap_root 固定 pid（escalate 兜底收件人）
 )
 
-# Req: F411 面注入哨兵：显式 dsh/pi=None＝面缺席合法缝（该 harness 派发以
-# 适配器 unavailable 错落 failed，契约3）；未注入＝缺省构造生产面（v3 同款）。
+# Req: F411 面注入哨兵：显式 None＝面缺席缝（缺席派发落 failed，契约3）；未注入＝缺省构造。
 _UNSET = object()
 
 
@@ -122,13 +121,7 @@ class SessionAdapter:
         self._face = face
 
     def create(self, env, boot, model=None, harness=None):
-        try:
-            return self._face.create(env, boot, model=model, harness=harness)
-        except (DshUnavailable, PiUnavailable) as e:
-            # Req: F411——面/容器缺席是永久配置错，转译 Unrecoverable 让
-            # run 落 failed、task blocked 可再派发（裸错穿透只会遗留
-            # waiting in-flight run）；oc 路径（契约4）不在此列零改动。
-            raise UnrecoverableEffectError(str(e)) from e
+        return self._face.create(env, boot, model=model, harness=harness)
 
     def alive(self, session_id):
         return self._face.alive(session_id)
@@ -251,7 +244,17 @@ class _WorkerHomeSessions:
     def create(self, env, boot, model=None, harness=None):
         with contextlib.suppress(OSError):  # 清扫 best-effort（不拦 dispatch）
             worker_home.sweep(self._home, self._on_disk)
-        sid = self._inner.create(env, boot, model=model, harness=harness)
+        try:
+            sid = self._inner.create(env, boot, model=model, harness=harness)
+        except (DshUnavailable, PiUnavailable) as e:
+            raise UnrecoverableEffectError(str(e)) from e  # Req: F411 契约3
+        except RuntimeError as e:
+            # W-1（F411 R1 B 册）：Dsh.create 225s 超时链越 _OffGuard 180s
+            # join 预算——翻译须在本层（RuntimeError 于代理外层抛，内层看不见）；
+            # 仅 dsh/pi 转译，oc 路径零改动（契约4）。
+            if harness not in ("dsh", "pi"):
+                raise
+            raise UnrecoverableEffectError(str(e)) from e
         with contextlib.suppress(OSError):  # 登记失败只退化跨重启回退缝
             worker_home.record_session(self._home, env, sid)
         with self._lock:
@@ -358,15 +361,13 @@ class V4Stack:
         self.clock = clock or (lambda: int(time.time() * 1000))
         self.host = host
         self.oc, self.gitx = oc, gitx
-        # Req: F411 容器宿主面：未注入即构造（home=栈 home，v3 compose 先例
-        # compose.py:967-969）；构造零副作用（只设字段）。显式 None＝面缺席。
+        # Req: F411 未注入即构造（home=栈 home，v3 先例）；显式 None＝面缺席。
         self.dsh = Dsh(home=self.home) if dsh is _UNSET else dsh
         self.pi = Pi(home=self.home) if pi is _UNSET else pi
         self.store = GitStore(os.path.join(self.home, "state"), clock=self.clock)
         self.operations = OperationService(self.store, clock=self.clock)
         self.gate_resources = GateResources(self.home, self.max_concurrent)
-        # Req: F411 三面一并进路由器：harness=dsh/pi 的 create 到容器面，
-        # opencode 仍到 oc（契约4）；缺席面由路由器 own unavailable 错拒。
+        # Req: F411 三面进路由器：dsh/pi create 到容器面，opencode 仍到 oc（契约4）。
         face = HarnessRouter(oc, self.dsh, self.pi)
         # F403 生产接线：sessions 适配器整体 off-guard（UoW 守卫按线程换装，
         # 真网关 oc HTTP 须在 helper 线程跑——单实例包装保 identity/
@@ -398,8 +399,7 @@ class V4Stack:
         # 门尾取消/external 确认各挂点共享单实例（挂点在 UoW 外但多持
         # task_lock——gitx 经 _OffGuard 封顶 join 预算，挂死转 RuntimeError
         # 让锁；gitx 缺省 None＝装配留空合法，reclaimer=None 零效果）。
-        # Req: F411 terminate 回调同经 _OffGuard（docker 子进程，封顶同
-        # 预算）——容器任务回收先停容器再删盘，防删正被挂载的 env。
+        # Req: F411 terminate 回调同经 _OffGuard——容器回收先停容器再删盘。
         reclaimer = (
             EnvReclaimer(_OffGuard(gitx), self.store, self.operations,
                          home=self.home,

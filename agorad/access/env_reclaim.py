@@ -46,9 +46,8 @@ class EnvReclaimer:
         self._store = store
         self._operations = operations
         self._home = home
-        # Req: F411 容器终止回调 terminate(harness, env_dir)（组合根以
-        # 路由器 terminate_env 填入，UoW 外执行）；缺省 None＝零效果，
-        # 行为与本参数缺席时完全一致（F410 原语义）。
+        # Req: F411 容器终止回调（组合根以路由器 terminate_env 填入）；
+        # 缺省 None＝零效果，行为与本参数缺席时完全一致（F410 原语义）。
         self._terminate = terminate
 
     def __call__(self, task_id, site):
@@ -74,11 +73,16 @@ class EnvReclaimer:
             try:
                 harness = (self._store.get_task_v4(task_id) or {}).get(
                     "harness")
-                if self._terminate is not None and harness in ("dsh", "pi"):
-                    # Req: F411 容器先停再删盘：容器正挂 env 时 worktree
-                    # remove --force/rmtree 即毁活容器挂载面（docker 子
-                    # 进程调用在挂点 UoW 之外，经 _OffGuard 封顶预算）。
-                    self._terminate(harness, env)
+                if (self._terminate is not None and harness in ("dsh", "pi")
+                        and not self._terminate(harness, env)):
+                    # Req: F411 容器先停再删盘（docker 子进程在挂点 UoW
+                    # 外，经 _OffGuard 封顶预算）；异常走 reclaim_failed。
+                    # W-2（F411 R1 B 册）：False＝从未 spawn（常态）或
+                    # daemon 不可达（残余窗）——留痕不楔正常回收。
+                    print(f"agorad-v4 env reclaim terminate failed "
+                          f"({harness}) on {task_id}: {env}",
+                          file=sys.stderr, flush=True)
+
                 self._gitx.remove_env(env)  # UoW 外（挂点契约）
                 self._record("env_removed", oid, payload, None)  # 先落账后清扫
                 if self._home is not None:

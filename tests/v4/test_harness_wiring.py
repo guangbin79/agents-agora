@@ -152,6 +152,22 @@ class TestWiring(_Base):
         self.assertIn(msg, str(cm.exception))  # 适配器自有错文
         self.assert_failed_blocked(stack, row["id"])
 
+    def test_slow_face_join_timeout_settles_failed(self):  # Req: F411——W-1
+        # 慢失败（create 越 _OffGuard join 预算抛 RuntimeError）也收口：
+        # Dsh.create 固有超时链 225s>180s，裸穿遗留 waiting in-flight run。
+        import time
+
+        def slow(*a, **k):
+            time.sleep(0.4)
+            return "sess-slow"  # helper 慢成功——调用方早已收口 failed
+
+        slow_stub = type("S", (), {"create": staticmethod(slow),
+                                   "has": lambda s, x: False})
+        from agorad.compose_v4 import _OffGuard
+        with mock.patch.object(_OffGuard, "_JOIN_TIMEOUT", 0.05):
+            self._absent(self.make_stack(dsh=slow_stub()),
+                         "dsh", "off-guard")
+
     def _seeded(self, h):  # 真实派发落 build_env 权威记录
         order = []
         gitx = _Gitx(self.home.path)
@@ -174,3 +190,17 @@ class TestWiring(_Base):
         self.assertEqual(stack.completion._reclaimer(tid, "closed"), env)
         self.assertEqual(order, [("remove", env)])  # 不触 terminate
         self.assertEqual(stub.terminated, [])
+
+    def test_terminate_false_still_reclaims_with_trace(self):  # Req: F411——W-2
+        # terminate False（daemon 不可达形）不楔正常回收，stderr 留痕。
+        import contextlib
+        import io
+
+        order, stub, env, stack, tid = self._seeded("dsh")
+        stub.terminate_env = lambda env_dir: False
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            self.assertEqual(
+                stack.completion._reclaimer(tid, "closed"), env)  # 照常删盘
+        self.assertEqual(order, [("remove", env)])
+        self.assertIn("terminate failed", err.getvalue())
