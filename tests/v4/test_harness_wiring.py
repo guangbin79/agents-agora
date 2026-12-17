@@ -5,6 +5,8 @@ run failed＋blocked 可再派发＋零残迹；回收先 terminate 后 remove
 """
 import os
 import pathlib
+import shutil
+import tempfile
 import unittest
 from unittest import mock
 
@@ -221,3 +223,45 @@ class TestWiring(_Base):
         plain = self.make_stack()  # 缺省 None＝向后兼容
         self.assertIsNone(plain.dispatch._gitx._spawns)
         self.assertIsNone(plain.completion._reclaimer._gitx._spawns)
+
+
+class TestSpawnLedgerWiring(unittest.TestCase):
+    """Req: F419——组合根进程簿接线钉：a623a8e 实测去掉 main.py 两处
+    spawns 参数全量照绿（簿断线＝到期收杀空转、其余测试红不了），故
+    按装配行为钉——驱动真 main() 断言 Gitx.spawn_tracker 与 V4Stack
+    .spawns 是同一 _Spawns 实例。钉它，不改它。"""
+
+    def test_main_wires_one_ledger_to_gitx_and_stack(self):  # Req: F419
+        home = tempfile.mkdtemp(prefix="agora-spawn-pin-")
+        self.addCleanup(shutil.rmtree, home, True)
+        with mock.patch.dict(os.environ,
+                             {"AGORA_OC_URL": "http://127.0.0.1:1",
+                              "AGORA_HOME": home,
+                              "PATH": os.environ["PATH"]}, clear=True), \
+             mock.patch("agorad.main.Gitx") as gitx, \
+             mock.patch("agorad.main.V4Stack") as stack, \
+             mock.patch("agorad.main.serve_forever_v4", return_value=0):
+            from agorad.main import main
+            self.assertEqual(main(), 0)
+        tracker = gitx.call_args.kwargs.get("spawn_tracker")
+        self.assertIsInstance(tracker, _Spawns)
+        self.assertIs(stack.call_args.kwargs.get("spawns"), tracker)
+
+    def test_kill_all_continues_past_ungroupable(self):  # Req: F419
+        # 一组收杀失手（EPERM 等 OSError 族）不停其余：记录替身替换
+        # os.killpg——首组抛 PermissionError，断言次组仍被补杀且不外抛
+        # （suppress(ProcessLookupError) 时循环中断、次组不收杀）。
+        spawns = _Spawns()
+        killed = []
+
+        def flaky_killpg(pgid, sig):
+            killed.append(pgid)
+            if pgid == 1001:
+                raise PermissionError(1, "Operation not permitted")
+
+        with mock.patch("agorad.compose_v4.os.killpg",
+                        side_effect=flaky_killpg):
+            spawns.add(1001)
+            spawns.add(1002)
+            spawns.kill_all()  # 不外抛＝循环走完
+        self.assertEqual(set(killed), {1001, 1002})  # 次组仍被补杀

@@ -164,7 +164,7 @@ class _Spawns:
         with self._lock:  # 快照即清：收杀窗口内的新 spawn 不再入本簿
             pgids, self._pgids = list(self._pgids), set()
         for pgid in pgids:
-            with contextlib.suppress(ProcessLookupError):  # 已自退即无需补杀
+            with contextlib.suppress(OSError):  # 已自退即无需补杀；一组失手（如 EPERM）不停其余（Req: F419）
                 os.killpg(pgid, signal.SIGKILL)
 
 
@@ -176,7 +176,7 @@ class _OffGuard:
     楔死 store 单写者锁；face=None 直通（装配留空合法，Req: F403 生产
     接线——F382/F341 效果面真件此前仅在 stub 下验证）。"""
 
-    _JOIN_TIMEOUT = 300.0  # 须覆盖 dsh create 固有链 15+180+30≈240s——慢宿主不再被切（Req: F418）
+    _JOIN_TIMEOUT = 300.0  # 须覆盖 dsh create 固有链 探针15+握手180+应答30+收尸wait10=235s——慢宿主不再被切（Req: F418）
 
     def __init__(self, face, spawns=None):
         self._face = face
