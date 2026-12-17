@@ -277,17 +277,12 @@ Honest by design — what's machine-checked vs what's trusted:
 
 **How do I uninstall?**
 
-If you installed from PyPI, run `pipx uninstall agents-agora` first; the residue below applies to both install routes.
-
 ```bash
-rm -rf ~/.config/opencode/plugins/agora ~/.config/opencode/skills/agora-dispatch \
-       ~/.config/opencode/skills/agora-dispatch-gate \
-       ~/.config/opencode/skills/agora-ops ~/.local/bin/agora ~/.local/bin/agora-board \
-       ~/.agents-agora-plaza ~/.agora-home
-# then remove the "agora" entry from the mcp section of ~/.config/opencode/opencode.json
+./uninstall.sh        # repo route — run from the repo root
+agora-uninstall       # PyPI route (pipx console script); `pipx uninstall agents-agora` removes the code itself
 ```
 
-(`~/.agents-agora-plaza` is the default `AGORA_HOME` — if you configured a custom one, remove that directory instead.)
+It stops the service and removes the systemd units, the MCP registration, the bin links, the plugin, the payload and the service metadata — after that, no path can bring the service back. `AGORA_HOME` is kept by default (your `root.json`, credentials and `.agora/worker-home/` token copies stay); add `--purge-home` to remove it too — the home is re-discovered from the env/pointer/default chain, never a path you type. Uninstall does not reclaim task envs nor stop worker containers — that is the daemon reclaimer's job: let in-flight tasks reach a terminal state before uninstalling, and stop any leftover containers by hand. (Skills copied under `~/.config/opencode/skills/agora-*` are inert markdown playbooks; delete them manually if you want them gone.)
 
 **Does it work without a review-loop?** Verify still gates everything, but `done` needs an anchor: without one, `done` is bounced back to the worker with instructions. Implement the [open standard](docs/review-loop.md) to unlock auto-merge.
 

@@ -1,0 +1,250 @@
+"""Req: F414 卸载单源：停服务＋移除 systemd 单元/MCP 注册/bin 链接/插件/载荷/
+服务元数据，缺省保留 AGORA_HOME（--purge-home 过四道闸后连 home 清除）。
+
+顺序即防复活设计（不得调换）：disable --now agorad.path 先行（PathExists 即触发）
+→disable service／摘 wants／daemon-reload（无 systemctl 跳过；单元文件仅内容
+带安装器指纹行才删，否则告警保留）→按 service.json pid 精确 kill（绝无
+pgrep/pkill）→持 agorad.lock 窗口（任何拉起撞锁即 0 退出不服务）→删载荷等
+足迹（插件 lift 与 v4 壳冷启动两条自拉起路径随之关闭）→外科手术摘 mcp.agora
+→仅指针首行恰为本 home 才移 ~/.agora-home→释锁终检锁与端口，被占即响亮失败。裸名 systemctl（shim 拦得住）；home/expanduser 只在函数体内解析。
+"""
+import argparse
+import fcntl
+import json
+import os
+import shutil
+import signal
+import socket
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+SERVICE_UNIT_FINGERPRINT = (  # install.sh agorad.service heredoc 原行：安装器手笔才可删
+    "# B 面刹车（判例 108 遗留条）：真失败风暴限 60s 内 3 次")
+PATH_UNIT_FINGERPRINT = "PathModified=%h/.local/state/opencode/service.json"  # path heredoc 原行
+HOME_FOOTPRINT = (  # 相对 $AGORA_HOME，常量位置枚举（既有安装无清单，靠清单会漏）
+    ".agora/agorad",  # 载荷（lift/冷启动的唯一脚本源）
+    ".agora/board_tui.py", ".agora/service.json", "bin/agora-checkup.py",
+)
+USER_FOOTPRINT = (".config/opencode/plugins/agora", ".local/bin/agora")  # 插件＋CLI 链接（相对 HOME）
+
+class Fail(Exception):
+    pass  # 响亮失败（退出 1）
+
+def _resolve_home():  # AGORA_HOME env > ~/.agora-home 指针首行 > 缺省（main.resolve_home 同链）
+    home = os.environ.get("AGORA_HOME")
+    if not home:
+        try:
+            home = (Path.home() / ".agora-home").read_text(encoding="utf-8").split("\n", 1)[0].strip()
+        except (OSError, ValueError):
+            home = ""
+    return home or str(Path.home() / ".agents-agora-plaza")
+
+def _sysctl(*args):  # 裸名 systemctl（PATH 查找）：缺席 False；rc 非零不视为败（|| true 同语义）
+    try:
+        subprocess.run(["systemctl", "--user", *args], check=False, capture_output=True)
+        return True
+    except FileNotFoundError:
+        return False
+
+def _unit_steps(user_home, log):
+    """契约 (1)(2)：path 先于 service disable --now、摘 wants、daemon-reload；单元仅带指纹行才删。"""
+    if not _sysctl("disable", "--now", "agorad.path"):
+        return False
+    _sysctl("disable", "--now", "agorad.service")
+    ud = Path(user_home, ".config", "systemd", "user")
+    for name in ("agorad.path", "agorad.service"):
+        (ud / "default.target.wants" / name).unlink(missing_ok=True)
+    _sysctl("daemon-reload")
+    for name, fp in (("agorad.path", PATH_UNIT_FINGERPRINT),
+                     ("agorad.service", SERVICE_UNIT_FINGERPRINT)):
+        f = ud / name
+        try:
+            marked = fp in f.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        if marked:
+            f.unlink()
+        else:
+            log(f"uninstall: {f} 不带安装器指纹行（非安装器手笔）——保留未删（已 disable）")
+    return True
+
+def _read_service_json(home):
+    """(早于一切处置读取) 记录的 (pid, port)；缺席/坏形＝(None, None)——部分安装与旧形同样可卸。"""
+    try:
+        d = json.loads(Path(home, ".agora", "service.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None, None
+
+    def _int(key):
+        v = d.get(key)
+        return int(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else None
+    return _int("pid"), _int("port")
+
+def _pid_gone(pid, seconds):
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        try:
+            os.kill(pid, 0)
+            time.sleep(0.1)
+        except OSError:
+            return True
+    return False
+
+def _kill_recorded(pid, log):
+    """契约 (3)：只按记录 pid 精确 kill：TERM→限等落定→KILL 兜底。"""
+    try:
+        os.kill(pid, signal.SIGTERM)
+    except ProcessLookupError:
+        return
+    except PermissionError as e:
+        raise Fail(f"记录 pid {pid} 无权停（{e}）——请手动处置后重试")
+    if _pid_gone(pid, 5.0):
+        return
+    log(f"uninstall: 记录 pid {pid} TERM {5.0:g}s 未落定，KILL 兜底")
+    try:
+        os.kill(pid, signal.SIGKILL)
+    except ProcessLookupError:
+        return
+    if not _pid_gone(pid, 2.0):
+        raise Fail(f"pid {pid} KILL 后仍未落定——中止（不在活实例脚下删载荷）")
+
+def _take_lock(home):
+    """契约 (4)：持 flock 至卸载终了——窗口期任何拉起撞锁即 0 退出不服务。"""
+    if not os.path.isdir(home):
+        return None  # home 本体缺席＝无可锁（幂等卸载）
+    fd = os.open(os.path.join(home, "agorad.lock"), os.O_RDWR | os.O_CREAT, 0o644)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        os.close(fd)
+        raise Fail("agorad.lock 被占——有实例在跑/正在拉起，中止卸载（勿强删活实例的载荷）")
+    return fd
+
+def _footprint(home, user_home):
+    """契约 (5)：足迹按常量位置枚举删；agora-board 仅指向本 home 载荷位才删（pipx 链接不误伤）。"""
+    for base, rels in ((home, HOME_FOOTPRINT), (user_home, USER_FOOTPRINT)):
+        for rel in rels:
+            p = Path(base) / rel
+            if p.is_symlink() or p.is_file():
+                p.unlink()
+            elif p.is_dir():
+                shutil.rmtree(p)
+    board = Path(user_home, ".local", "bin", "agora-board")
+    try:  # pipx 形活链接不误伤：仅指向本 home 的 board 载荷位才删
+        if board.is_symlink() and os.readlink(board) == str(Path(home, ".agora", "board_tui.py")):
+            board.unlink()
+    except OSError:
+        pass
+
+def _load_oc_json(user_home):
+    """契约 (6) 前置校验（非法即拒、拒则零动土）：返回 (path, doc|None)。"""
+    p = Path(user_home, ".config", "opencode", "opencode.json")
+    if not p.exists():
+        return p, None
+    try:
+        doc = json.loads(p.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as e:
+        raise Fail(f"{p} 不可读/非法 JSON（{e}）——拒改，请手修后重试")
+    if not isinstance(doc, dict):
+        raise Fail(f"{p} 顶层须为 JSON 对象——拒改")
+    return p, doc
+
+def _deregister_mcp(path, doc):
+    """契约 (6)：外科手术摘 mcp.agora，他 server 原样保留（写法同 install.sh）。"""
+    mcp = doc.get("mcp") if doc else None  # doc None＝opencode.json 缺席，无注册可摘
+    if isinstance(mcp, dict) and "agora" in mcp:
+        del mcp["agora"]
+        path.write_text(json.dumps(doc, ensure_ascii=False, indent=2) + "\n",
+                        encoding="utf-8")
+
+def _drop_pointer(user_home, home):
+    """契约 (7)：~/.agora-home 首行恰为本 home 才移除。"""
+    p = Path(user_home, ".agora-home")
+    try:
+        first = p.read_text(encoding="utf-8").split("\n", 1)[0].strip()
+    except (OSError, ValueError):
+        return
+    if first == home:
+        p.unlink(missing_ok=True)
+
+def _purge_gates(home):
+    """契约 3 四道闸（不接路径值，只清发现链解析出的本尊；拒则零动土）：①realpath 相等；
+    ②拒 /、$HOME 及其祖先；③lstat 见符号链接即拒；④缺 .agora 即拒（非 agora home）。"""
+    rp = os.path.realpath(home)
+    if rp != os.path.abspath(home):
+        raise Fail(f"purge 拒: {home} 经符号链接别名解析到 {rp}——只清发现链解析出的本尊")
+    rel = os.path.relpath(os.path.realpath(os.path.expanduser("~")), rp)
+    if rp == "/" or rel == "." or not rel.startswith(".." + os.sep):
+        raise Fail(f"purge 拒: {rp} 是 /、$HOME 或其祖先")
+    p = os.path.abspath(home)
+    while not os.path.islink(p) and os.path.dirname(p) != p:
+        p = os.path.dirname(p)
+    if os.path.islink(p):
+        raise Fail(f"purge 拒: {p} 是符号链接")
+    if not os.path.isdir(os.path.join(home, ".agora")):
+        raise Fail(f"purge 拒: {home} 缺 .agora——那不是 agora home")
+
+def _probe(home, port):
+    """契约 (8)：释锁终检——锁应可再取、端口不应答；被占即响亮失败（探测自建的空锁即抹）。"""
+    if os.path.isdir(home):
+        lp = os.path.join(home, "agorad.lock")
+        try:
+            fresh = not os.path.exists(lp)
+            fd = os.open(lp, os.O_RDWR | os.O_CREAT, 0o644)
+        except OSError:
+            fd = None
+        if fd is not None:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError:
+                raise Fail(f"终检: {lp} 仍被占——卸载窗有实例存活，服务未死透")
+            fcntl.flock(fd, fcntl.LOCK_UN)
+            os.close(fd)
+            if fresh:
+                os.unlink(lp)
+    if port is None:
+        return
+    try:
+        socket.create_connection(("127.0.0.1", int(port)), timeout=0.5).close()
+    except OSError:
+        pass
+    else:
+        raise Fail(f"终检: 端口 {port} 仍应答——有 daemon 复活，卸载未完成")
+
+def main(argv=None):  # 入口（console script 与 uninstall.sh 薄壳共用）：返回 0/1
+    ap = argparse.ArgumentParser(
+        description="停 agorad 服务并移除 systemd 单元、MCP 注册、bin 链接、插件、"
+                    "载荷与服务元数据（缺省保留 AGORA_HOME）。")
+    ap.add_argument("--purge-home", action="store_true",
+                    help="连发现链解析出的 AGORA_HOME 一起清除（不接路径值；过四道闸）")
+    args = ap.parse_args(argv)
+    home = _resolve_home()
+    user_home = os.path.expanduser("~")
+    try:
+        if args.purge_home:
+            _purge_gates(home)  # 四道闸先行：拒则零动土
+        oc_path, oc_doc = _load_oc_json(user_home)  # 开闸校验：非法即拒（零动土）
+        pid, port = _read_service_json(home)
+        _unit_steps(user_home, print)
+        if pid is not None:
+            _kill_recorded(pid, print)
+        fd = _take_lock(home)
+        try:
+            _footprint(home, user_home)       # (5) 进程落定之后才删载荷
+            _deregister_mcp(oc_path, oc_doc)  # (6)
+            _drop_pointer(user_home, home)    # (7)
+            if args.purge_home:
+                shutil.rmtree(home, ignore_errors=True)
+        finally:
+            if fd is not None:
+                os.close(fd)                  # 关闭即释放（与 daemon 同语义）
+        _probe(home, port)                    # (8)
+    except Fail as e:
+        print(f"uninstall: {e}", file=sys.stderr)
+        return 1
+    kept = "已 purge" if args.purge_home else "保留（root.json/worker-home 等用户数据随 home）"
+    print(f"uninstall: 完成（{home}）——home {kept}；不回收任务 env、不停 worker 容器（回收器职责），"
+          "daemon 与载荷没了之后任何路径都拉不起服务")
+    return 0

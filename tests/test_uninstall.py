@@ -1,0 +1,378 @@
+"""Req: F414 卸载自验收：活服务停且不复活／缺省保留 home／--purge-home 四道闸／
+文件缺失幂等／部分安装卸载／MCP 外科手术／无指纹单元保留。
+
+隔离硬规则（契约 6/7）：每测试临时 HOME＋AGORA_HOME（monkeypatch），假 systemctl
+shim 在 PATH 首位（purge/拒绝类用零 systemctl 的最小 PATH 双保险）；零触真机
+systemctl、零读真实 opencode.json、零写真实 home；模块级 autouse 哨兵钉真机
+单元（sha256＋is-active/is-enabled）前后不变。测试串行（pytest 缺省）。
+"""
+import fcntl
+import hashlib
+import json
+import os
+import signal
+import socket
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import pytest
+
+REPO = Path(__file__).resolve().parent.parent
+
+_ENV_POISON = ("AGORA_PORT", "AGORA_OC_URL", "AGORA_OC_PASSWORD",
+               "AGORAD_URL", "AGORA_MCP_V4_NO_COLD_START")
+
+
+def _u():
+    """lazy import（test_installer 同款）：仓内/仓外 cwd 的 isort 归类两全。"""
+    import agorad.uninstaller
+    return agorad.uninstaller
+
+
+def _real_unit_state():
+    """契约 7 哨兵快照：真机单元 sha256＋is-active/is-enabled（夹具窗外＝真实 HOME/PATH）。"""
+    d = Path.home() / ".config/systemd/user"
+    parts = []
+    for u in ("agorad.path", "agorad.service"):
+        f = d / u
+        parts.append(f"{u}={hashlib.sha256(f.read_bytes()).hexdigest()}"
+                     if f.exists() else f"{u}=absent")
+    try:
+        for u in ("agorad.path", "agorad.service"):
+            for verb in ("is-active", "is-enabled"):
+                r = subprocess.run(["systemctl", "--user", verb, u],
+                                   check=False, capture_output=True, text=True,
+                                   timeout=10)
+                parts.append(f"{verb}:{u}={r.stdout.strip()}/{r.returncode}")
+    except (FileNotFoundError, subprocess.TimeoutExpired):
+        parts.append("systemctl=absent")
+    return ";".join(parts)
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _real_machine_sentinel():
+    """契约 7：模块级 autouse——首测前快照真机单元态，末测后断言不变；
+    systemctl 不可用或两单元皆缺席时如实记录，等值断言即「仍然 absent」。"""
+    before = _real_unit_state()
+    yield
+    after = _real_unit_state()
+    assert after == before, f"真机单元状态漂移\nbefore={before}\nafter={after}"
+
+
+def _mkfix(tmp_path, monkeypatch, shim_dir=None, path_only=False):
+    """临时 HOME/AGORA_HOME；PATH 前缀 shim（path_only＝最小 PATH 零 systemctl，
+    即使实现顺序 bug 也触不到真机——purge/拒绝类双保险）。"""
+    home = tmp_path / "home"
+    plaza = tmp_path / "plaza"
+    home.mkdir()
+    plaza.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("AGORA_HOME", str(plaza))
+    if path_only:
+        nosys = tmp_path / "nosysctl"
+        nosys.mkdir()
+        assert not (nosys / "systemctl").exists()
+        monkeypatch.setenv("PATH", str(nosys))
+    else:
+        monkeypatch.setenv("PATH", shim_dir + os.pathsep + os.environ["PATH"])
+    for k in _ENV_POISON:
+        monkeypatch.delenv(k, raising=False)
+    return home, plaza
+
+
+def _run_install(home, plaza):
+    env = {k: v for k, v in os.environ.items() if k not in _ENV_POISON}
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
+    r = subprocess.run(["bash", str(REPO / "install.sh")], check=False, env=env,
+                       capture_output=True, text=True, timeout=300)
+    assert r.returncode == 0, f"install 失败: {r.stdout[-400:]} {r.stderr[-400:]}"
+
+
+def _alive(port):
+    s = socket.socket()
+    s.settimeout(0.5)
+    try:
+        s.connect(("127.0.0.1", int(port)))
+        return True
+    except OSError:
+        return False
+    finally:
+        s.close()
+
+
+def _pid_alive(pid):
+    try:
+        os.kill(int(pid), 0)
+        return True
+    except OSError:
+        return False
+
+
+def _lock_free(plaza):
+    fd = os.open(plaza / "agorad.lock", os.O_RDWR | os.O_CREAT, 0o644)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        fcntl.flock(fd, fcntl.LOCK_UN)
+        return True
+    except OSError:
+        return False
+    finally:
+        os.close(fd)
+
+
+def _kill_leftover(plaza):
+    """断言中途失败也不在真机留孤儿 daemon（夹具自扫，与 test_install.sh 同口径）。"""
+    try:
+        pid = json.loads((plaza / ".agora/service.json").read_text()).get("pid")
+        if pid:
+            os.kill(int(pid), signal.SIGTERM)
+    except (OSError, ValueError):
+        pass
+
+
+def test_discriminating_literals_and_packaging():
+    """Req: F414 判别门（正向）＋打包面：卸载器/薄壳在位、pyproject 注册、
+    sdist 清单同源。"""
+    assert (REPO / "agorad" / "uninstaller.py").exists()
+    assert (REPO / "uninstall.sh").exists()
+    assert "agora-uninstall" in (REPO / "pyproject.toml").read_text(encoding="utf-8")
+    assert "uninstall.sh" in (REPO / "MANIFEST.in").read_text(encoding="utf-8")
+
+
+def test_source_level_locks():
+    """Req: F414 契约 8：无绝对路径 systemctl、无 shutil.which（裸名让 shim 拦得住）；
+    expanduser/home 不在 import 层捕获（顶层赋值/常量零 expanduser 调用）。"""
+    import ast
+    src = (REPO / "agorad" / "uninstaller.py").read_text(encoding="utf-8")
+    assert "/usr/bin/systemctl" not in src
+    assert "shutil.which" not in src
+    tree = ast.parse(src)
+    for node in tree.body:
+        if isinstance(node, (ast.Assign, ast.AnnAssign)):
+            assert "expanduser" not in ast.dump(node), ast.dump(node)[:120]
+
+
+def test_fingerprints_match_install_heredoc():
+    """Req: F414 契约 1：删除条件指纹行与 install.sh 单元 heredoc 同源（漂移即红）。"""
+    inst = (REPO / "install.sh").read_text(encoding="utf-8")
+    assert _u().SERVICE_UNIT_FINGERPRINT in inst
+    assert _u().PATH_UNIT_FINGERPRINT in inst
+
+
+def test_live_service_stopped_and_no_revival(tmp_path, monkeypatch, sysctl_shim_dir):
+    """Req: F414 契约 9：活服务被停、不复活（等待探测后锁与端口皆空）；缺省保留
+    home（root.json/worker-home token 副本）；任何拉起路径（载荷直启＝lift 与
+    冷启动的唯一 spawn 目标、v4 壳冷启动）都不能重启服务；disable 序＝先 path。"""
+    home, plaza = _mkfix(tmp_path, monkeypatch, sysctl_shim_dir)
+    (home / ".local/state/opencode").mkdir(parents=True)
+    (home / ".local/state/opencode/service.json").write_text(
+        '{"url":"http://127.0.0.1:4096"}')
+    (home / ".config/opencode").mkdir(parents=True)
+    (home / ".config/opencode/opencode.json").write_text(json.dumps(
+        {"theme": "dark",
+         "mcp": {"other": {"type": "local", "command": ["echo", "hi"]}}}))
+    (plaza / ".agora/worker-home/t").mkdir(parents=True)
+    (plaza / ".agora/worker-home/t/token").write_text("staged-token-copy")
+    _run_install(home, plaza)
+    svc = json.loads((plaza / ".agora/service.json").read_text())
+    pid, port = svc["pid"], svc["port"]
+    assert _pid_alive(pid)                        # 活服务在跑（契约 9 前提）
+    assert _alive(port)
+    log = plaza / ".sysctl-calls.log"
+    log_len = len(log.read_text().splitlines()) if log.exists() else 0
+    try:
+        assert _u().main([]) == 0
+        assert not _pid_alive(pid)                # 记录 pid 已停（契约 1 步骤 3）
+        assert not _alive(port)                   # 端口空（等待探测之后）
+        assert _lock_free(plaza)                  # 锁空
+        for gone in (plaza / ".agora/agorad", plaza / ".agora/board_tui.py",
+                     plaza / ".agora/service.json", plaza / "bin/agora-checkup.py",
+                     home / ".config/opencode/plugins/agora",
+                     home / ".local/bin/agora", home / ".local/bin/agora-board",
+                     home / ".config/systemd/user/agorad.path",
+                     home / ".config/systemd/user/agorad.service",
+                     home / ".config/systemd/user/default.target.wants/agorad.path",
+                     home / ".config/systemd/user/default.target.wants/agorad.service",
+                     home / ".agora-home"):
+            assert not gone.exists(), gone
+        assert (plaza / ".agora/root.json").exists()          # 缺省保留 home（契约 4）
+        assert (plaza / ".agora/worker-home/t/token").read_text() == "staged-token-copy"
+        cfg = json.loads((home / ".config/opencode/opencode.json").read_text())
+        assert "agora" not in cfg["mcp"]
+        assert cfg["mcp"]["other"]["command"] == ["echo", "hi"]   # 他 server 保留
+        assert cfg["theme"] == "dark"
+        calls = log.read_text().splitlines()[log_len:]
+        ip = next(i for i, l in enumerate(calls) if "disable --now agorad.path" in l)
+        isv = next(i for i, l in enumerate(calls) if "disable --now agorad.service" in l)
+        ir = next(i for i, l in enumerate(calls) if "daemon-reload" in l)
+        assert ip < isv < ir                      # 契约 1：先 path 后 service
+        # 拉起路径 1：载荷直启（lift/冷启动 spawn 的唯一目标）——脚本没了即拉不起
+        r = subprocess.run([sys.executable, str(plaza / ".agora/agorad/main.py")],
+                           check=False, capture_output=True, timeout=15)
+        assert r.returncode != 0
+        time.sleep(0.3)
+        assert not (plaza / ".agora/service.json").exists()
+        assert not _alive(port)
+        # 拉起路径 2：v4 壳冷启动自 lift——载荷未发现，零拉起
+        env = dict(os.environ)
+        env["AGORA_HOME"] = str(plaza)
+        env["HOME"] = str(home)
+        feed = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}) + "\n"
+        r2 = subprocess.run([sys.executable, str(REPO / "agora_mcp_v4.py")],
+                            check=False, input=feed, capture_output=True,
+                            text=True, env=env, timeout=60)
+        assert "载荷未发现" in r2.stderr
+        assert not (plaza / ".agora/agorad").exists()
+        assert not (plaza / ".agora/service.json").exists()
+        assert not _alive(port)
+    finally:
+        _kill_leftover(plaza)
+
+
+def test_partial_install_uninstall(tmp_path, monkeypatch, sysctl_shim_dir):
+    """Req: F414 契约 9：部分安装（无 daemon：记录 pid 已死）之后的卸载；
+    agora-board 仅载荷位链接被删（pipx 形活链接不误伤）；指针首行非本 home 则保留。"""
+    home, plaza = _mkfix(tmp_path, monkeypatch, sysctl_shim_dir)
+    (plaza / ".agora/agorad").mkdir(parents=True)
+    (plaza / ".agora/agorad/main.py").write_text("# payload\n")
+    (plaza / ".agora/service.json").write_text(json.dumps(
+        {"backend": "v4", "api_version": 4, "url": "http://127.0.0.1:1",
+         "port": 1, "pid": 4194304, "version": "1.0.0", "started_at_ms": 1}))
+    (plaza / "bin").mkdir()
+    (plaza / "bin/agora-checkup.py").write_text("#!/usr/bin/env python3\n")
+    (home / ".config/opencode/plugins/agora").mkdir(parents=True)
+    (home / ".config/opencode/plugins/agora/index.ts").write_text("x")
+    (home / ".local/bin").mkdir(parents=True)
+    (home / ".local/bin/agora").write_text("#!/bin/sh\n")
+    (home / ".local/bin/agora-board").symlink_to(plaza / ".agora/board_tui.py")
+    (home / ".local/bin/pipx-board").symlink_to(tmp_path / "venv/agora-board")
+    ud = home / ".config/systemd/user"
+    (ud / "default.target.wants").mkdir(parents=True)
+    fp_svc = _u().SERVICE_UNIT_FINGERPRINT
+    fp_path = _u().PATH_UNIT_FINGERPRINT
+    (ud / "agorad.service").write_text(f"[Unit]\n{fp_svc} x\n[Service]\nExecStart=/bin/true\n")
+    (ud / "agorad.path").write_text(f"[Path]\n{fp_path}\nUnit=agorad.service\n")
+    (ud / "default.target.wants/agorad.service").symlink_to(ud / "agorad.service")
+    (ud / "default.target.wants/agorad.path").symlink_to(ud / "agorad.path")
+    (home / ".agora-home").write_text(str(tmp_path / "other-home") + "\n")
+    log = plaza / ".sysctl-calls.log"
+    assert _u().main([]) == 0
+    for gone in (plaza / ".agora/agorad", plaza / ".agora/service.json",
+                 plaza / "bin/agora-checkup.py",
+                 home / ".config/opencode/plugins/agora",
+                 home / ".local/bin/agora", home / ".local/bin/agora-board",
+                 ud / "agorad.service", ud / "agorad.path",
+                 ud / "default.target.wants/agorad.service",
+                 ud / "default.target.wants/agorad.path"):
+        assert not gone.exists(), gone
+    assert (home / ".local/bin/pipx-board").is_symlink()   # 非载荷位活链接不误伤
+    assert (home / ".agora-home").read_text().startswith(str(tmp_path / "other-home"))
+    assert plaza.exists()                                  # home 缺省保留
+    calls = log.read_text().splitlines()
+    ip = next(i for i, l in enumerate(calls) if "disable --now agorad.path" in l)
+    isv = next(i for i, l in enumerate(calls) if "disable --now agorad.service" in l)
+    ir = next(i for i, l in enumerate(calls) if "daemon-reload" in l)
+    assert ip < isv < ir
+
+
+def test_unit_without_fingerprint_kept_with_warning(tmp_path, monkeypatch,
+                                                    sysctl_shim_dir, capsys):
+    """Req: F414 契约 1：单元文件不带安装器指纹行＝disable＋告警保留（非安装器
+    手笔不可删）；wants 链接照摘。"""
+    home, _plaza = _mkfix(tmp_path, monkeypatch, sysctl_shim_dir)
+    ud = home / ".config/systemd/user"
+    (ud / "default.target.wants").mkdir(parents=True)
+    (ud / "agorad.service").write_text("[Unit]\nDescription=my own agorad\n")
+    (ud / "agorad.path").write_text(
+        "[Path]\nPathExists=%h/.local/state/opencode/service.json\nUnit=agorad.service\n")
+    (ud / "default.target.wants/agorad.service").symlink_to(ud / "agorad.service")
+    (ud / "default.target.wants/agorad.path").symlink_to(ud / "agorad.path")
+    assert _u().main([]) == 0
+    assert (ud / "agorad.service").exists()
+    assert (ud / "agorad.path").exists()
+    assert not (ud / "default.target.wants/agorad.service").exists()
+    assert not (ud / "default.target.wants/agorad.path").exists()
+    out = capsys.readouterr().out
+    assert "指纹行" in out and "保留" in out
+
+
+def test_invalid_mcp_json_refused_with_zero_destruction(tmp_path, monkeypatch,
+                                                        sysctl_shim_dir):
+    """Req: F414 契约 6：opencode.json 非法 JSON 拒绝——拒则零动土（足迹/单元/
+    注册全不动），文件逐字节不变。"""
+    home, plaza = _mkfix(tmp_path, monkeypatch, sysctl_shim_dir)
+    (plaza / ".agora/agorad").mkdir(parents=True)
+    (plaza / ".agora/service.json").write_text(json.dumps(
+        {"backend": "v4", "api_version": 4, "url": "http://127.0.0.1:1",
+         "port": 1, "pid": 4194304, "version": "1.0.0", "started_at_ms": 1}))
+    ocj = home / ".config/opencode/opencode.json"
+    ocj.parent.mkdir(parents=True)
+    ocj.write_text("{not json")
+    log = plaza / ".sysctl-calls.log"
+    assert _u().main([]) == 1
+    assert ocj.read_text() == "{not json"
+    assert (plaza / ".agora/agorad").exists()              # 零动土
+    assert (plaza / ".agora/service.json").exists()
+    assert not log.exists()                                # 单元步骤也未触（拒在最前）
+
+
+def test_idempotent_when_files_missing(tmp_path, monkeypatch, sysctl_shim_dir):
+    """Req: F414 契约 9：文件缺失时的幂等——连跑两遍皆 0，无载荷/注册复活。"""
+    home, plaza = _mkfix(tmp_path, monkeypatch, sysctl_shim_dir)
+    assert _u().main([]) == 0
+    assert _u().main([]) == 0
+    for gone in (plaza / ".agora/agorad", plaza / ".agora/service.json",
+                 home / ".config/opencode/plugins/agora",
+                 home / ".local/bin/agora"):
+        assert not gone.exists(), gone
+
+
+def test_purge_home_success(tmp_path, monkeypatch):
+    """Req: F414 契约 3/4：--purge-home 一次成功清除（仅临时目录），指针随 purge
+    一并移除（首行即本 home）。"""
+    home, plaza = _mkfix(tmp_path, monkeypatch, path_only=True)
+    (plaza / ".agora").mkdir()
+    (plaza / ".agora/root.json").write_text("{}")
+    (plaza / "state/messages").mkdir(parents=True)
+    (home / ".agora-home").write_text(str(plaza) + "\n")
+    assert _u().main(["--purge-home"]) == 0
+    assert not plaza.exists()
+    assert not (home / ".agora-home").exists()
+
+
+def test_purge_gates_refuse(tmp_path, monkeypatch):
+    """Req: F414 契约 3：四道闸各拒一次（仅临时目录）——拒则零动土、目标完好：
+    ①realpath 别名（父目录经符号链接）；②$HOME 本体／其祖先／"/"；③lstat 见
+    符号链接（末段链接）；④缺 .agora（那不是 agora home）。"""
+    home, plaza = _mkfix(tmp_path, monkeypatch, path_only=True)
+    (plaza / ".agora").mkdir()
+    (plaza / ".agora/root.json").write_text("{}")
+    monkeypatch.setenv("AGORA_HOME", str(home))
+    assert _u().main(["--purge-home"]) == 1          # ② $HOME 本体
+    assert home.exists() and plaza.exists()
+    monkeypatch.setenv("AGORA_HOME", "/")
+    assert _u().main(["--purge-home"]) == 1          # ② "/"
+    monkeypatch.setenv("AGORA_HOME", str(tmp_path))         # ② $HOME 的祖先
+    assert _u().main(["--purge-home"]) == 1
+    assert home.exists()
+    real = tmp_path / "realplaza"
+    (real / ".agora").mkdir(parents=True)
+    (real / "keepme").write_text("x")
+    link = tmp_path / "linkdir"
+    link.symlink_to(real)
+    monkeypatch.setenv("AGORA_HOME", str(link / "inside"))  # ① realpath 别名
+    assert _u().main(["--purge-home"]) == 1
+    assert (real / "keepme").exists()
+    flink = tmp_path / "plaza-link"
+    flink.symlink_to(real)
+    monkeypatch.setenv("AGORA_HOME", str(flink))            # ③ 末段符号链接
+    assert _u().main(["--purge-home"]) == 1
+    assert (real / "keepme").exists()
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    (plain / "notagorahome").write_text("x")
+    monkeypatch.setenv("AGORA_HOME", str(plain))            # ④ 缺 .agora
+    assert _u().main(["--purge-home"]) == 1
+    assert (plain / "notagorahome").exists()

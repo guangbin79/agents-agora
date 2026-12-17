@@ -276,17 +276,12 @@ mkdir -p .review-loop && printf '%s\n' "$sha" > .review-loop/.last-reviewed
 
 **怎么卸载？**
 
-PyPI 路线先 `pipx uninstall agents-agora`；下面的残留清理对两条安装路线通用。
-
 ```bash
-rm -rf ~/.config/opencode/plugins/agora ~/.config/opencode/skills/agora-dispatch \
-       ~/.config/opencode/skills/agora-dispatch-gate \
-       ~/.config/opencode/skills/agora-ops ~/.local/bin/agora ~/.local/bin/agora-board \
-       ~/.agents-agora-plaza ~/.agora-home
-# 再把 ~/.config/opencode/opencode.json 里 mcp 段的 "agora" 条目删掉
+./uninstall.sh        # 仓库路线——仓根下运行
+agora-uninstall       # PyPI 路线（pipx console script）；代码本体再 `pipx uninstall agents-agora`
 ```
 
-（`~/.agents-agora-plaza` 是缺省 `AGORA_HOME`——若你配置了自定义路径，请删那个目录而非 `~/.agents-agora-plaza`。）
+卸载会停服务并移除 systemd 单元、MCP 注册、bin 链接、插件、载荷与服务元数据——此后任何路径都拉不起服务。缺省保留 `AGORA_HOME`（你的 `root.json`、凭据与 `.agora/worker-home/` 暂存 token 副本都在）；加 `--purge-home` 连 home 一起清除——home 由 env/指针/缺省链重新解析，绝不接受手敲路径。卸载不回收任务的 env、也不停 worker 容器——那是 daemon 回收器的职责：卸载前让在飞任务到达终态，卸载后残留的容器手动停。（装到 `~/.config/opencode/skills/agora-*` 的是无执行面的 markdown 剧本，想清爽可手动删。）
 
 **没有 review-loop 能用吗？** verify 照跑照拦，但 `done` 需要锚：没有就拒收退回 worker 并附补建指引。实现[开放标准](docs/review-loop.md)即解锁自动合并。
 
