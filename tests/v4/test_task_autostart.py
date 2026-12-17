@@ -98,10 +98,11 @@ class TestAutostart(_HttpBase):
             pid, "task_start", f"autostart-{tid}-v{ver + 1}"))  # 无幻审计
 
     def test_worker_task_update_triggers_then_rejected(self):  # ⑦ 评审补
-        """触发先于 handler 校验：worker task.update 白名单命中即开工
-        （恰增一版＋审计一条），patch 本身被字段态闸拒（worker 仅 todo
-        态可改 title/goal——dispatched/running 下 task.update 对 worker
-        实为仅触发路径，任何 patch 恒拒）。"""
+        """触发先于 handler 的 schema 严检与业务闸：worker task.update
+        白名单命中即开工（恰增一版＋审计一条），patch 本身恒拒——worker
+        可改字段仅 todo 态，dispatched/running 下 verify 五键走 403 权
+        限闸、其余键走 400 字段态闸，task.update 对 worker 实为仅触发
+        路径。"""
         tid, ver, pid, tok = self._dispatched()
         st, env = self._action("task", "update",
                                {"task_id": tid, "patch": {"title": "w"},
