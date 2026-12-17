@@ -428,6 +428,7 @@ v2 全新开发，无数据迁移：任务状态从零开始。`~/plaza` wiki �
 - F419 P4B-9f F418 收尾：进程簿接线钉＋kill_all 韧性＋预算算式勘误（2026-12-17，ag-9d2177） → entries/F419.md
 - F420 P4B-14a v3 公共面删除＋版本对齐 4.0.0（2026-12-17，ag-7b6ec2） → entries/F420.md
 - F421 P4B-14a-r F420 终审文书修正（2026-12-17，ag-f390af） → entries/F421.md
+- F422 P4B-14a-r2 agora-ops 技能「不在 MCP 工具面」失实修正（2026-12-17，ag-df1bec） → entries/F422.md
 - ag-1488c5 审批 outcome 回流闭环——派发方代执行写回 pending→executed＋登记方回流（2026-12-08，HXNativeApp 三案三现） → entries/ag-1488c5.md
 - ag-419ad3 board_tui 桶归属口径对齐服务端——失败桶漂移修复（2026-11-30） → entries/ag-419ad3.md
 - ag-49312d 合并门基线语义——本地严格落后取 origin 基线＋push 直通（收编，2026-11-03，主树累计评审 H-5，8e41a21） → entries/ag-49312d.md
