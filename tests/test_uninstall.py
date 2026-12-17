@@ -176,16 +176,19 @@ def test_noninteractive_no_confirm_refused(tmp_path, monkeypatch, sysctl_shim_di
 
 def test_noninteractive_wrong_confirm_refused(tmp_path, monkeypatch,
                                               sysctl_shim_dir):
-    """Req: F415 契约 1：非交互但变量值错误——同上拒则零动土。"""
-    _home, plaza = _mkfix(tmp_path, monkeypatch, sysctl_shim_dir)
+    """Req: F415 契约 1：非交互但变量值错误——同上拒则零动土（home 与 plaza
+    双树前后全等）。"""
+    home, plaza = _mkfix(tmp_path, monkeypatch, sysctl_shim_dir)
     (plaza / ".agora/agorad").mkdir(parents=True)
     (plaza / ".agora/agorad/main.py").write_text("# payload\n")
     (plaza / ".agora/service.json").write_text('{"pid": 4194304, "port": 1}')
+    (home / ".local/bin").mkdir(parents=True)
+    (home / ".local/bin/agora").write_text("#!/bin/sh\n")
     monkeypatch.setenv("AGORA_UNINSTALL_CONFIRM", str(plaza) + "-other")
-    before = (_tree(plaza),)
+    before = (_tree(home), _tree(plaza))
     assert _u().main([]) == 1
     assert not (plaza / ".sysctl-calls.log").exists()
-    assert (_tree(plaza),) == before
+    assert (_tree(home), _tree(plaza)) == before
 
 
 def test_noninteractive_correct_confirm_uninstalls(tmp_path, monkeypatch,

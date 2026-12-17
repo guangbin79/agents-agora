@@ -8,6 +8,7 @@ import argparse
 import fcntl
 import json
 import os
+import shlex
 import shutil
 import signal
 import socket
@@ -224,7 +225,7 @@ def _confirm_gate(is_tty, value, home):
     if is_tty:
         return f"输入与 home realpath 不一致——拒绝（期望原样输入 {want}）"
     return (f"非交互调用未确认：解析 home={want}，"
-            f"确切的确认命令: AGORA_UNINSTALL_CONFIRM={want} agora-uninstall"
+            f"确切的确认命令: AGORA_UNINSTALL_CONFIRM={shlex.quote(want)} agora-uninstall"
             f"（一次无意的运行会停掉服务，故须显式确认）")
 
 def main(argv=None):  # 入口（console script 与 uninstall.sh 薄壳共用）：返回 0/1
@@ -233,14 +234,18 @@ def main(argv=None):  # 入口（console script 与 uninstall.sh 薄壳共用）
     args = ap.parse_args(argv)
     home = _resolve_home()
     # Req: F415 确认闸最先：先于 --purge-home 四道闸与第一步 systemctl，拒则零动土
+    try:  # fd0 关闭/坏形＝按非交互拒（评审 R1：isatty 裸崩收口）
+        interactive = sys.stdin.isatty()
+    except (AttributeError, OSError, ValueError):
+        interactive = False
     value = os.environ.get("AGORA_UNINSTALL_CONFIRM")
-    if sys.stdin.isatty():
+    if interactive:
         print(f"uninstall: 解析 home={os.path.realpath(home)}——原样输入该路径以确认卸载（其余输入即拒绝）")
         try:
             value = input()
-        except (EOFError, KeyboardInterrupt):
+        except (EOFError, KeyboardInterrupt, UnicodeDecodeError):
             value = None
-    deny = _confirm_gate(sys.stdin.isatty(), value, home)
+    deny = _confirm_gate(interactive, value, home)
     if deny:
         print(f"uninstall: 确认闸拒: {deny}", file=sys.stderr)
         return 1
