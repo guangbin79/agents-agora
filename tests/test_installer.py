@@ -190,6 +190,72 @@ class ServiceHomeProblemsTest(unittest.TestCase):
             ps = service_home_problems(tmp, user_home=user)
             self.assertTrue(any("可选载荷缺失" in q for q in ps), ps)
 
+    def test_v4_bad_type_fields_no_crash(self):
+        # 评审环 R1（B-F1/C-W1）：pid/port 坏形＝死类问题行，体检不崩
+        from agorad.installer import service_home_problems
+        with _Server() as port, \
+                tempfile.TemporaryDirectory(dir="/tmp/opencode") as tmp, \
+                tempfile.TemporaryDirectory(dir="/tmp/opencode") as user:
+            _seed_v4_home(tmp, port)
+            for bad in ({"pid": None}, {"port": "x"}, {"pid": 2 ** 70}):
+                doc = _v4_doc(port)
+                doc.update(bad)
+                with open(os.path.join(tmp, ".agora", "service.json"), "w") as f:
+                    json.dump(doc, f)
+                ps = service_home_problems(tmp, user_home=user)
+                self.assertTrue(any("进程不在" in q for q in ps), (bad, ps))
+
+    def test_v4_non_dict_root_json_no_crash(self):
+        # 评审环 R1（B-F2）：root.json 合法 JSON 非对象 → 问题行不 AttributeError
+        from agorad.installer import service_home_problems
+        with _Server() as port, \
+                tempfile.TemporaryDirectory(dir="/tmp/opencode") as tmp, \
+                tempfile.TemporaryDirectory(dir="/tmp/opencode") as user:
+            _seed_v4_home(tmp, port)
+            with open(os.path.join(tmp, ".agora", "root.json"), "w") as f:
+                json.dump([1], f)
+            ps = service_home_problems(tmp, user_home=user)
+            self.assertTrue(any("非法 descriptor" in q for q in ps), ps)
+
+    def test_v4_non_dict_opencode_json_no_crash(self):
+        # 评审环 R1（B-F2）：opencode.json 顶层/mcp 非对象 → 问题行不崩
+        from agorad.installer import service_home_problems
+        with _Server() as port, \
+                tempfile.TemporaryDirectory(dir="/tmp/opencode") as tmp, \
+                tempfile.TemporaryDirectory(dir="/tmp/opencode") as user:
+            _seed_v4_home(tmp, port)
+            os.makedirs(os.path.join(user, ".config", "opencode"))
+            for bad in ("[1]", '{"mcp": []}'):
+                with open(os.path.join(user, ".config", "opencode",
+                                       "opencode.json"), "w") as f:
+                    f.write(bad)
+                ps = service_home_problems(tmp, user_home=user)
+                self.assertTrue(any("MCP 注册缺失" in q for q in ps), (bad, ps))
+
+    def test_v4_suspect_token_file_skips_probe(self):
+        # 评审环 R1（C-W2）：token_file 绝对路径/FIFO → 跳过读牌出问题行，不挂死
+        from agorad.installer import service_home_problems
+        with _Server() as port, \
+                tempfile.TemporaryDirectory(dir="/tmp/opencode") as tmp, \
+                tempfile.TemporaryDirectory(dir="/tmp/opencode") as user:
+            _seed_v4_home(tmp, port)
+            rj = os.path.join(tmp, ".agora", "root.json")
+            with open(rj) as f:
+                d = json.load(f)
+            d["token_file"] = "/etc/passwd"  # 绝对路径视同非法
+            with open(rj, "w") as f:
+                json.dump(d, f)
+            os.chmod(rj, 0o600)
+            ps = service_home_problems(tmp, user_home=user)
+            self.assertTrue(any("token_file" in q for q in ps), ps)
+            d["token_file"] = "fifo.token"
+            with open(rj, "w") as f:
+                json.dump(d, f)
+            os.chmod(rj, 0o600)
+            os.mkfifo(os.path.join(tmp, "fifo.token"))
+            ps = service_home_problems(tmp, user_home=user)  # 不挂死即过
+            self.assertTrue(any("credential.token 非普通文件" in q for q in ps), ps)
+
 
 class ProbeShellV4Test(unittest.TestCase):
     """Req: F413 安装探针：真 v4 壳＋假服务端；牌只进 stdin 不进 argv。"""

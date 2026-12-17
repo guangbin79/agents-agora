@@ -49,7 +49,7 @@ def service_home_problems(home, user_home=None):
     try:
         os.kill(int(doc["pid"]), 0)
         socket.create_connection(("127.0.0.1", int(doc["port"])), timeout=0.5).close()
-    except OSError:
+    except (OSError, TypeError, ValueError, OverflowError):  # 坏形 pid/port＝死类（体检不崩，Req: F413 评审环 R1）
         alive = False
     if not alive:
         problems.append(f"服务探活：agorad 进程不在（pid {doc['pid']} 端口 "
@@ -61,18 +61,32 @@ def service_home_problems(home, user_home=None):
         st = os.stat(rj)
         with open(rj, encoding="utf-8") as f:
             d = json.load(f)
-        if not stat.S_ISREG(st.st_mode) or stat.S_IMODE(st.st_mode) != 0o600:
+        if not (isinstance(d, dict) and d.get("version") == 1 and d.get("role") == "root"):
+            problems.append("root.json 非法 descriptor（须五键 v1 root 形）——install 的接管闸会 fail-loud")
+        elif not stat.S_ISREG(st.st_mode) or stat.S_IMODE(st.st_mode) != 0o600:
             problems.append(f"root.json 权限非 0600（{oct(stat.S_IMODE(st.st_mode))}）"
                             f"——收权：chmod 600 {rj}")
-        elif isinstance(d.get("token_file"), str):
-            with open(os.path.join(home, d["token_file"]), encoding="utf-8") as f:
-                token = f.read().strip()
+        elif isinstance(d.get("token_file"), str) and not os.path.isabs(d["token_file"]):
+            tp = os.path.join(home, d["token_file"])
+            try:
+                stp = os.stat(tp)
+                if not stat.S_ISREG(stp.st_mode) or stp.st_size > (1 << 20):
+                    problems.append(f"credential.token 非普通文件或超大（{tp}）——探针跳过")
+                else:
+                    with open(tp, encoding="utf-8") as f:
+                        token = f.read().strip()
+            except OSError as e:  # 与 root.json 本体读败分开报（评审环 R1/A-F2）
+                problems.append(f"credential.token 不可读（{e}）——探针跳过")
+        else:
+            problems.append("root.json token_file 缺失/非法（绝对路径视同非法）——探针跳过")
     except (OSError, ValueError) as e:
         problems.append(f"root.json 不可读（{e}）——install 的接管闸会 fail-loud")
     try:
         with open(os.path.join(user_home, ".config/opencode/opencode.json"),
                   encoding="utf-8") as f:
-            reg = json.load(f).get("mcp", {}).get("agora")
+            cfg = json.load(f)
+        mcp = cfg.get("mcp") if isinstance(cfg, dict) else None
+        reg = mcp.get("agora") if isinstance(mcp, dict) else None
         if not reg:
             problems.append("MCP 注册缺失：opencode.json 无 mcp.agora——重跑 install.sh")
     except (OSError, ValueError):
@@ -126,8 +140,8 @@ def probe_shell_v4(home, cmd):
         sc = (out[-1].get("result") or {}).get("structuredContent") or {}
         assert sc.get("ok") is True and sc.get("result", {}).get("api_version") == 4, \
             f"stdout={p.stdout[:200]!r} stderr={p.stderr[:200]!r}"
-    except (OSError, ValueError, KeyError, IndexError, subprocess.TimeoutExpired,
-            AssertionError) as e:
+    except (OSError, ValueError, KeyError, IndexError, AttributeError,
+            subprocess.TimeoutExpired, AssertionError) as e:
         print(f"agora-install 探针未过: {e}", file=sys.stderr)
         return 1
     return 0

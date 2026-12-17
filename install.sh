@@ -74,7 +74,7 @@ if [ -e "$HOME/.config/systemd/user/agorad.service" ]; then
   if command -v systemctl >/dev/null 2>&1; then
     if systemctl --user is-active --quiet agorad.service; then
       echo "install: 在线 agorad 单元先停（先 path 后 service，避免旧实例抢占新装）"
-      systemctl --user stop agorad.path
+      systemctl --user stop agorad.path 2>/dev/null || true  # path 单元文件可缺（service 在位即可入此分支）——rc=5 不锁死重装（评审环 R1/B-F3）
       systemctl --user stop agorad.service
     fi
   elif [ -e "$SERVICE_JSON" ] && python3 -c 'import json,socket,sys; d=json.load(open(sys.argv[1])); socket.create_connection(("127.0.0.1",int(d["port"])),timeout=0.5).close()' "$SERVICE_JSON" 2>/dev/null; then
