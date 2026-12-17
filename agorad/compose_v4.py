@@ -42,6 +42,7 @@ alive 才缺件错；dispatch 驱动的 identity.bind_pointer 缝已闭合
 
 import contextlib
 import os
+import signal
 import threading
 import time
 
@@ -136,6 +137,37 @@ class SessionAdapter:
         return self._face.messages(session_id)
 
 
+class _Spawns:
+    """spawn 簿（Req: F418）：gitx spawn_tracker 协议（add/discard，pgid 即
+    pid——子进程 start_new_session）自持；到期 killpg 全组 SIGKILL——helper
+    子进程不活过预算。窄窗注记：回收路径若收杀落在分支删除完成之后，重试
+    仍会再落一次 reclaim_failed（磁盘已净、任务状态不动）——remove_env
+    容忍已删目录/残留注册、不容忍已删分支，F410 契约禁改它。
+    残余注记（R1 B 册 F1）：单簿全杀为契约指定形状——gitx 实例级 tracker
+    使各调用域子进程同簿，任一 OffGuard 到期 kill_all 会连带杀掉同实例
+    其它域在飞 git（重试收敛兜底、与 gitx 自身超时 killpg 同级暴露）；
+    分域簿归后续单（gateverify.SpawnTracker owner/gen 先例）。"""
+
+    def __init__(self):
+        self._pgids = set()
+        self._lock = threading.Lock()
+
+    def add(self, pid):
+        with self._lock:
+            self._pgids.add(pid)
+
+    def discard(self, pid):
+        with self._lock:
+            self._pgids.discard(pid)
+
+    def kill_all(self):
+        with self._lock:  # 快照即清：收杀窗口内的新 spawn 不再入本簿
+            pgids, self._pgids = list(self._pgids), set()
+        for pgid in pgids:
+            with contextlib.suppress(ProcessLookupError):  # 已自退即无需补杀
+                os.killpg(pgid, signal.SIGKILL)
+
+
 class _OffGuard:
     """effect uow 守卫豁免代理（组合根装配缝）：GitStore UoW 守卫按线程
     换装禁 subprocess/socket，而真网关面（gitx 的 git Popen／oc 的 HTTP）
@@ -144,10 +176,11 @@ class _OffGuard:
     楔死 store 单写者锁；face=None 直通（装配留空合法，Req: F403 生产
     接线——F382/F341 效果面真件此前仅在 stub 下验证）。"""
 
-    _JOIN_TIMEOUT = 180.0
+    _JOIN_TIMEOUT = 300.0  # 须覆盖 dsh create 固有链 15+180+30≈240s——慢宿主不再被切（Req: F418）
 
-    def __init__(self, face):
+    def __init__(self, face, spawns=None):
         self._face = face
+        self._spawns = spawns
 
     def __getattr__(self, name):
         attr = getattr(self._face, name)
@@ -167,9 +200,13 @@ class _OffGuard:
             t.start()
             t.join(self._JOIN_TIMEOUT)
             if t.is_alive():
+                if self._spawns is not None:
+                    # 收杀自身抛错不得淹没预算异常
+                    with contextlib.suppress(Exception):
+                        self._spawns.kill_all()
                 raise RuntimeError(
                     f"off-guard helper 逾 {self._JOIN_TIMEOUT:g}s 未归"
-                    f"（{name} 挂死疑）——让位重试，恢复需重启"
+                    f"（{name} 挂死疑）——让位重试，已终止其子进程"
                 )
             if "error" in box:
                 raise box["error"]
@@ -341,6 +378,7 @@ class V4Stack:
         artifact_keep=50,
         dsh=_UNSET,
         pi=_UNSET,
+        spawns=None,  # Req: F418 spawn 簿——只灌 gitx 侧代理，向后兼容
     ):
         if host is None:  # 生产宿主缝禁缺省伪造（Task2 落真件）
             raise ValueError(
@@ -401,7 +439,7 @@ class V4Stack:
         # 让锁；gitx 缺省 None＝装配留空合法，reclaimer=None 零效果）。
         # Req: F411 terminate 回调同经 _OffGuard——容器回收先停容器再删盘。
         reclaimer = (
-            EnvReclaimer(_OffGuard(gitx), self.store, self.operations,
+            EnvReclaimer(_OffGuard(gitx, spawns), self.store, self.operations,
                          home=self.home,
                          terminate=_OffGuard(face).terminate_env)
             if gitx is not None else None
@@ -444,7 +482,7 @@ class V4Stack:
             self.registry,
             self.tasks,
             self.operations,
-            gitx=_OffGuard(gitx) if gitx is not None else None,
+            gitx=_OffGuard(gitx, spawns) if gitx is not None else None,
             sessions=self.sessions,
             identity=_WorkerHomeIdentityFace(self.identity, self.home,
                                              self.sessions, self.store),
@@ -454,7 +492,7 @@ class V4Stack:
             self.registry,
             self.tasks,
             self.operations,
-            gitx=_OffGuard(gitx) if gitx is not None else None,
+            gitx=_OffGuard(gitx, spawns) if gitx is not None else None,
             sessions=self.sessions,
             identity=_WorkerHomeIdentityFace(self.identity, self.home,
                                              self.sessions, self.store),

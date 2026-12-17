@@ -12,10 +12,13 @@ home 暂存随行清扫＋发散注册行 fail-closed 不暂存 token。
 import json
 import os
 import pathlib
+import shlex
 import shutil
 import subprocess
 import tempfile
+import time
 import unittest
+from unittest import mock
 
 from agorad.access import worker_home
 from agorad.access.completion_gate import CompletionGate
@@ -26,7 +29,7 @@ from agorad.access.gitx import Gitx
 from agorad.application import OperationService
 from agorad.application.review import ReviewService
 from agorad.application.task import TaskService
-from agorad.compose_v4 import _WorkerHomeIdentityFace
+from agorad.compose_v4 import _OffGuard, _Spawns, _WorkerHomeIdentityFace
 from agorad.gitstore import GitStore, OperationRecord
 from agorad.model import WorkflowName
 from agorad.workflows.completion import CompletionWorkflow
@@ -566,6 +569,73 @@ class TestWorkerHome(_Base):
         tok = (worker_home.staged_dir(str(self.home), env) / "bootstrap"
                / pid / sid / "s1" / "credential.token")
         self.assertEqual(tok.read_text(), "tok")  # 一致面照常暂存
+
+
+class _TrackedSpyGitx(SpyGitx):
+    """真 Gitx＋spawn_tracker 接线（钉 B：走真 _git 的 pgid 登记/摘除路径）。"""
+
+    def __init__(self, tracker):
+        Gitx.__init__(self, spawn_tracker=tracker)
+
+
+class TestSlowBranchExpiry(_Base):
+    """钉 B（Req: F418）：回收的 branch -d 越 _OffGuard 预算——到期收杀真
+    git 子进程组，落 reclaim_failed；重试收敛 env_removed＝账面等于磁盘。
+    收杀若落在分支删除之后，重试会再落一次 reclaim_failed（remove_env
+    容忍已删目录/残留注册、不容忍已删分支）——窄窗注记见 compose_v4
+    _Spawns，本钉按住收杀绿侧（升级 -D 壳拖住不删，收尾清理）。"""
+
+    def test_expiry_kill_then_retry_converges(self):  # Req: F418
+        tid = "ag-s1"
+        self.put_task(tid)
+        env, _ = self.seed_dispatch(tid)
+        branch = pathlib.Path(env).name
+        oid = f"{tid}-env-reclaim-{branch}"
+        spawns = _Spawns()
+        reclaimer = EnvReclaimer(_OffGuard(_TrackedSpyGitx(spawns), spawns),
+                                 self.store, self.ops, home=str(self.home))
+        # 余量：sleep 0.5 ≫ 预算 0.2——收杀必落在分支删除生效之前（绿侧）
+        state = {"phase": 0}
+        held = []
+        real_popen = subprocess.Popen
+
+        def slow_popen(cmd, *a, **kw):
+            wrap = None
+            if cmd[1:3] == ["branch", "-d"] and state["phase"] == 0:
+                state["phase"] = 1  # 钉腿：预算到期收杀此组（真壳，git 未及跑）
+                wrap = "0.5"
+            elif cmd[1:3] == ["branch", "-D"] and state["phase"] == 1:
+                state["phase"] = 2  # 到期后 helper 续跑升级 -D——按住不删
+                wrap = "30"
+            if wrap:  # POSIX 安全内联（dash 无 ${@:2}）——真 git 延迟落地
+                inner = " ".join(shlex.quote(a) for a in cmd[1:])
+                cmd = ["/bin/sh", "-c", f"sleep {wrap}; exec git {inner}"]
+            proc = real_popen(cmd, *a, **kw)
+            if wrap:
+                held.append(proc)
+            return proc
+
+        self.addCleanup(self._reap_held, held)
+        with mock.patch.object(_OffGuard, "_JOIN_TIMEOUT", 0.2), \
+                mock.patch.object(subprocess, "Popen", slow_popen):
+            self.assertIsNone(reclaimer(tid, "closed"))  # 第一次：落账不开回收
+            self.assertIsNotNone(self.op("reclaim_failed", oid))
+            time.sleep(0.7)  # 越过无收杀时逃逸 -d 的删除点（0.5s）——锚成判别器
+            self.assertEqual(  # 绿侧锚：收杀早于删除——分支仍在盘
+                _git("branch", "--list", branch, cwd=self.repo).stdout.strip(),
+                branch)
+            self.assertEqual(reclaimer(tid, "closed"), env)  # 第二次：重试收敛
+        self.assertIsNotNone(self.op("env_removed", oid))  # 账面在案
+        self.assertFalse(pathlib.Path(env).exists())  # 目录不在盘
+        self.assertEqual(  # 分支不在盘——账面等于磁盘
+            _git("branch", "--list", branch, cwd=self.repo).stdout.strip(), "")
+
+    @staticmethod
+    def _reap_held(held):
+        for p in held:
+            if p.poll() is None:
+                p.kill()  # 杀壳即断 exec 链——真 git 永不落地，sleep 孤儿自灭
+            p.wait()
 
 
 if __name__ == "__main__":

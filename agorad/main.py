@@ -26,7 +26,7 @@ if __package__ in (None, ""):  # 脚本直启（lift/T4 拉起形态）：补包
 from agorad.access.completion_host import AmbientNotifier, ProductionCompletionHost
 from agorad.access.gitx import Gitx
 from agorad.access.oc import Oc, discover
-from agorad.compose_v4 import V4Stack, gate_max_concurrent_from_env
+from agorad.compose_v4 import V4Stack, _Spawns, gate_max_concurrent_from_env
 from agorad.gateverify import DiskArtifactSink
 from agorad.gitstore import StorageError
 from agorad.serverv4 import lifecycle_log, serve_forever_v4
@@ -300,7 +300,9 @@ def main():
         print("agorad 已在运行", file=sys.stderr)
         return 0
     try:  # 生产宿主与真效果件先构（store/sessions 迟绑组合根单源）
-        gitx = Gitx(instance_id=instance_identity(home))
+        spawns = _Spawns()  # Req: F418 到期收杀簿——gitx tracker 与三 gitx 侧代理同实例
+        gitx = Gitx(instance_id=instance_identity(home),
+                    spawn_tracker=spawns)
         sink = DiskArtifactSink(
             os.path.join(home, "state", "gate-artifacts"),
             keep=artifact_keep)  # 与 ArtifactService 同路径（sink 唯一长驻记录者）
@@ -308,7 +310,7 @@ def main():
             gitx, sink, AmbientNotifier(), verify_timeout=verify_timeout)
         stack = V4Stack(home, host=host,
                         oc=Oc(oc_url, oc_password), gitx=gitx,
-                        artifact_keep=artifact_keep)
+                        artifact_keep=artifact_keep, spawns=spawns)
         host.store = stack.store  # gate UoW join 语义要求同一 GitStore 实例
         host.sessions = stack.sessions
         host.gate_resources = stack.gate_resources

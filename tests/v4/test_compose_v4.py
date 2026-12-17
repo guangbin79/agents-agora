@@ -14,7 +14,10 @@ keep<=0 在开 journal 前拒；SessionAdapter 四位置参→关键字对位（
 import json
 import os
 import pathlib
+import signal
+import subprocess
 import threading
+import time
 import unittest
 from unittest import mock
 
@@ -25,6 +28,8 @@ from agorad.compose_v4 import (
     SessionAdapter,
     V4Stack,
     _ApprovalIdentityFace,
+    _OffGuard,
+    _Spawns,
     _WorkerHomeIdentityFace,
     _WorkerHomeSessions,
     gate_max_concurrent_from_env,
@@ -615,6 +620,56 @@ class TestWorkerHomeFaces(unittest.TestCase):
         self.assertFalse(
             (pathlib.Path(self.home.path) / ".agora" / "worker-home").exists()
         )
+
+
+class _SpawningFace:
+    """OffGuard 收杀钉替身（Req: F418）：spawn 即起 sleep 30 子进程组——
+    入簿 pgid 断言预算到期全组收杀；不入簿第二子＝docker 子进程的类似物
+    （同 face 线程所出、不经 tracker——killpg 不得牵连）。"""
+
+    def __init__(self, tracker):
+        self._tracker = tracker
+        self.tracked = None
+        self.untracked = None
+
+    def spawn(self):
+        self.tracked = subprocess.Popen(["sleep", "30"], start_new_session=True)
+        self._tracker.add(self.tracked.pid)  # start_new_session＝pid 即 pgid
+        self.untracked = subprocess.Popen(["sleep", "30"])  # 不入簿
+        time.sleep(1.0)  # helper 占住 join 窗——预算补丁 0.3 到期必中
+        return "sess-new-1"
+
+
+class TestOffGuardKill(unittest.TestCase):
+    """Req: F418——预算到期先收杀 helper 子进程组再抛；300s 预算须覆盖
+    dsh create 固有链（探针 15＋握手 180＋应答 30≈240s，F411 W-1）。"""
+
+    def test_expiry_kills_booked_group_spares_loose_child(self):  # Req: F418
+        spawns = _Spawns()
+        face = _SpawningFace(spawns)
+        guard = _OffGuard(face, spawns)
+        self.assertEqual(_OffGuard._JOIN_TIMEOUT, 300.0)  # 慢宿主不再被切
+        with mock.patch.object(_OffGuard, "_JOIN_TIMEOUT", 0.3), \
+                self.assertRaises(RuntimeError) as cm:
+            guard.spawn()
+        self.assertIn("off-guard", str(cm.exception))
+        self.assertIn("已终止其子进程", str(cm.exception))
+        self.addCleanup(self._reap, face)  # 不入簿者生产代码不收杀——测试自清
+        deadline = time.monotonic() + 2.0  # 两秒内绝迹（SIGKILL→僵尸→收尸余量）
+        while face.tracked.poll() is None:
+            self.assertLess(time.monotonic(), deadline, "入簿子进程未被收杀")
+            time.sleep(0.05)
+        self.assertEqual(face.tracked.returncode, -signal.SIGKILL)
+        with self.assertRaises(ProcessLookupError):  # 组已空＝无残留
+            os.killpg(face.tracked.pid, 0)
+        self.assertIsNone(face.untracked.poll())  # 破坏腿：不入簿子进程存活
+
+    @staticmethod
+    def _reap(face):
+        for p in (face.tracked, face.untracked):
+            if p is not None and p.poll() is None:
+                p.kill()
+                p.wait()
 
 
 if __name__ == "__main__":

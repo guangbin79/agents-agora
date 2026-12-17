@@ -11,7 +11,7 @@ from unittest import mock
 from agorad.access.dsh import Dsh
 from agorad.access.effect_runner import UnrecoverableEffectError
 from agorad.access.pi import Pi
-from agorad.compose_v4 import ROOT_PRINCIPAL_ID, V4Stack
+from agorad.compose_v4 import ROOT_PRINCIPAL_ID, V4Stack, _Spawns
 from agorad.model import TaskCreateSpec
 from tests import v3_harness as harness
 from tests.v4.test_compose_v4 import FakeFace, FakeGitx, FakeHost
@@ -204,3 +204,20 @@ class TestWiring(_Base):
                 stack.completion._reclaimer(tid, "closed"), env)  # 照常删盘
         self.assertEqual(order, [("remove", env)])
         self.assertIn("terminate failed", err.getvalue())
+
+    def test_spawns_book_only_gitx_side_agents(self):  # Req: F418
+        # 同一 spawn 簿只进三 gitx 侧代理（reclaimer/dispatch/recovery）；
+        # sessions 与 terminate 不入簿——dsh/pi 的 docker 子进程与 daemon
+        # 同进程组，不得 killpg（靠自身超时＋终态 terminate_env 兜底）。
+        spawns = _Spawns()
+        stack = self.make_stack(spawns=spawns)
+        self.assertIs(stack.completion._reclaimer._gitx._spawns, spawns)
+        self.assertIs(stack.dispatch._gitx._spawns, spawns)
+        self.assertIs(stack.recovery._gitx._spawns, spawns)
+        self.assertIsNone(stack.sessions._inner._spawns)
+        # terminate 包装（_OffGuard(face).terminate_env 闭包）不经簿——
+        # docker 子进程与 daemon 同进程组，不得入簿/killpg（源级边界，
+        # 无属性缝可反射，评审环对照源码核）。
+        plain = self.make_stack()  # 缺省 None＝向后兼容
+        self.assertIsNone(plain.dispatch._gitx._spawns)
+        self.assertIsNone(plain.completion._reclaimer._gitx._spawns)
