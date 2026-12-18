@@ -23,7 +23,11 @@ verify_integration(同形)、deliver(task_id, *, head, base, effect_id)、
 notify(task_id, *, effect_id)——返回确定性结果 dict（如
 {"outcome": "passed"/"failed"/"infra_error"/"delivered"}，原样落记录回
 放）；瞬时失败抛 RecoverableGateError（不落记录，重放重执行）。OOB 交付
-head/base 传 None（workflow 侧决定），宿主自行解释。
+head/base 传 None（workflow 侧决定），宿主自行解释。F431：宿主 verify
+效果可返回 notify_body（延后的 store 写面，如冲突清单），gate 记账相位
+经宿主 announce(task_id, body)（UoW 内）补投——返回 notify_body 的宿主
+必须实现 announce，否则通知静默丢失（B 册 F1 登记面：生产宿主两者同在，
+鸭子替身两者皆无）。
 """
 import re
 import time
