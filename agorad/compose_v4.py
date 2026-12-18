@@ -587,7 +587,9 @@ class V4Stack:
         """Req: F432 可用名单（system.status models 缺供位）：oc 缺席、
         无 models 面、任何取败（OcUnavailable/形状漂移 AttributeError 等
         ——F56 实证 oc 端点形状漂移史）＝None 缺供禁伪造，不合成空表；
-        缺陷面在本方新接的读面捕获宽度，oc.models() 自身加固另行单。"""
+        缺陷面在本方新接的读面捕获宽度，oc.models() 自身加固另行单。
+        shortcut: 每 status 活调 2×HTTP（oc 半死最坏 ~20s 拖诊断面），
+        短 TTL 缓存待后续单（评审轮2 o5 缓修裁决）。"""
         fn = getattr(self.oc, "models", None) if self.oc is not None else None
         if not callable(fn):
             return None

@@ -134,12 +134,10 @@ hits=$(find "$1/.agora/worker-share" \( -name "*.test.ts" -o -name "verify-out" 
 chk "零调度面源级锁：install.sh 无 crontab/AGORA_CHECKUP 触点（ag-a0812b）" bash -c '! grep -qE "crontab|AGORA_CHECKUP" "$1"' _ "$REPO/install.sh"
 chk "体检脚本随装且与仓内一致、可执行（ag-a0812b）" bash -c 'cmp -s "$1/scripts/agora-checkup.py" "$2/bin/agora-checkup.py" && [ -x "$2/bin/agora-checkup.py" ]' _ "$REPO" "$A1"
 chk "缺陷账本种子在位：账目表＋自动捕获节（ag-a0812b）" bash -c 'grep -q "^## 账目" "$1" && grep -q "^## 自动捕获（体检脚本追加" "$1" && grep -q "^|------|" "$1"' _ "$A1/ops/defects.md"
-chk "model-rule.json 种子在位含 opencode 缺省档 (Req: F432)" python3 -c '
-import json,sys
-d = json.load(open(sys.argv[1] + "/.agora/model-rule.json"))
-assert d["selection"]["opencode"]["default"] == "zai-coding-plan/glm-5.3-flash", d
-assert d["selection"]["opencode"]["complex"] == "zai-coding-plan/glm-5.3", d
-assert d["providers"]["glm-gptload"]["key_env"] == "GLM_API_KEY", d' "$A1"
+chk "model-rule.json 种子在位且与代码缺省全等（单源禁漂移，Req: F432/ocr o3）" env PYTHONPATH="$REPO" python3 -c '
+import json, sys
+from agorad.access.model_rule import DEFAULT_RULE
+assert json.load(open(sys.argv[1] + "/.agora/model-rule.json")) == DEFAULT_RULE' "$A1"
 chk "model-rule.json 0644 (Req: F432)" [ "$(stat -c %a "$A1/.agora/model-rule.json")" = 644 ]
 chk "零 crontab 触碰：本轮未调 crontab（shim 调用记录空，ag-a0812b 断言 b）" bash -c '[ ! -e "$1/.crontab-calls.log" ]' _ "$A1"
 mkdir -p "$FIX/snap1"  # 断言 a 快照：二装后 bin/种子/crontab store 逐字节比对
@@ -414,6 +412,10 @@ out5=$(env -u AGORA_PORT -u AGORA_OC_URL -u AGORA_OC_PASSWORD HOME="$H5" AGORA_H
        PATH="$SHIM:$BIN5:$PATH" bash "$PKGROOT/install.sh" 2>&1)
 rc5=$?
 chk "pkg 模式 install 退出 0 (Req: F31)" [ "$rc5" -eq 0 ]
+chk "pkg: model-rule.json 种子在位且与代码缺省全等 (Req: F432/ocr o7)" env PYTHONPATH="$REPO" python3 -c '
+import json, sys
+from agorad.access.model_rule import DEFAULT_RULE
+assert json.load(open(sys.argv[1] + "/.agora/model-rule.json")) == DEFAULT_RULE' "$A5"
 chk "pkg: worker-share 运行时导入闭包在位 (Req: F417，评审 R2)" bash -c '
 for f in dsh-shim/cordis.worker.yml dsh-shim/agora-shim.ts pi-shim/agora-pi-shim.ts pi-shim/pi-shim-core.ts \
          agora-plugin/index.ts agora-plugin/scope.ts agora_mcp_v4.py \

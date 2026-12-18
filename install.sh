@@ -109,7 +109,10 @@ if [ ! -e "$AGORA_HOME/.agora/model-rule.json" ]; then
     python3 -c 'import json,sys
 from agorad.access.model_rule import DEFAULT_RULE
 json.dump(DEFAULT_RULE, open(sys.argv[1], "w", encoding="utf-8"), ensure_ascii=False, indent=2)' \
-    "$AGORA_HOME/.agora/model-rule.json")
+    "$AGORA_HOME/.agora/model-rule.json.tmp.$$" \
+    && mv -f "$AGORA_HOME/.agora/model-rule.json.tmp.$$" \
+      "$AGORA_HOME/.agora/model-rule.json") \
+    || fail "install: model-rule.json 种子生成失败（repo 模式查 $REPO/agorad 完整性；pkg 模式查 AGORA_AGORAD_SRC 注入）"
 fi
 # 缺陷账本种子（ag-a0812b）：已有不覆盖（账目/裁决行不可破坏）；「自动捕获」节由 bin/agora-checkup.py 追加
 [ -e "$AGORA_HOME/ops/defects.md" ] || (umask 022; mkdir -p "$AGORA_HOME/ops"; cat > "$AGORA_HOME/ops/defects.md" <<'EOF'
