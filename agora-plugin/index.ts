@@ -12,7 +12,7 @@
 import { onShellCreate, type ShellCreatePayload } from "./core/envPath";
 import { getCredential, peekCredentialRole, pullCredential, readRootToken, type PullResult } from "./core/cred";
 import { onInject } from "./core/inject";
-import { normalizeModelOptions, resolveModelFill } from "./core/model";
+import { normalizeModelOptions, readConfigModelOptions, resolveModelFill } from "./core/model";
 import {
   AGORAD_TIMEOUT_MS, agoradUrl, ensureOnce, resetLift, LIFT_RECOVER, type LiftResult,
 } from "./core/lift";
@@ -78,9 +78,9 @@ async function pullEnforce(): Promise<boolean> {
 export default {
   id: "agora",
   setup(ctx: OcCtx): void {
-    // Req: F423 建单模型两档回填：捕获本插件 entry 的 options.model 两档——
-    // 旧运行时无 options→undefined→normalize null→零行为差。
-    const modelOpts = normalizeModelOptions(ctx.options?.model);
+    // Req: F423 建单模型两档回填：本插件 entry 的 options.model 两档（原生透传在位优先）。
+    // Req: F425 v2.6.3 未透传→缺席走配置自读（见 agora_task_create 分支，读取异常→null→零行为差）。
+    const ctxModelOpts = normalizeModelOptions(ctx.options?.model);
     ctx.session.hook("prompt", async (event) => {
       onInject({ sessionID: event.sessionID, text: event.prompt?.text ?? "" });
     });
@@ -181,7 +181,10 @@ export default {
         // Req: F423 建单模型两档回填：改 input 直达 MCP 服务端（附牌同款通道）——
         // role 取缓存，空窗回落直读 Map 的原始查询（F300 同口径）；恒 false 不动。
         if (event.tool === "agora_task_create") {
-          resolveModelFill(input, cred?.role ?? peekCredentialRole(event.sessionID), modelOpts);
+          // Req: F425 自读兜底：ctx.options 缺席时读配置——项目层用会话 cwd
+          // （serve 形态 process.cwd() 非项目目录）；ctx.options 在位自动让位。
+          resolveModelFill(input, cred?.role ?? peekCredentialRole(event.sessionID),
+            ctxModelOpts ?? normalizeModelOptions(readConfigModelOptions(undefined, cwd)));
         }
       }
       let hint = shouldBlock(event.tool, target, cwd, cred, on, pull?.reason ?? null);
