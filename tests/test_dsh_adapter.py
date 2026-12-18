@@ -20,6 +20,7 @@ import sys
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -27,7 +28,9 @@ from agorad.access.dsh import (
     Dsh,
     DshUnavailable,
     HarnessRouter,
+    _pid_probe,
     _pidfile_write,
+    _proc_starttime,
     worker_pidfile,
 )
 
@@ -263,6 +266,51 @@ class TestDshAdapter(unittest.TestCase):
                   if m in ("initialize", "session/prompt")]
         for p in frames:
             self.assertNotIn("root.token", json.dumps(p))
+
+    def test_pid_probe_shebang_cmdline_suffix(self):  # OCR 环 [8]/[1]
+        """npm Node CLI 的 binfmt_script 改写 /proc/cmdline 为
+        ``[interpreter, script, args…]``——记帐 argv 去首后作 live 尾段
+        比对（原生二进制全等形同覆盖）；PID 复用防线＝starttime 精确匹配。"""
+        from agorad.access import dsh as dshmod
+        proc = subprocess.Popen(["sleep", "30"])
+        self.addCleanup(proc.kill)
+        rec = {"pid": proc.pid, "argv": ["dsh", "--profile", "sdk",
+                                         "--patch", "/x/yml"],
+               "starttime": _proc_starttime(proc.pid)}
+        shebang = ["node", "/usr/local/bin/dsh", "--profile", "sdk",
+                   "--patch", "/x/yml"]
+        with mock.patch.object(dshmod, "_proc_cmdline",
+                               return_value=shebang):
+            self.assertEqual(_pid_probe(rec), "alive")  # shebang 形认活
+            self.assertEqual(_pid_probe(dict(rec, starttime=1)),
+                             "mismatch")  # starttime 防线仍在
+        rec_native = {"pid": proc.pid, "argv": ["sleep", "30"],
+                      "starttime": _proc_starttime(proc.pid)}
+        self.assertEqual(_pid_probe(rec_native), "alive")  # 原生二进制形
+
+    def test_worker_env_is_whitelist(self):  # OCR 环 [3]
+        """worker env＝白名单面（ex-docker -e 同域）：daemon 服务面凭据
+        零透出，PATH 显式透传。"""
+        os.environ["AGORA_OC_PASSWORD"] = "sekrit"
+        try:
+            self.dsh.create(str(self.env_dir), "boot")
+            env = self._proc().env
+            self.assertNotIn("AGORA_OC_PASSWORD", env)
+            self.assertIn("PATH", env)
+            self.assertNotIn("AGORA_OC_URL", env)
+        finally:
+            os.environ.pop("AGORA_OC_PASSWORD", None)
+
+    def test_pidfile_write_failure_is_contract_no_orphan(self):  # OCR [4]
+        """句柄落账败（EACCES/ENOSPC）＝契约内报因＋spawn 即收口——
+        worker 失管盲区（双 worker 防线绕过）不设。"""
+        from agorad.access import dsh as dshmod
+        with mock.patch.object(dshmod, "_pidfile_write",
+                               side_effect=OSError(13, "denied")):
+            with self.assertRaises(DshUnavailable) as cm:
+                self.dsh.create(str(self.env_dir), "boot")
+        self.assertIn("pidfile", str(cm.exception))
+        self.assertIsNotNone(self._proc().poll())  # 无孤儿（即收口）
 
     def test_create_waits_initialize_receipt_before_prompt(self):
         """RC 实证口径：prompt 先于 initialize 应答＝协议拒（竞发被

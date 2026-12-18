@@ -58,10 +58,12 @@ import threading
 import time
 
 from agorad.access.dsh import (  # Req: F428/R3 同源复用（禁拷贝）
+    _ENV_PASS,
     _ensure_alive_or_refuse,
     _pidfile_clear,
     _pidfile_write,
     _probe_dead,
+    _spawn_lock,
     _terminate_by_handle,
     _terminate_proc,
     worker_pidfile,
@@ -134,6 +136,7 @@ class _Worker:
         self.env_dir = str(env_dir)
         self.pi_home = str(pi_home)
         self.created_ms = created_ms
+        self.pidfile = None          # 句柄路径（spawn 落账回填——单一真源）
         self.proc = None             # spawn 后回填
         self.idle_ms = created_ms    # 末次 agent_settled（busy=实况 get_state）
         self.pending = {}            # rpc id -> _Pending
@@ -183,24 +186,28 @@ class Pi:
                 f"model 须为 provider/model 形（收到 {route!r}）")
         pi_home = pathlib.Path(env_dir) / ".pi-worker-home"
         self._seed_agent_dir(pi_home / "agent")
-        # Req: F428/R3 spawn 前句柄复核：活锁在→拒 spawn（防同 env 双
-        # worker）；残留即清零（幂等回收，dsh 同款）
-        _ensure_alive_or_refuse(agora_home, env_dir, "pi", PiUnavailable)
         w = _Worker(env_dir, pi_home, _now_ms())
-        try:  # spawn 纳入契约 try（pi 缺失→PiUnavailable 而非裸
-            # FileNotFoundError 穿透 OcUnavailable 同角色契约）
-            argv = self._argv(route)
-            w.proc = self._spawn(
-                argv,
-                stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                env=self._worker_env(pi_home, agora_home, key),
-                cwd=env_dir,  # pi 会话 cwd＝shim 写闸判定根
-                start_new_session=True)  # 组收割（F428/R3）
-        except OSError as e:
-            raise PiUnavailable(f"pi worker 拉起失败: {e}") from e
-        _pidfile_write(
-            worker_pidfile(agora_home, env_dir, "pi"), w.proc.pid, argv)
+        # Req: F428/R3 spawn 临界区（dsh 同款——同 env 串行防双 worker）
+        with _spawn_lock("pi", env_dir):
+            _ensure_alive_or_refuse(agora_home, env_dir, "pi", PiUnavailable)
+            try:  # spawn 纳入契约 try（pi 缺失→PiUnavailable 而非裸
+                # FileNotFoundError 穿透 OcUnavailable 同角色契约）
+                argv = self._argv(route)
+                w.proc = self._spawn(
+                    argv,
+                    stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    env=self._worker_env(pi_home, agora_home, key),
+                    cwd=env_dir,  # pi 会话 cwd＝shim 写闸判定根
+                    start_new_session=True)  # 组收割（F428/R3）
+            except OSError as e:
+                raise PiUnavailable(f"pi worker 拉起失败: {e}") from e
+            w.pidfile = worker_pidfile(agora_home, env_dir, "pi")
+            try:  # 句柄落账败＝worker 失管——即收口（dsh [4] 同款）
+                _pidfile_write(w.pidfile, w.proc.pid, argv)
+            except OSError as e:
+                self._kill(w)
+                raise PiUnavailable(f"pidfile 落盘失败: {e}") from e
         threading.Thread(target=self._read, args=(w,), daemon=True,
                          name="pi-io").start()
         threading.Thread(target=self._drain_stderr, args=(w,), daemon=True,
@@ -347,13 +354,16 @@ class Pi:
                                    / "pi-shim" / "agora-pi-shim.ts")]
 
     def _worker_env(self, pi_home, agora_home, key):
-        """worker 进程 env（ex-docker -e 面直译）：HOME＝任务级 pi-home；
-        GLM key 只经进程 env；AGORAD_SCRIPT=/dev/null 防拉真 agorad 毒丸。"""
-        return {**os.environ,
-                self._glm_key_env: key,
-                "HOME": str(pi_home),
-                "AGORA_HOME": str(agora_home),
-                "AGORAD_SCRIPT": "/dev/null"}
+        """worker 进程 env——白名单面（OCR 环 [3]，dsh 同款）：GLM key 只
+        经进程 env；HOME＝任务级 pi-home；AGORAD_SCRIPT=/dev/null 防拉真
+        agorad 毒丸；daemon 服务面凭据零透出。"""
+        env = {k: os.environ[k] for k in _ENV_PASS if k in os.environ}
+        env.update({
+            self._glm_key_env: key,
+            "HOME": str(pi_home),
+            "AGORA_HOME": str(agora_home),
+            "AGORAD_SCRIPT": "/dev/null"})
+        return env
 
     def _agora_home(self):
         home = str(self.home or os.environ.get("AGORA_HOME") or "")
@@ -525,8 +535,8 @@ class Pi:
                     pass
                 _terminate_proc(w.proc)
         finally:
-            _pidfile_clear(worker_pidfile(
-                self._agora_home() or "", w.env_dir, "pi"))
+            if w.pidfile is not None:  # 句柄单一真源（OCR 环 [7]）
+                _pidfile_clear(w.pidfile)
             with self._lock:
                 if w.sid:
                     self._workers.pop(w.sid, None)

@@ -69,6 +69,10 @@ _REQ_TIMEOUT = 30.0     # 请求应答（prompt 回执即时返回）
 _EVENT_CAP = 4000       # 每会话累计事件上限（用量原料/健康摘要足够，防无界内存）
 _STDERR_TAIL = 60       # worker 诊断尾舱行数（失败报因用）
 _KILL_GRACE_S = 10.0    # 进程组 TERM→KILL 宽限（ex-容器 10s 同口径）
+_ENV_PASS = ("PATH", "LANG", "LANGUAGE", "LC_ALL", "TERM", "TMPDIR",
+             "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY",
+             "http_proxy", "https_proxy", "no_proxy")  # 白名单透传面
+# （worker env 零整包继承——daemon 服务面凭据不进 worker，OCR 环 [3]）
 
 
 def payload_root():
@@ -135,19 +139,30 @@ def _pidfile_clear(path):
 
 
 def _pid_probe(rec):
-    """pidfile 复核：'alive'（进程在＋cmdline＋starttime 全匹配）／
-    'gone'（进程不在——确认死）／'mismatch'（进程在但形态不符＝PID
-    复用或投毒句柄——worker 必已不在，fail-closed 不杀）。"""
+    """pidfile 复核：'alive'（进程在＋cmdline 尾段＋starttime 匹配）／
+    'gone'（进程不在/僵尸——确认死）／'mismatch'（进程在但形态不符＝
+    PID 复用或投毒句柄——worker 必已不在，fail-closed 不杀）。
+
+    cmdline 尾段比对（OCR 环 [8]/[1]）：dsh/pi 为 npm 装的 Node CLI，
+    binfmt_script 把 /proc/cmdline 改写为 ``[interpreter, script, args…]``
+    ——精确等值恒失配（活 worker 误判死）。记帐 argv 去首后作 live
+    cmdline 的尾段比对：原生二进制（全等）与 shebang 形同覆盖；PID 复
+    用防线仍在 starttime 精确匹配。"""
     pid = rec.get("pid")
     if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 1:
         return "mismatch"
+    if not _pid_exists(pid):
+        return "gone"
+    argv = rec.get("argv")
+    if not isinstance(argv, list) or not argv:
+        return "mismatch"
     try:
-        if _proc_cmdline(pid) != rec.get("argv"):
+        if _proc_cmdline(pid)[-len(argv) + 1:] != argv[1:]:
             return "mismatch"
         if _proc_starttime(pid) != rec.get("starttime"):
             return "mismatch"
         return "alive"
-    except (OSError, ValueError):
+    except (OSError, ValueError, IndexError):
         return "gone"
 
 
@@ -165,28 +180,43 @@ def _pid_exists(pid):
 def _kill_group(pid):
     """进程组收割：TERM→宽限等退→KILL（create 用 start_new_session，
     pgid=pid，MCP 子进程同组同收）；组杀落空（pgid≠pid 异形）退化单杀。
-    进程不在（含僵尸）＝True（已死即已收割）。"""
+    只有目标消失（含僵尸）＝True；EPERM（他 uid 世代遗物）＝False——
+    活物未收不谎报（OCR 环 [5] fail-closed）；组长亡后补一发组 KILL，
+    防 TERM-immune 组员溜过兜底（OCR 环 [6]）。"""
     if not _pid_exists(pid):
         return True
+    denied = False
     try:
         os.killpg(pid, signal.SIGTERM)
-    except (ProcessLookupError, PermissionError, OSError):
+    except ProcessLookupError:
+        return not _pid_exists(pid)
+    except (PermissionError, OSError):
         try:
             os.kill(pid, signal.SIGTERM)  # 退化单杀（非本组形态兜底）
-        except OSError:
+        except ProcessLookupError:
             return True
+        except (PermissionError, OSError):
+            denied = True
     deadline = time.monotonic() + _KILL_GRACE_S
     while time.monotonic() < deadline:
         if not _pid_exists(pid):
-            return True
+            if not denied:
+                try:  # 组员幸存兜底：组长亡≠组亡，补一发组 KILL
+                    os.killpg(pid, signal.SIGKILL)
+                except (ProcessLookupError, PermissionError, OSError):
+                    pass
+            return not denied
         time.sleep(0.05)
     for fn in (os.killpg, os.kill):  # 组 KILL→单杀兜底（同上异形）
         try:
             fn(pid, signal.SIGKILL)
-        except (ProcessLookupError, PermissionError, OSError):
+        except ProcessLookupError:
+            return True
+        except (PermissionError, OSError):
             continue
         break
-    return True
+    time.sleep(0.1)
+    return not _pid_exists(pid) and not denied
 
 
 def _audit_pidfile(agora_home, kind, env_dir, event, rec):
@@ -273,6 +303,23 @@ def _terminate_proc(proc):
             pass
 
 
+# ---- 同 env spawn 串行锁（OCR 环 TOCTOU 修复）：refuse 复核→spawn→
+# pidfile 落账的临界区 per env 串行——并发车道（HTTP 派发线程×health
+# tick 重派）双双过复核的窗即同 env 双 worker；ex-docker --name 硬冲突
+# 的原子拒斥由锁恢复（跨进程双 daemon 不在本锁域——同 docker 面同域）。 ----
+_SPAWN_LOCKS = {}
+_SPAWN_LOCKS_GUARD = threading.Lock()
+
+
+def _spawn_lock(kind, env_dir):
+    key = (kind, env_digest(env_dir))
+    with _SPAWN_LOCKS_GUARD:
+        lock = _SPAWN_LOCKS.get(key)
+        if lock is None:
+            lock = _SPAWN_LOCKS[key] = threading.Lock()
+        return lock
+
+
 class DshUnavailable(Exception):
     """dsh worker 不可达/应答错误（OcUnavailable 同角色）。"""
 
@@ -298,6 +345,7 @@ class _Worker:
         self.env_dir = str(env_dir)
         self.dsh_home = str(dsh_home)
         self.created_ms = created_ms
+        self.pidfile = None         # 句柄路径（spawn 落账回填——单一真源）
         self.proc = None            # spawn 后回填
         self.status = None          # session.status：running/idle
         self.idle_ms = 0            # 末次 idle 转换时刻（busy=updated>idle 口径）
@@ -347,9 +395,6 @@ class Dsh:
                 "GLM key 缺失（进程 env GLM_API_KEY 或 opencode 凭据库）")
         dsh_home = pathlib.Path(env_dir) / ".dsh-worker-home"
         dsh_home.mkdir(parents=True, exist_ok=True)
-        # Req: F428/R3 spawn 前句柄复核：活锁在→拒 spawn（防同 env 双
-        # worker）；残留即清零（幂等回收，覆盖全 create 车道）
-        _ensure_alive_or_refuse(agora_home, env_dir, "dsh", DshUnavailable)
         route = model or self.model
         if "/" not in route:  # OCR round2 #13：坏形早拒（契约口径）
             raise DshUnavailable(
@@ -357,21 +402,32 @@ class Dsh:
         provider, mname = route.split("/", 1)
         sid = f"session-{uuid.uuid4()}"
         w = _Worker(sid, env_dir, dsh_home, _now_ms())
-        try:  # spawn 纳入契约 try（评审 B 册 S1：dsh 缺失→DshUnavailable
-            # 而非裸 FileNotFoundError 穿透 OcUnavailable 同角色契约）
-            argv = self._argv()
-            w.proc = self._spawn(argv,
-                                 stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                 stderr=subprocess.PIPE, text=True,
-                                 encoding="utf-8", errors="replace",
-                                 env=self._worker_env(dsh_home, agora_home,
-                                                      key),
-                                 cwd=self.repo_root,  # 载荷根（MCP 相对基）
-                                 start_new_session=True)  # 组收割（F428/R3）
-        except OSError as e:
-            raise DshUnavailable(f"dsh worker 拉起失败: {e}") from e
-        _pidfile_write(
-            worker_pidfile(agora_home, env_dir, "dsh"), w.proc.pid, argv)
+        # Req: F428/R3 spawn 临界区（同 env 串行）：句柄复核（活锁在→拒
+        # spawn 防双 worker；残留即清零）→spawn→pidfile 落账——原子域防
+        # 并发车道双双过复核（OCR 环 TOCTOU）
+        with _spawn_lock("dsh", env_dir):
+            _ensure_alive_or_refuse(agora_home, env_dir, "dsh",
+                                    DshUnavailable)
+            try:  # spawn 纳入契约 try（评审 B 册 S1：dsh 缺失→DshUnavailable
+                # 而非裸 FileNotFoundError 穿透 OcUnavailable 同角色契约）
+                argv = self._argv()
+                w.proc = self._spawn(argv,
+                                     stdin=subprocess.PIPE,
+                                     stdout=subprocess.PIPE,
+                                     stderr=subprocess.PIPE, text=True,
+                                     encoding="utf-8", errors="replace",
+                                     env=self._worker_env(dsh_home,
+                                                          agora_home, key),
+                                     cwd=self.repo_root,  # 载荷根（MCP 相对基）
+                                     start_new_session=True)  # 组收割（R3）
+            except OSError as e:
+                raise DshUnavailable(f"dsh worker 拉起失败: {e}") from e
+            w.pidfile = worker_pidfile(agora_home, env_dir, "dsh")
+            try:  # 句柄落账败＝worker 失管（双 worker 防线盲区）——即收口
+                _pidfile_write(w.pidfile, w.proc.pid, argv)
+            except OSError as e:  # OCR 环 [4]：契约内报因＋无孤儿
+                self._kill(w)
+                raise DshUnavailable(f"pidfile 落盘失败: {e}") from e
         threading.Thread(target=self._read, args=(w,), daemon=True,
                          name=f"dsh-io-{sid[:16]}").start()
         threading.Thread(target=self._drain_stderr, args=(w,), daemon=True,
@@ -493,16 +549,20 @@ class Dsh:
                     / "cordis.worker.host.yml")]
 
     def _worker_env(self, dsh_home, agora_home, key):
-        """worker 进程 env（ex-docker -e 面直译）：GLM key 只经进程 env；
-        HOME/DSH_HOME＝任务级 dsh-home；AGORAD_SCRIPT=/dev/null 防拉真
-        agorad 毒丸（worker 隔离面同款）。"""
-        return {**os.environ,
-                self._glm_key_env: key,
-                "HOME": str(dsh_home), "DSH_HOME": str(dsh_home),
-                "AGORA_HOME": str(agora_home),
-                "AGORAD_SCRIPT": "/dev/null",
-                "DSH_PERMISSION_MODE": "danger-full-access",
-                "DSH_APPROVAL_POLICY": "never"}
+        """worker 进程 env——白名单面（OCR 环 [3]：ex-docker -e 同域，
+        不整包继承 daemon env；AGORA_OC_PASSWORD 等服务面凭据零透出）。
+        GLM key 只经进程 env；HOME/DSH_HOME＝任务级 dsh-home；
+        AGORAD_SCRIPT=/dev/null 防拉真 agorad 毒丸；代理/局域网形态显式
+        透传（gpt-load 127.0.0.1 直达）。"""
+        env = {k: os.environ[k] for k in _ENV_PASS if k in os.environ}
+        env.update({
+            self._glm_key_env: key,
+            "HOME": str(dsh_home), "DSH_HOME": str(dsh_home),
+            "AGORA_HOME": str(agora_home),
+            "AGORAD_SCRIPT": "/dev/null",
+            "DSH_PERMISSION_MODE": "danger-full-access",
+            "DSH_APPROVAL_POLICY": "never"})
+        return env
 
     def _agora_home(self):
         home = str(self.home or os.environ.get("AGORA_HOME") or "")
@@ -638,8 +698,8 @@ class Dsh:
             if w.proc is not None and w.proc.poll() is None:
                 _terminate_proc(w.proc)
         finally:
-            _pidfile_clear(worker_pidfile(
-                self._agora_home() or "", w.env_dir, "dsh"))
+            if w.pidfile is not None:  # 句柄单一真源（OCR 环 [7]）
+                _pidfile_clear(w.pidfile)
             with self._lock:
                 self._workers.pop(w.sid, None)
 

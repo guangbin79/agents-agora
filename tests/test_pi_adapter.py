@@ -21,6 +21,7 @@ import time
 import unittest
 import uuid
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -269,6 +270,27 @@ class TestPiAdapter(unittest.TestCase):
         frames = [p for t, p in proc.server.requests]
         for p in frames:
             self.assertNotIn("root.token", json.dumps(p))
+
+    def test_worker_env_is_whitelist(self):  # OCR 环 [3]
+        """worker env＝白名单面：daemon 服务面凭据零透出（dsh 同款）。"""
+        os.environ["AGORA_OC_PASSWORD"] = "sekrit"
+        try:
+            self.pi.create(str(self.env_dir), "boot")
+            env = self._proc().env
+            self.assertNotIn("AGORA_OC_PASSWORD", env)
+            self.assertIn("PATH", env)
+        finally:
+            os.environ.pop("AGORA_OC_PASSWORD", None)
+
+    def test_pidfile_write_failure_is_contract_no_orphan(self):  # OCR [2]
+        """句柄落账败＝契约内报因＋spawn 即收口（dsh [4] 同款）。"""
+        from agorad.access import pi as pimod
+        with mock.patch.object(pimod, "_pidfile_write",
+                               side_effect=OSError(13, "denied")):
+            with self.assertRaises(PiUnavailable) as cm:
+                self.pi.create(str(self.env_dir), "boot")
+        self.assertIn("pidfile", str(cm.exception))
+        self.assertIsNotNone(self._proc().poll())
 
     def test_pi_home_seed_and_tamper_overwrite(self):
         """四件预置（mk 形态）＋逐次重播种（W-1 补注：pi-home 为 worker

@@ -619,6 +619,23 @@ class TestDshWorkerProbe(unittest.TestCase):
     def test_terminate_env_noop_without_handle(self):
         self.assertFalse(self._dsh().terminate_env(str(self.env_dir)))
 
+    def test_kill_group_denied_reports_false(self):  # OCR 环 [5]
+        """EPERM（他 uid 世代遗物）＝活物未收不谎报：收割回 False（非
+        True）——tasksvc worker_harvest 不虚记。"""
+        from agorad.access import dsh as dshmod
+        h = self._harness()
+        h.pidfile()
+
+        def deny(*a, **k):
+            raise PermissionError(13, "denied")
+
+        dsh = self._dsh()
+        with mock.patch.object(dshmod, "_KILL_GRACE_S", 0.2), \
+                mock.patch.object(dshmod.os, "killpg", side_effect=deny), \
+                mock.patch.object(dshmod.os, "kill", side_effect=deny):
+            self.assertFalse(dsh.terminate_env(str(self.env_dir)))
+        self.assertIsNone(h.proc.poll())  # 活物仍在（未收即未收）
+
     def test_argv_native_shape(self):
         argv = self._dsh()._argv()
         self.assertNotIn("docker", argv)
