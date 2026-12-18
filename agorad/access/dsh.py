@@ -298,7 +298,7 @@ def _probe_dead(agora_home, env_dir, kind):
 
 
 def _terminate_by_handle(agora_home, env_dir, kind):
-    """收割（进程形态，ex-docker rm -f）：句柄复核匹配才杀（进程组
+    """收割（进程形态，ex-docker 删除面）：句柄复核匹配才杀（进程组
     TERM→KILL）；失配＝不杀＋审计（防 PID 投毒 fail-closed）；句柄
     缺席＝False no-op。杀/清句柄后回执。读→判→清入 spawn 串行锁
     （终闸 F-2：与 create 落账互斥——并发收割不得删新落账句柄）。"""
