@@ -56,6 +56,7 @@ import json
 import os
 import pathlib
 import signal
+import stat
 import subprocess
 import threading
 import time
@@ -111,22 +112,51 @@ def _proc_starttime(pid):
 
 def _pidfile_write(path, pid, argv):
     """落句柄（spawn 后即写）：pid＋cmdline 期望形＋starttime（读不到
-    ＝None→复核恒失配→判死走慢通道，不阻断 create）。"""
+    ＝None→复核恒失配→判死走慢通道，不阻断 create）。tmp+rename 原子
+    替换（终闸 F-3：SIGKILL 崩溃窗零半截句柄）；tmp O_EXCL 防预植
+    FIFO 阻塞写、rename 换目录项不跟 symlink（终闸 C-2）。"""
     try:
         starttime = _proc_starttime(pid)
     except (OSError, ValueError, IndexError):
         starttime = None
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps({"pid": pid, "argv": list(argv),
-                                "starttime": starttime,
-                                "ts_ms": int(time.time() * 1000)}),
-                    encoding="utf-8")
+    body = json.dumps({"pid": pid, "argv": list(argv),
+                       "starttime": starttime,
+                       "ts_ms": int(time.time() * 1000)})
+    tmp = path.with_name(path.name + ".tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(body)
+        os.replace(tmp, path)
+    except OSError:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
 
 
 def _pidfile_read(path):
+    """句柄读（worker 同 uid 可写面小文件守卫——F187 _read_gitdir_file
+    同款复位，终闸 C-2）：同 inode 打开＋O_NONBLOCK＋4K 帽；非普通文件
+    /超帽/坏 JSON 一律 None（fail-closed，读侧零阻塞零无界）。"""
     try:
-        rec = json.loads(path.read_text(encoding="utf-8"))
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
     except (OSError, ValueError):
+        return None
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_size > 4096:
+            return None
+        raw = os.read(fd, 4097)
+    except (OSError, ValueError):
+        return None
+    finally:
+        os.close(fd)
+    try:
+        rec = json.loads(raw.decode("utf-8", "replace"))
+    except ValueError:
         return None
     return rec if isinstance(rec, dict) else None
 
@@ -222,20 +252,23 @@ def _kill_group(pid):
 
 def _audit_pidfile(agora_home, kind, env_dir, event, rec):
     """句柄复核异常审计（失配不杀等 fail-closed 动作落 jsonl——排障
-    报因面；有界域防日志膨胀）。"""
-    line = json.dumps({
-        "ts_ms": int(time.time() * 1000), "kind": kind, "event": event,
-        "env": str(env_dir)[:200],
-        "recorded_pid": rec.get("pid"),
-        "recorded_argv": (rec.get("argv") or [])[:8]}, ensure_ascii=False)
+    报因面；全程 best-effort：半可信句柄的畸形域不穿透收割链，
+    终闸 F-4）。"""
     try:
+        argv = rec.get("argv")
+        line = json.dumps({
+            "ts_ms": int(time.time() * 1000), "kind": kind, "event": event,
+            "env": str(env_dir)[:200],
+            "recorded_pid": rec.get("pid"),
+            "recorded_argv": (argv if isinstance(argv, list) else [])[:8]},
+            ensure_ascii=False, default=str)
         p = pathlib.Path(agora_home) / "state" / (
             f"{kind}-worker-pidfile-audit.jsonl")
         p.parent.mkdir(parents=True, exist_ok=True)
         with p.open("a", encoding="utf-8") as f:
             f.write(line + "\n")
-    except OSError:
-        pass  # 审计尽力而为（盘满不阻断收割主链）
+    except Exception:
+        pass  # 审计尽力而为（盘满/畸形域不阻断收割主链）
 
 
 def _ensure_alive_or_refuse(agora_home, env_dir, kind, exc):
@@ -267,31 +300,30 @@ def _probe_dead(agora_home, env_dir, kind):
 def _terminate_by_handle(agora_home, env_dir, kind):
     """收割（进程形态，ex-docker rm -f）：句柄复核匹配才杀（进程组
     TERM→KILL）；失配＝不杀＋审计（防 PID 投毒 fail-closed）；句柄
-    缺席＝False no-op。杀/清句柄后回执。"""
+    缺席＝False no-op。杀/清句柄后回执。读→判→清入 spawn 串行锁
+    （终闸 F-2：与 create 落账互斥——并发收割不得删新落账句柄）。"""
     if not agora_home:
         return False
     pf = worker_pidfile(agora_home, env_dir, kind)
-    rec = _pidfile_read(pf)
-    if rec is None:
-        return False
-    verdict = _pid_probe(rec)
-    if verdict == "alive":
-        ok = _kill_group(rec["pid"])
-    else:
-        ok = verdict == "gone"  # 已死即无事可收；失配＝拒杀（负例）
-        _audit_pidfile(agora_home, kind, env_dir,
-                       f"harvest_skip_{verdict}", rec)
-    _pidfile_clear(pf)
-    return ok
+    with _spawn_lock(kind, env_dir):
+        rec = _pidfile_read(pf)
+        if rec is None:
+            return False
+        verdict = _pid_probe(rec)
+        if verdict == "alive":
+            ok = _kill_group(rec["pid"])
+        else:
+            ok = verdict == "gone"  # 已死即无事可收；失配＝拒杀（负例）
+            _audit_pidfile(agora_home, kind, env_dir,
+                           f"harvest_skip_{verdict}", rec)
+        _pidfile_clear(pf)
+        return ok
 
 
 def _terminate_proc(proc):
-    """Popen 持有的活 worker 收口：stdin EOF（SDK 有界关停）→进程组
-    TERM→宽限→KILL；组杀无对象时退化单杀（Popen 竞窗兜底）。"""
-    try:
-        proc.stdin.close()  # EOF＝SDK 有界关停；已亡管道的报错无语义
-    except (OSError, ValueError):
-        pass
+    """Popen 持有的活 worker 收口：进程组 TERM→宽限→KILL；组杀无对象
+    时退化单杀（Popen 竞窗兜底）。stdin EOF 关停归调用方持锁执行
+    （终闸 F-1：无锁 close 与 _rpc 写帧竞窗——pi 同款教训）。"""
     if proc.poll() is not None:
         return
     _kill_group(proc.pid)
@@ -589,7 +621,8 @@ class Dsh:
             try:
                 w.proc.stdin.write(frame + "\n")
                 w.proc.stdin.flush()
-            except (BrokenPipeError, OSError) as e:
+            except (BrokenPipeError, OSError, ValueError) as e:
+                # ValueError＝对已 close 的 stdin 写（_kill 竞窗，B 册 D 同款）
                 w.pending.pop(rid, None)
                 raise DshUnavailable(
                     f"{w.sid}: stdin 断（进程死亡）: {e}") from e
@@ -695,6 +728,11 @@ class Dsh:
     def _kill(self, w):
         try:
             if w.proc is not None and w.proc.poll() is None:
+                try:
+                    with w.lock:  # 与 _rpc 写帧互斥（终闸 F-1，pi 同款）
+                        w.proc.stdin.close()  # EOF＝SDK 有界关停
+                except (OSError, ValueError):
+                    pass
                 _terminate_proc(w.proc)
         finally:
             if w.pidfile is not None:  # 句柄单一真源（OCR 环 [7]）

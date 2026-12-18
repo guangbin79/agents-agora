@@ -39,7 +39,7 @@
         startupTimeoutMs: 30000
         closeTimeoutMs: 5000
         expandTemplates: false
-        failOnStartupError: false
+        failOnStartupError: true
 
 - insert:
     - id: agora-shim

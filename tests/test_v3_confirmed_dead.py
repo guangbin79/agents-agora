@@ -631,6 +631,21 @@ class TestDshWorkerProbe(unittest.TestCase):
     def test_terminate_env_noop_without_handle(self):
         self.assertFalse(self._dsh().terminate_env(str(self.env_dir)))
 
+    def test_pidfile_read_guards_hostile_file(self):  # 终闸 C-2
+        """句柄读守卫（F187 同款复位）：FIFO 不阻塞读（O_NONBLOCK）、
+        超帽/坏 JSON fail-closed None——判死免判、收割 no-op。"""
+        pf = worker_pidfile(str(self.home), str(self.env_dir), "dsh")
+        pf.parent.mkdir(parents=True, exist_ok=True)
+        os.mkfifo(str(pf))
+        self.addCleanup(lambda: os.path.exists(str(pf)) and os.unlink(str(pf)))
+        dsh = self._dsh()
+        self.assertFalse(dsh.worker_dead(str(self.env_dir)))  # FIFO→免判
+        self.assertFalse(dsh.terminate_env(str(self.env_dir)))  # no-op 不杀
+        pf.unlink()
+        pf.write_text('{"pid": 424242, "argv": ' + '[' * 100 + ']',
+                      encoding="utf-8")  # 超帽/坏 JSON
+        self.assertFalse(dsh.worker_dead(str(self.env_dir)))
+
     def test_kill_group_denied_reports_false(self):  # OCR 环 [5]
         """EPERM（他 uid 世代遗物）＝活物未收不谎报：收割回 False（非
         True）——tasksvc worker_harvest 不虚记。"""
