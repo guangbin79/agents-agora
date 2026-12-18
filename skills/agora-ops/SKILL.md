@@ -73,3 +73,9 @@ MCP 路径的 `task_cancel` 无确认门（无 board-tui 式 y/n），确认纪�
 - **吊销会话牌**：`agora revoke <sid>`——映射 v4 动作 `session.revoke`（agorad/transport/http_v4.py:102；root 或牌主本人可撤销，agorad/application/identity.py）。CLI 先做 sid 形态校验（坏形零 HTTP），经 session.list 反查 principal 再调撤销；live 牌才真撤，缺席/已撤＝幂等空撤。退出 0＝已吊销，1＝该 sid 无牌（幂等空撤），2＝异常（sid 形态非法/会话绑定不在案/调用失败）。适用：会话牌疑似泄露、失控会话断牌。撤牌不断任务：被吊销 worker 的在飞任务取消路径不受影响；中止任务本身走 `task_cancel`（§1）。
 
 > 来源：Req: F268（root CLI 通道先例）＋F400（CLI v4 缝）／agorad/transport/http_v4.py:94,102（credential.rotate_root、session.revoke 注册）／agorad/application/identity.py:552,595（rotate_root 仅 root；revoke_session root 或本人）／agorad/access/credential_files_v4.py:16,30（root.json descriptor 单源；credential.token 唯一键位）／agora run_rotate_root／run_revoke（退出码实义）／F404（root.json 刷新败重启自愈）／F260
+
+## 7. 切换生产服务前的常驻调用方盘点
+
+切换或替换一个生产服务之前，列出它的常驻调用方——用户级服务、带定时器的进程、配置或环境里指向它的——逐个判定换完还能不能活；不能活的，在动第一下之前点名。看板上在飞为零，不等于没有人依赖它。
+
+> 来源：Req: F434。溯源：2026-12-18 的维护窗切到 4.0.0，起飞前只查了在飞任务，没查常驻调用方；本机常驻的 hxnativeapp-issue-agent 只会说 v3 接口，切换那一刻（05:42:17）起每 15 秒失败一次，直到被停。
