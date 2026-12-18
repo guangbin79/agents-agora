@@ -30,8 +30,8 @@ import time
 
 from agorad.access.effect_runner import EFFECT_ACTION, EFFECT_PRINCIPAL
 
-__all__ = ["CompletionGate", "GateUnavailable", "RecoverableGateError",
-           "COMPLETION_EFFECT"]
+__all__ = ["COMPLETION_EFFECT", "CompletionGate", "GateUnavailable",
+           "RecoverableGateError"]
 
 COMPLETION_EFFECT = "completion_effect"  # 效果记账 action
 _SHA_RE = re.compile(r"[0-9a-f]{40}\Z")
@@ -113,6 +113,11 @@ class CompletionGate:
 
     # ---- 效果面（probe-first＋effect_id 下传） ----
 
+    # Req: F431 验收类效果：命令相位在写锁外执行（子进程等待不再占
+    # store 单写者锁），记账相位锁内落 operation。deliver/notify 维持
+    # 既有锁内形态（外呼经宿主 helper 线程，短外呼可接受）。
+    _UNLOCKED = ("verify_env", "verify_integration")
+
     def verify_env(self, task_id, head, base, effect_id):
         return self._effect("verify_env", task_id, effect_id,
                             head=head, base=base)
@@ -137,6 +142,28 @@ class CompletionGate:
                                         effect_id, payload, None)
         if probe is not None:  # 已完成效果：回放记录结果，零重执行
             return probe.result["result"]
+        if action in self._UNLOCKED:
+            # Req: F431 两步走：命令相位锁外（UoW 外真探测），记账相位
+            # 锁内落 operation 并补投宿主 store 写面（notify_body）。
+            # 两步间崩溃＝operation 无记录，重放探针 miss 重跑命令
+            # （验收命令可重复执行）；跨进程并发双跑命令同此窗口收敛
+            # （operation 幂等，账恰一）。
+            out = getattr(self._host, action)(task_id, effect_id=effect_id,
+                                              **params)
+
+            def mutate():
+                body = out.get("notify_body")
+                if body:  # 宿主延后的 store 写面（冲突清单两步通知）
+                    announce = getattr(self._host, "announce", None)
+                    if announce is not None:
+                        announce(task_id, body)
+                return {"params": params, "result": out}
+
+            res = self._operations.execute(
+                COMPLETION_EFFECT, EFFECT_PRINCIPAL, effect_id, payload,
+                expected_version=None, current_version=lambda: None,
+                mutate=mutate)
+            return res.result["result"]
 
         def mutate():
             # Recoverable 穿 UoW（回滚零记录，重试重执行）；确定性结果落记录

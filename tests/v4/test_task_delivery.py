@@ -3,11 +3,13 @@
 委托、wait 登记/清除/环/立即 resolved、resolve_waiters 四接线面、
 nudge/escalate 消息与权限、waiting_on 往返、system scope 可见性。
 """
+import pathlib
+import subprocess
 import unittest
 
+from agorad.access.completion_gate import CompletionGate, RecoverableGateError
+from agorad.access.gitx import Gitx
 from agorad.api import ApiError
-from agorad.access.completion_gate import (CompletionGate,
-                                           RecoverableGateError)
 from agorad.application import OperationService
 from agorad.application.mailbox import MailboxService
 from agorad.application.review import ReviewService
@@ -18,9 +20,15 @@ from agorad.workflows.completion import CompletionWorkflow
 from agorad.workflows.dispatch import DispatchWorkflow
 from agorad.workflows.registry import WorkflowRegistry
 from tests import v3_harness as harness
-from tests.v4.test_completion_workflow import (BASE, COMMIT, FakeGitx,
-                                               FakeHost, FakeIdentity,
-                                               FakeSessions, NOW)
+from tests.v4.test_completion_workflow import (
+    BASE,
+    COMMIT,
+    NOW,
+    FakeGitx,
+    FakeHost,
+    FakeIdentity,
+    FakeSessions,
+)
 
 OWNER = "pr-owner"
 WORKER = "pr-worker"
@@ -175,11 +183,11 @@ class TestDeliver(_Base):
 
     def test_param_gates_zero_operation(self):  # Req: F357
         self.awaiting_task("ag-dl5")
-        bads = (("failed", dict(commit="zz")),        # 非 40hex
-                ("failed", dict(commit=5)),           # 非串
-                ("bogus", dict(commit=COMMIT["sha"])),  # outcome 非法
-                ("non_ff", dict(commit=COMMIT["sha"])),  # 缺 base
-                ("non_ff", dict(commit=COMMIT["sha"], base="ab")))
+        bads = (("failed", {"commit": "zz"}),        # 非 40hex
+                ("failed", {"commit": 5}),           # 非串
+                ("bogus", {"commit": COMMIT["sha"]}),  # outcome 非法
+                ("non_ff", {"commit": COMMIT["sha"]}),  # 缺 base
+                ("non_ff", {"commit": COMMIT["sha"], "base": "ab"}))
         for i, (outcome, kw) in enumerate(bads):
             with self.subTest(i=i):
                 with self.assertRaises(ApiError) as cm:
@@ -266,6 +274,43 @@ class TestDeliver(_Base):
                                   operation_id="op-n3")
         self.assertEqual(task.state.value, "blocked")
         self.assertEqual(task.delivery["error"], "external_base")
+
+    def test_non_ff_real_gitx_diverged(self):  # Req: F431
+        # 真 gitx 接线：base 与 commit 真分叉（orphan root commit）→
+        # diverged＋base 入账。既往：探测在写事务内跑 git 子进程被守卫
+        # 拦成 UnitOfWorkViolation、宽 except 吞成 external_base——
+        # diverged 生产不可达。
+        repo = pathlib.Path(str(self.home.path))
+
+        def git(*args):
+            return subprocess.run(["git", *args], cwd=str(repo), check=True,
+                                  capture_output=True, text=True)
+
+        git("init", "-q", "-b", "main")
+        git("-c", "user.email=t@t", "-c", "user.name=t", "commit",
+            "--allow-empty", "-q", "-m", "base")
+        base = git("rev-parse", "refs/heads/main").stdout.strip()
+        git("checkout", "-q", "--orphan", "diverged")
+        (repo / "x.txt").write_text("x\n")
+        git("add", "x.txt")
+        git("-c", "user.email=t@t", "-c", "user.name=t", "commit",
+            "-q", "-m", "diverged")
+        commit = git("rev-parse", "refs/heads/diverged").stdout.strip()
+        gitx = Gitx()
+        self.assertFalse(gitx.is_ancestor(str(repo), base, commit))  # 真分叉
+        self.make_task("ag-ng", state="done",
+                       delivery={"deliverable": "external_branch",
+                                 "status": "awaiting_external",
+                                 "commit": commit, "handoff_at": NOW})
+        tasks = TaskService(self.store, self.ops, clock=lambda: NOW,
+                            gate_state=self.gate.in_gate,
+                            ancestry=gitx.is_ancestor,
+                            root_principal_id="pr-root")
+        task = tasks.deliver("pr-root", "root", "ag-ng", 1, "non_ff",
+                             commit=commit, base=base, operation_id="op-ng")
+        self.assertEqual(task.state.value, "blocked")
+        self.assertEqual(task.delivery["error"], "diverged")
+        self.assertEqual(task.delivery["base"], base)
 
     def test_same_op_replay_first_response(self):  # Req: F357
         self.awaiting_task("ag-r1")

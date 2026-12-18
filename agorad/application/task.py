@@ -31,14 +31,27 @@ from typing import Protocol, runtime_checkable
 
 from agorad.api import ApiError
 from agorad.application.operation import OperationService
-from agorad.application.read_model import (IN_FLIGHT, keyset_slice,
-                                           page_token_for, parse_page_token,
-                                           parse_sort, peer_row, sort_rows,
-                                           view_keys, worker_env_map)
-from agorad.application.task_projection import (DEFAULT_REVIEW,
-                                                TaskProjection, redact)
-from agorad.model import (Role, TaskCreateSpec, TaskResource, TaskState,
-                          can_update_field, transition_task, validate_after)
+from agorad.application.read_model import (
+    IN_FLIGHT,
+    keyset_slice,
+    page_token_for,
+    parse_page_token,
+    parse_sort,
+    peer_row,
+    sort_rows,
+    view_keys,
+    worker_env_map,
+)
+from agorad.application.task_projection import DEFAULT_REVIEW, TaskProjection, redact
+from agorad.model import (
+    Role,
+    TaskCreateSpec,
+    TaskResource,
+    TaskState,
+    can_update_field,
+    transition_task,
+    validate_after,
+)
 
 __all__ = ["GateState", "TaskProjection", "TaskService", "TaskStore",
            "WorkerBusy", "resolve_waiters", "task_lock"]
@@ -783,8 +796,9 @@ class TaskService:
         now = self._clock()
         # classify 单源注入（Req: F331）：五视图同实现，detail/diagnostic
         # 同 now 同分类；池＝分页前全过滤集（跨页分类稳定）
-        kw = dict(tasks_map={r["id"]: r for r in full},
-                  worker_busy=self._worker_busy, gate_state=self._gate_state)
+        kw = {"tasks_map": {r["id"]: r for r in full},
+              "worker_busy": self._worker_busy,
+              "gate_state": self._gate_state}
         # 扩域投影在分页后 row 层（Req: F369）：worker_env 一次派生仅覆盖
         # 本页 peer 行；peer 行恒五键不受 fields 裁剪
         envs = worker_env_map(
@@ -1165,9 +1179,9 @@ class TaskService:
         except _Fail as f:  # 状态窗内漂移（CAS 失守面）：壳转真 ApiError
             raise f.err from None
         saved = data_to_resource(out.result)
-        if saved.state is TaskState.CANCELLED:  # queued 未结算不回收（F410）
-            if self._reclaimer is not None:
-                self._reclaimer(task_id, "cancel")  # 直迁提交后回收
+        if saved.state is TaskState.CANCELLED \
+                and self._reclaimer is not None:  # queued 未结算不回收（F410）
+            self._reclaimer(task_id, "cancel")  # 直迁提交后回收
         return saved
 
     def _cancel_mutate(self, task_id, cancel_reason):
@@ -1254,6 +1268,12 @@ class TaskService:
             if probe is not None:  # 同 op 重放返首响应，零副作用
                 return data_to_resource(probe.result)
             self._deliver_precheck(row, commit)  # execute 前零 operation
+            verdict = None
+            if outcome == "non_ff":
+                # Req: F431 祖先探测在 UoW 外（task_lock 内、重放早退后
+                # 预算）——写事务内禁子进程（gitstore 守卫），既往探测
+                # 被拦后遭宽 except 吞成 external_base，diverged 不可达。
+                verdict = self._non_ff_probe(row, commit, base)
             try:
                 out = self._operations.execute(
                     action="task_deliver", principal_id=actor,
@@ -1262,13 +1282,14 @@ class TaskService:
                     current_version=lambda: self._store.get_task_v4(task_id)
                     ["version"],
                     mutate=lambda: self._deliver_mutate(task_id, outcome,
-                                                        commit, base, reason))
+                                                        commit, base, reason,
+                                                        verdict))
             except _Fail as f:
                 raise f.err from None
             saved = data_to_resource(out.result)
-            if saved.state is TaskState.CLOSED:  # F410 external 终局回收
-                if self._reclaimer is not None:
-                    self._reclaimer(task_id, "closed")
+            if saved.state is TaskState.CLOSED \
+                    and self._reclaimer is not None:  # F410 external 终局回收
+                self._reclaimer(task_id, "closed")
             return saved
 
     @staticmethod
@@ -1292,7 +1313,8 @@ class TaskService:
                                    f"{commit[:12]}——stale 确认拒绝，"
                                    "状态零改写")
 
-    def _deliver_mutate(self, task_id, outcome, commit, base, reason):
+    def _deliver_mutate(self, task_id, outcome, commit, base, reason,
+                        verdict):
         row = self._store.get_task_v4(task_id)
         try:
             self._deliver_precheck(row, commit)  # 漂移复核（_Fail 回滚零账）
@@ -1314,8 +1336,8 @@ class TaskService:
         d["status"] = "failed"
         if outcome == "failed":
             d["reason"] = (reason or "").strip() or "external_delivery_failed"
-        else:  # non_ff 三分支（ancestry 判定在 mutate 内）
-            d.update(self._non_ff_verdict(task, commit, base))
+        else:  # non_ff 三分支：判定值由 _non_ff_probe 在 UoW 外预算（F431）
+            d.update(verdict)
         try:  # UoW 复核目标态（窗内漂移 fail-closed）
             blocked = transition_task(task, TaskState.BLOCKED, now)
         except ApiError as err:
@@ -1325,22 +1347,24 @@ class TaskService:
         resolve_waiters(self._store, task_id, "blocked", now)
         return saved
 
-    def _non_ff_verdict(self, task, commit, base):
-        """ancestry 三分支：True＝协议矛盾零改写；False＝diverged＋base；
-        port 异常＝external_base；注入缺失＝state_conflict。"""
+    def _non_ff_probe(self, row, commit, base):
+        """ancestry 探测（Req: F431 UoW 外——写事务内禁子进程）三分支
+        判定值：True＝协议矛盾（state_conflict 零账）；False＝diverged
+        ＋base；探测病（git 机械病/spawn 病）＝external_base。注入缺失
+        ＝state_conflict。"""
         if self._ancestry is None:
-            raise _Fail(ApiError(code="state_conflict",
-                                 message="ancestry 判定未注入"))
+            raise ApiError(code="state_conflict",
+                           message="ancestry 判定未注入")
         try:
-            ff = self._ancestry(task.project_dir, base, commit)
-        except Exception:  # 外呼 port 宽拒：可行动 error 入账
+            ff = self._ancestry(row.get("project_dir"), base, commit)
+        except (OSError, RuntimeError):  # 探测真会抛的错（is_ancestor 契约）
             return {"error": "external_base"}
         if ff:
-            raise _Fail(ApiError(
+            raise ApiError(
                 code="state_conflict",
                 message="non_ff 的 base 已是 handoff 祖先——推送应可 "
                         "fast-forward，请核对 non_ff 来源与实际远端 tip"
-                        "（零状态改写）"))
+                        "（零状态改写）")
         return {"error": "diverged", "base": base}
 
     def reverify(self, actor_principal_id, actor_role, task_id,

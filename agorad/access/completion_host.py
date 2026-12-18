@@ -21,8 +21,9 @@ build_env 记录缺失/非法、cmd 未登记→outcome=infra_error 带 error；
 notify 网关注入瞬断→RecoverableGateError（穿 UoW 回滚零记录，重试重执
 行）；OOB 交付 head=None→跳 git 返 outcome=delivered。managed 集成相位
 （F430）：目标支 tip（local_branch_sha 权威定基）建 detached 集成检出
-＋rebase_onto 重放 env 提交——冲突→outcome=conflict（清单 post+inject
-两步送达 worker）；干净→重放 tip 上跑验收（cwd=集成检出）。managed 交付（F430/终闸 C1）：交付源＝verify_integration 效果记录的重放
+＋rebase_onto 重放 env 提交——冲突→outcome=conflict（清单 notify_body
+出参取证，由 gate 记账相位经 announce 两步送达 worker——F431 命令相位
+锁外零 store 写面）；干净→重放 tip 上跑验收（cwd=集成检出）。managed 交付（F430/终闸 C1）：交付源＝verify_integration 效果记录的重放
 tip（账面，worker 不可写）——经 workflow plan 线入宿主，ff_sha 快进
 （ok→delivered、non-ff→head_changed——主支在验证后又动了，退回 worker
 不判死）；集成记录缺失/非法→failed integration_missing fail-closed，
@@ -214,9 +215,10 @@ class ProductionCompletionHost:
         """F430 集成一步：目标支 tip（local_branch_sha 权威定基，非
         build_integration 的 baseline）建 detached 集成检出，rebase_onto
         把 env 分支提交重放上去（env 分支不被改写）。冲突→outcome=
-        conflict（conflicts 出参取证，F105）＋清单经 _push 两步送达
-        worker；干净→以重放 tip 跑验收（cwd=集成检出，不再 env 复跑），
-        检出留盘交付相位 ff 快进用（deliver 尾回收）。"""
+        conflict（conflicts 出参取证，F105）＋清单 notify_body 由 gate
+        记账相位经 announce 两步送达 worker（F431——命令相位锁外零
+        store 写面）；干净→以重放 tip 跑验收（cwd=集成检出，不再 env
+        复跑），检出留盘交付相位 ff 快进用（deliver 尾回收）。"""
         cmd = (row.get("verify") or {}).get("cmd")
         env, err = self._resolve_env(task_id)
         if err is not None:
@@ -264,10 +266,12 @@ class ProductionCompletionHost:
             self._record(task_id, "verify_integration", integ, cmd, None,
                          "", started, effect_id,
                          error=f"rebase_conflict: {shown}")
-            self._push(row, task_id,
-                       f"任务 {task_id} 交付冲突（主支已前移，重放冲突）"
-                       f"——任务退回重做；冲突文件: {shown}")
-            return {"outcome": "conflict", "conflict_files": files}
+            # Req: F431 命令相位锁外零 store 写面——清单经 notify_body
+            # 由 gate 记账相位（UoW 内）经 announce 两步送达 worker。
+            return {"outcome": "conflict", "conflict_files": files,
+                    "notify_body": f"任务 {task_id} 交付冲突（主支已前移，"
+                                   f"重放冲突）——任务退回重做；冲突文件: "
+                                   f"{shown}"}
         self._record(task_id, "verify_integration", integ, cmd,
                      out["rc"], out["output"], started, effect_id)
         return {"outcome": out["outcome"],
@@ -422,3 +426,9 @@ class ProductionCompletionHost:
             except Exception as e:  # 网关瞬断＝可重试（Recoverable 穿 UoW）
                 raise RecoverableGateError(
                     f"notify inject 瞬时失败: {e}") from e
+
+    def announce(self, task_id, body):
+        """F431 记账相位的两步通知：gate 在 UoW 内补投 verify 效果延后
+        的 store 写面（冲突清单）——调用方保证身处 UoW（post 落当前
+        事务；inject 走 helper 线程不触守卫）。"""
+        self._push(self.store.get_task_v4(task_id), task_id, body)
