@@ -47,14 +47,14 @@ export function resolveModelFill(
   const harness = exec["harness"];
   if (typeof harness === "string" && harness !== "opencode") return false;
   const model = exec["model"];
-  const tier =
-    model === undefined || model === null || model === ""
-      ? opts.default // model 缺省→default 档（default 缺失则 undefined＝不填不动）
-      : model === "default"
-        ? opts.default
-        : model === "complex"
-          ? opts.complex
-          : undefined; // 全名→透传
+  let tier: string | undefined;
+  if (model === undefined || model === null || model === "") {
+    tier = opts.default; // model 缺省→default 档（default 缺失则 undefined＝不填不动）
+  } else if (model === "default") {
+    tier = opts.default;
+  } else if (model === "complex") {
+    tier = opts.complex;
+  } // else 全名→透传：tier 保持 undefined
   if (tier === undefined) return false;
   exec["model"] = tier;
   if (!hasExec) input["execution"] = exec;
