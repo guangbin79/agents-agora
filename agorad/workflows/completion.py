@@ -927,12 +927,16 @@ class CompletionWorkflow:
         if run.step == "delivery":
             # F430/终闸C1：交付源＝验证记录里的重放 tip（账面 worker 不可
             # 写）——集成效果记录确定性位 start 恒单 finish 步进，delivery
-            # attempt-1 即 integration 位；缺记录由宿主 fail-closed。
+            # attempt-1 即 integration 位；缺记录/畸形记录＝integ_sha
+            # None（宿主 fail-closed integration_missing），禁工厂炸楔死
+            # run（终闸 R2 ocr medium 锚）。
             rec = self._store.get_operation(
                 EFFECT_PRINCIPAL, COMPLETION_EFFECT,
                 f"{run.id}-integration-{run.attempt - 1}-0")
-            integ_sha = ((rec.result or {}).get("result") or {}) \
-                .get("integration_sha")
+            if rec is not None:
+                result = (rec.result or {}).get("result")
+                if isinstance(result, dict):
+                    integ_sha = result.get("integration_sha")
         return EffectPlan(
             (Effect(action, {"task_id": run.task_id, "head": head,
                              "base": base, "integration_sha": integ_sha},

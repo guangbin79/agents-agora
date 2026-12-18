@@ -26,7 +26,7 @@ from agorad.model import TaskState, worker_principal_for_task
 from agorad.workflows.completion import (CANCELLED_OUTCOME, DELIVERED,
                                          CompletionWorkflow)
 from agorad.workflows.dispatch import DispatchWorkflow
-from agorad.workflows.registry import WorkflowRegistry
+from agorad.workflows.registry import WorkflowRegistry, run_from_data
 from tests import v3_harness as harness
 
 NOW = 1_700_000_000_000
@@ -716,6 +716,21 @@ class TestHeadChangedBranches(_Base):  # Req: F430
         self.assertEqual(out["run"].state.value, "succeeded")
         self.assertEqual(out["outcome"]["outcome"], "head_changed")
         self.assertNotIn("notify", self.host_labels())
+
+    def test_plan_factory_missing_integration_record_yields_none(self):
+        # 终闸 R2 ocr 锚：delivery 位缺集成效果记录＝integ_sha None（宿主
+        # fail-closed integration_missing）——工厂禁 AttributeError 楔死
+        self.dispatch_task(tid="ag-pf")
+        self.make_wf()
+        d = {"id": "wr-f430pf", "name": "completion", "workflow_version": 1,
+             "version": 0, "state": "waiting", "step": "delivery",
+             "attempt": 4, "task_id": "ag-pf", "created_at_ms": NOW,
+             "updated_at_ms": NOW}
+        with self.store.uow():
+            self.store.put_workflow_run(d)
+        plan = self.wf._plan_factory(run_from_data(d))
+        self.assertIsNone(plan.effects[0].params["integration_sha"])
+        self.assertEqual(plan.effects[0].action, "deliver")
 
 
 class TestCrashWindows(_Base):
