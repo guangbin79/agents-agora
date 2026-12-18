@@ -1,5 +1,8 @@
 # Knowledge Log
 
+## [2026-12-18] ingest | knowledge-index
+- 记录 F443 主会话派发方身份（自签自绑/root 退役签发通道/接班显式/容器 root 单源闸）与确定性 operation_id × CAS canonical 漂移死锁坑位
+- Types: Decision/Bug
 ## [2026-11-10] ingest | knowledge-index
 - Added F70 stalled worker self-check prompt to architecture decisions.
 ## [2026-11-11] ingest | knowledge-index

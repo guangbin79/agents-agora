@@ -36,6 +36,7 @@
 - **编排计划助手三面分治**（F242–F250，2026-12-05，ag-9f9642）：orch 族只碰编排单零写账本、apply 顶层唯一建单入口（client_key＝orch:<page>:<label> 幂等＋拓扑序建单＋after 回读核对——after 建后不可补且不在幂等九字段之列）、briefing 只读；关系三值以失败语义分界（依赖下发 after 级联／串行不下发无级联／独立并行）；输出预算 60 行 6000 字节；详见 modules/dispatcher-orch-cli.md
 - **接口二审弧三标尺取证**（F285–F292，2026-12-11）：1712 测试全绿的主干上仍查出——after 链停链接线丢失（F285 恢复）、换号愈合漏 todo 态（F286）、doctor 读投影未接线（F287）、审批文案缺必填 task（F288）、文档代码相左 8 组（F289）、状态集 15 副本 domain 单源（F290）、AGORA_GATE_ARTIFACT_KEEP 落地（F291）、BOOT 进程归属纪律（F292）；测试全绿不作面可达证据，审计取证四件与遗留清单见 modules/interface-surfaces.md，pkill 误伤事故见 modules/dispatcher-orch-cli.md
 - **接口遗留项处置弧**（F295–F300，2026-12-11/12）：task_nudge 冻结三态闸＋root 写动词审计归操作者会话＋status 服务端判读（F295）、首派凭据指针 credential 化＋读闸拒因指 message_pull＋MCP 壳非对象 arguments 回 -32602（F296）、wheel 第三技能＋README 披露 legacy 回环端点（F297）、会话牌 30 天启动清扫回收＋插件缓存 1 小时惰性逐出（F298）、unpublished 按（仓，分支，根派发方）聚合封顶 3 次（F299）、改绑刷新 created_ms＋sweep 审计容错＋question 闸 fail-closed（F300）；详见 modules/interface-surfaces.md，派发教训（paths 表漏列／created_ms 写路径核查／需求号撞车处置）见 modules/dispatcher-orch-cli.md（Req: F310 沉淀）
+- **主会话派发方身份**（F443，2026-12-18，ag-75245a8c2617）：插件启动以 root.json 仅作一次签发 bearer——credential.issue(role=dispatcher, session_id=本会话) 自签会话专属 pr-dispatcher-<hex> 牌＋root 代绑自绑（非 root 牌首绑前不可认证——authenticate 须绑定在册；CAS 版本 session.get 预读：404→0 首绑/换绑取现版本）；bootstrap/<pid>/<sid>/ 在→直读牌＋heartbeat 核对复用（牌不带 envDir/tid）；root 绝不铸入会话缓存（裁定 3）；hook 路由 dispatcher＝主会话（写面 DISPATCH_HINT/readish 例外/danger 批准方不受辖）；pullEnforce 改 pullEnforce(sid) 缓存牌优先 root.json 兜底；接班显式＝AGORA_TAKEOVER_DISPATCHER=<旧principal_id>（session.revoke 只删 credential 不删 binding——「先解绑」路不存在，已验证唯一公开接口路）；容器 AGORA_WORKER=1 禁 root 面单源闸（bind 代绑/签发/pullEnforce 三处）；详见 docs/reqs/entries/F443.md
 
 ## 关键模式
 
@@ -50,6 +51,7 @@
 - **账本尾读＋有界瘦身**（gt-a02ab1）：load_state 只 seek 末 1MB 解析完整行——启动耗时与账本大小解耦；追加超 500 行即原子重写仅留末完整行（flock 单写者安全，禁每次追加全文件重扫），重写时机避开启动路径
 - **运行时管道显式解码**（ag-fa17e4→ag-e96140 实证）：subprocess 管道/文件读一律显式 encoding="utf-8", errors="replace"——text=True 严格解码遇非 UTF-8 崩在 communicate()；git log 坏字节自重编码到不了本侧，git diff 内容行是原样字节流（U+FFFD 断言只落 diff 路径）；有 try 的静态配置读保持严格
 - **任务 id 前缀契约词散布面**（gt-99ae7b）：交替正则写 (?:gt|task)- 丢字面 task- 使 verify grep 失配（须 (gt-\S+|task-\S+)）；e2e 有 startswith("gt-") 硬编码单测盖不到——改前缀先 grep 全仓含测试/文档断言面
+- **确定性 operation_id × CAS canonical 漂移死锁**（F443 评审环，2026-12-18）：服务端幂等 canonical 含 expected_version 时，客户端「同键重放」在首bind 提交后的重试即 409 idempotency_conflict（预读版本已漂移、canonical 不复相等）；bind 类调用败态须落穿到权威核对面自愈（heartbeat/活绑定探针），禁 unknown 早退——agorad 自有 bind 缝改摘要派生/一次性随机键（identity.py bind_pointer）同理
 - **worker 原生写被自家闸拦的通道**（gt-99ae7b）：凭据缓存空时 edit/write 全拦、req-gate 拦首写——原生 write 落 /tmp/opencode 补丁文件＋git apply --unidiff-zero stdin 打零上下文补丁；hunk 行数计数必须准确，少一行 git 静默截尾（EOF 语法错才暴露）
 - **合成消息不触发 prompt hook**（task-fb8b01，F25 根因）：v2.2.0 契约明示 synthetic 控制不走 prompt admission hook——inject_silent 对插件 onInject 永不可达；自愈＝对 /api/session/{sid}/prompt 以真实 prompt 重注 BOOT+credential 两消息（配方随 F26 落任务页）；诊断教训：黑盒排障逐项核前提，勿信「凭据清零」惯性叙事
 - **mcp_shell 白名单封死执行向量**（task-fb8b01）：ALLOW_COMMANDS 外全拒，并封 git -c、git config、find -exec、awk system() 旁路；worker 跑 verify 合法通道＝一次性 opencode API 会话（POST→move→prompt→GET→DELETE）或交服务侧 merge 门自跑
