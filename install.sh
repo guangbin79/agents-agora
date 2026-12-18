@@ -117,6 +117,10 @@ if p.exists():
         sys.exit(f"install: {p} 非法 JSON——拒改，请手修后重试")
 if not isinstance(cfg, dict):
     sys.exit(f"install: {p} 顶层须为 JSON 对象——拒改")
+# Req: F423 评审轮：plugins 形校验前置到任何插件路径变更之前——4p 段在 rm -rf
+# 旧目录后，畸形 plugins 若拖到彼时才拒，旧插件已被删而新 entry 未写＝门静默失能窗
+if not isinstance(cfg.get("plugins", []), list):
+    sys.exit(f"install: {p} plugins 段须为数组——拒改，请手修后重试")
 cfg.setdefault("mcp", {})["agora"] = {  # 重跑同值覆写＝幂等；他 server 原样保留
     "type": "local",
     "command": json.loads(sys.argv[4]),

@@ -133,8 +133,8 @@ assert a["command"][1] == sys.argv[2], a' "$OCJ" "$REPO/agora_mcp.py"
 
 chk "插件复制 index.ts (Req: F1)" cmp -s "$REPO/agora-plugin/index.ts" "$H1/.config/opencode/agora-plugin/index.ts"
 chk "插件复制 core/lift.ts (Req: F176)"  cmp -s "$REPO/agora-plugin/core/lift.ts"  "$H1/.config/opencode/agora-plugin/core/lift.ts"
-chk "插件复制 core/hook/cred/inject/envPath/audit/model (Req: F176/F423)" bash -c '
-for f in hook cred inject envPath audit model; do
+chk "插件复制 core/hook/cred/inject/envPath/audit/danger/model (Req: F176/F423)" bash -c '
+for f in hook cred danger inject envPath audit model; do
   cmp -s "$1/agora-plugin/core/$f.ts" "$2/agora-plugin/core/$f.ts" || exit 1
 done' _ "$REPO" "$H1/.config/opencode"
 chk "plugins 数组注册本插件＋两档 model options (Req: F423)" python3 -c '
@@ -202,6 +202,15 @@ mkdir -p "$H2/.local/state/opencode"; printf '{"url":"http://127.0.0.1:4096"}\n'
 cat > "$OCJ2" <<'EOF'
 {"theme": "dark", "mcp": {"other": {"type": "local", "command": ["echo", "hi"]}}}
 EOF
+python3 - "$OCJ2" "$H2/.config/opencode/agora-plugin" <<'PY'  # Req: F423 no-stomp seed：字符串项＋定制 entry（二装不覆写）
+import json, sys
+p, pkg = sys.argv[1], sys.argv[2]
+cfg = json.load(open(p, encoding="utf-8"))
+cfg["plugins"] = ["user-string-entry",
+                  {"package": pkg, "options": {"model": {"default": "custom/model",
+                                                         "complex": "custom/big"}}}]
+json.dump(cfg, open(p, "w", encoding="utf-8"), ensure_ascii=False)
+PY
 
 run_install "$H2" "$A2" >/dev/null 2>&1 || bad "二装场景首跑退出 0 (Req: F1)"
 printf '| 2026-12-08 | 用户手工账目行（二装不可覆盖） | e | i | 手工 |\n' >> "$A2/ops/defects.md"  # ag-a0812b：模拟用户账目行
@@ -226,6 +235,14 @@ for f in "$1/.agora/install-agorad.log.bak" "$1/.agora/install-agorad.log.1.bak"
   [ -e "$f" ] && exit 1
 done; exit 0' _ "$A2"
 
+chk "二装已有定制 entry 不 stomp＋字符串项容忍 (Req: F423)" python3 -c '
+import json, sys
+cfg = json.load(open(sys.argv[1]))
+es = [e for e in cfg["plugins"] if isinstance(e, dict) and e.get("package") == sys.argv[2]]
+assert len(es) == 1, cfg["plugins"]
+assert es[0]["options"]["model"]["default"] == "custom/model", es[0]
+assert es[0]["options"]["model"]["complex"] == "custom/big", es[0]
+assert "user-string-entry" in cfg["plugins"]' "$OCJ2" "$H2/.config/opencode/agora-plugin"
 chk "二装 opencode.json 逐字节不变 (Req: F1)" cmp -s "$FIX/oc-run1.json" "$OCJ2"
 chk "他 server other 保留 (Req: F1)" python3 -c '
 import json, sys
@@ -286,7 +303,7 @@ for f in index scope; do  # 顶层接线层＋scope（wheel 数据面同清单�
   cp "$REPO/agora-plugin/$f.ts" "$PKGROOT/agora-plugin/"
 done
 mkdir -p "$PKGROOT/agora-plugin/core"  # Req: F176 判定核心子目录（含 audit）
-for f in audit cred envPath hook inject lift model; do
+for f in audit cred danger envPath hook inject lift model; do
   cp "$REPO/agora-plugin/core/$f.ts" "$PKGROOT/agora-plugin/core/"
 done
 cp "$REPO/skills/agora-dispatch/SKILL.md" "$PKGROOT/skills/agora-dispatch/"
@@ -299,8 +316,8 @@ out5=$(env -u AGORA_PORT -u AGORA_OC_URL -u AGORA_OC_PASSWORD HOME="$H5" AGORA_H
        PATH="$SHIM:$BIN5:$PATH" bash "$PKGROOT/install.sh" 2>&1)
 rc5=$?
 chk "pkg 模式 install 退出 0 (Req: F31)" [ "$rc5" -eq 0 ]
-chk "pkg: 9 个非测试 ts 落插件目录且无测试件 (Req: F176/F423)" bash -c '
-[ "$(find "$1/agora-plugin" -name "*.ts" | wc -l)" -eq 9 ] && [[ -z "$(find "$1/agora-plugin" -name "*.test.ts")" ]]' _ "$H5/.config/opencode"
+chk "pkg: 10 个非测试 ts 落插件目录且无测试件 (Req: F176/F423)" bash -c '
+[ "$(find "$1/agora-plugin" -name "*.ts" | wc -l)" -eq 10 ] && [[ -z "$(find "$1/agora-plugin" -name "*.test.ts")" ]]' _ "$H5/.config/opencode"
 chk "pkg: skills 两剧本在位 (Req: F31)" bash -c '
 for s in agora-dispatch agora-ops; do
   cmp -s "$1/skills/$s/SKILL.md" "$2/skills/$s/SKILL.md" || exit 1

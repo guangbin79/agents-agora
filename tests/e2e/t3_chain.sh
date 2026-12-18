@@ -74,8 +74,9 @@ echo "msg-fixture" > "$SANDBOX/plaza/state/messages/00000001.md"
 echo "wiki-fixture" > "$SANDBOX/plaza/wiki/p.md"
 touch "$SANDBOX/plaza/events.jsonl"
 OC_DIR="$SANDBOX/home/.config/opencode"   # opencode 按 XDG_CONFIG_HOME 解析（T6 排障志①）
-mkdir -p "$OC_DIR/agora-plugin"
+mkdir -p "$OC_DIR/agora-plugin/core"
 for f in "$REPO"/agora-plugin/*.ts; do case "$f" in *.test.ts) continue ;; esac; cp -f "$f" "$OC_DIR/agora-plugin/"; done
+for f in "$REPO"/agora-plugin/core/*.ts; do case "$f" in *.test.ts) continue ;; esac; cp -f "$f" "$OC_DIR/agora-plugin/core/"; done
 python3 - "$OC_DIR/opencode.json" "$REPO/agora_mcp.py" "$SANDBOX/plaza" "$PROV" "$MODEL" "$BASEURL" <<'PY'
 import json, os, sys
 p, mcp_py, home, prov, model, base = sys.argv[1:7]

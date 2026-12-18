@@ -281,9 +281,10 @@ describe("F225 危险工具门（写闸姊妹腿）——dangerGate 纯函数＋
 
 describe("index 插件入口（T5 实证：{id, setup(ctx)}＋tool/session hook）", () => {
   /** 稳定运行时假 ctx：捕获注册的钩子；session.get 回夹具 cwd（s-boot 例外＝任务 env）。 */
-  function wire() {
+  function wire(options?: { model?: unknown }) {
     const hooks: Record<string, (ev: any) => Promise<void>> = {};
     entry.setup({
+      options, // Req: F423：本插件 entry options（缺省 undefined＝旧运行时零行为差）
       tool: { hook: (name, fn) => { hooks[`tool.${name}`] = fn; } },
       session: {
         hook: (name, fn) => { hooks[`session.${name}`] = fn; },
@@ -944,6 +945,39 @@ describe("index 插件入口（T5 实证：{id, setup(ctx)}＋tool/session hook�
       srv.stop();
       rmSync(join(home, ".agora", "root.token"), { force: true });
     }
+  });
+
+  test("Req: F423 接线：agora_task_create 两档回填（options 捕获＋worker 逐出窗 peek 兜底恒不动）", async () => {
+    const hooks = wire({ model: { default: "prov/flash", complex: "prov/big" } });
+    setEnforce(false);
+    // dispatcher 缓存命中："complex"→换 complex 档；model 缺省→default 档
+    cacheCredential({ token: "tok-f423d", sid: "s-f423d", role: "dispatcher", envDir: "" });
+    const cx: Record<string, unknown> = { goal: "x", execution: { model: "complex" } };
+    await hooks["tool.execute.before"]({ tool: "agora_task_create", sessionID: "s-f423d", input: cx });
+    expect((cx.execution as Record<string, unknown>).model).toBe("prov/big");
+    const dx: Record<string, unknown> = { goal: "y" };
+    await hooks["tool.execute.before"]({ tool: "agora_task_create", sessionID: "s-f423d", input: dx });
+    expect((dx.execution as Record<string, unknown>).model).toBe("prov/flash");
+    // worker 缓存逐出窗：getCredential 回 undefined 但 peek 直读 Map 判 worker→恒不动
+    cacheCredential({ token: "tok-f423w", sid: "s-f423w", role: "worker", envDir: "" });
+    const realNow = Date.now;
+    Date.now = () => realNow() + 3_600_001;
+    try {
+      const wx: Record<string, unknown> = { goal: "z", execution: { model: "complex" } };
+      await hooks["tool.execute.before"]({ tool: "agora_task_create", sessionID: "s-f423w", input: wx });
+      expect((wx.execution as Record<string, unknown>).model).toBe("complex");
+    } finally {
+      Date.now = realNow;
+    }
+    // 非 agora_task_create 的 agora_* 零回填
+    const bx: Record<string, unknown> = { goal: "b" };
+    await hooks["tool.execute.before"]({ tool: "agora_board", sessionID: "s-f423d", input: bx });
+    expect(bx.execution).toBeUndefined();
+    // 无 options（旧运行时）→零行为差
+    const bare = wire();
+    const nx: Record<string, unknown> = { goal: "n" };
+    await bare["tool.execute.before"]({ tool: "agora_task_create", sessionID: "s-f423d", input: nx });
+    expect(nx.execution).toBeUndefined();
   });
 
   test("lift 换牌（ag-32a5e2）：root 头换牌调用发生＋后续调用附会话牌非 root＋换牌被拒窗内回落恰一次不附牌", async () => {
