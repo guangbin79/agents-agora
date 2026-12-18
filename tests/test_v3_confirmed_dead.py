@@ -21,6 +21,7 @@ import os
 import shutil
 import subprocess
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -562,6 +563,16 @@ class _ProcHarness:
         self.proc.kill()
 
 
+def _await_dead(adapter, env_dir):
+    """SIGKILL 异步生效（探针非同步判）——死亡翻转轮询。"""
+    deadline = time.monotonic() + 2
+    while time.monotonic() < deadline:
+        if adapter.worker_dead(str(env_dir)):
+            return
+        time.sleep(0.02)
+    raise AssertionError("worker 死亡探针 2s 内未翻转")
+
+
 class TestDshWorkerProbe(unittest.TestCase):
     """Req: F428 b——判死走 pidfile＋/proc 复核（非 docker inspect）；
     收割走进程组杀＋复核失配不杀（负例）；句柄缺席免判/no-op。"""
@@ -590,6 +601,7 @@ class TestDshWorkerProbe(unittest.TestCase):
         h.pidfile()
         self.assertFalse(dsh.worker_dead(str(self.env_dir)))  # 活锁在
         h.close()
+        _await_dead(dsh, str(self.env_dir))  # SIGKILL 异步生效（探针非同步判）
         self.assertTrue(dsh.worker_dead(str(self.env_dir)))  # 进程不在
         h2 = self._harness()
         h2.pidfile(argv=["dsh", "--other"])  # 形态失配（PID 复用/投毒形）
@@ -671,6 +683,7 @@ class TestPiWorkerProbe(unittest.TestCase):
         h.pidfile()
         self.assertFalse(pi.worker_dead(str(self.env_dir)))  # 活锁在
         h.close()
+        _await_dead(pi, str(self.env_dir))  # SIGKILL 异步生效（探针非同步判）
         self.assertTrue(pi.worker_dead(str(self.env_dir)))  # 进程不在
         h2 = self._harness()
         h2.pidfile(argv=["pi", "--other"])
