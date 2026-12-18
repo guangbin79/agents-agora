@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # agora 三部件装配＋root 牌接管（F1，T4）。幂等：连跑两遍落盘结果不变。
-# 流程：依赖检查→骨架（含 F12 名册）→MCP 注册（合并不覆盖）→插件/skills 复制→root 牌接管→持牌冒烟→停。
-# 更新路径：git pull 后重跑本脚本——插件（~/.config/opencode/plugins/agora）与 agorad
+# 流程：依赖检查→骨架（含 F12 名册）→MCP 注册（合并不覆盖）→插件复制＋plugins 注册
+# （Req: F423 先落文件后写 entry 防双载窗）→skills 复制→root 牌接管→持牌冒烟→停。
+# 更新路径：git pull 后重跑本脚本——插件（~/.config/opencode/agora-plugin）与 agorad
 # 载荷（$AGORA_HOME/.agora/agorad）是拷贝不是引用，拉新代码不重跑不生效。
 set -euo pipefail
 
@@ -28,7 +29,7 @@ if [ -z "$OC_URL" ] && [ -r "$STATE_OC" ]; then  # T5 服务发现回填；读�
 fi
 OC_URL="${OC_URL:-http://127.0.0.1:4096}"        # 占位：仅当 service.json 缺失
 OC_DIR="$HOME/.config/opencode"
-PLUGIN_DIR="$OC_DIR/plugins/agora"
+PLUGIN_DIR="$OC_DIR/agora-plugin"  # Req: F423 迁出 plugins/ 自动发现目录——显式注册防双载
 SERVICE_JSON="$AGORA_HOME/.agora/service.json"
 ROOT_TOKEN="$AGORA_HOME/.agora/root.token"
 AD_LOG="$AGORA_HOME/.agora/install-agorad.log"  # 拉起稳定日志唯一权威路径（step6 与 cleanup 扫尾同源，防单侧改名漂移）
@@ -124,7 +125,7 @@ cfg.setdefault("mcp", {})["agora"] = {  # 重跑同值覆写＝幂等；他 serv
 p.write_text(json.dumps(cfg, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 PY
 
-# ---- 4) 插件复制（opencode 只扫插件目录；整目录复制保相对导入；测试件不随装）----
+# ---- 4) 插件复制（Req: F423 迁出自动发现目录；整目录复制保相对导入；测试件不随装）----
 mkdir -p "$PLUGIN_DIR" "$PLUGIN_DIR/core"
 for f in "$SRC"/agora-plugin/*.ts; do
   case "$f" in *.test.ts) continue ;; esac
@@ -135,10 +136,39 @@ for f in "$SRC"/agora-plugin/core/*.ts; do
   case "$f" in *.test.ts) continue ;; esac
   cp -f "$f" "$PLUGIN_DIR/core/"/
 done
-# Req: F176 布局迁移收敛：抹旧平铺件防混版滞留（fresh 装无此五件＝no-op，幂等不变；
-# 4b rm -rf 载荷/旧 board_tui 清理同款惯例）
-rm -f "$PLUGIN_DIR/cred.ts" "$PLUGIN_DIR/envPath.ts" "$PLUGIN_DIR/hook.ts" \
-      "$PLUGIN_DIR/inject.ts" "$PLUGIN_DIR/lift.ts"
+# Req: F423/F176 布局迁移收敛：旧自动发现目录整体抹除（含 F176 平铺五件滞留）——
+# 先复制后删，任意时刻至少一份完整插件在位；随后才写 plugins entry（防 reload 双载窗）
+rm -rf "$OC_DIR/plugins/agora"
+
+# ---- 4p) plugins 数组幂等合并（Req: F423：显式注册＋两档模型 options 回填）。
+#      按 package 值匹配：已存在→零改动（用户定制不被 stomp）；字符串项容忍
+#      （isinstance(p,dict) 判存在，不识别不触碰）。write_text 原地写——文件是
+#      dotfiles 软链，禁 tempfile+os.replace 换链。argv 驱动，可抽她对 /tmp fixture 干跑。
+python3 - "$OC_DIR/opencode.json" "$PLUGIN_DIR" <<'PY'
+import json, sys
+from pathlib import Path
+p, plugin_dir = Path(sys.argv[1]), sys.argv[2]
+cfg = {}
+if p.exists():
+    try:
+        cfg = json.loads(p.read_text(encoding="utf-8"))
+    except ValueError:
+        sys.exit(f"install: {p} 非法 JSON——拒改，请手修后重试")
+if not isinstance(cfg, dict):
+    sys.exit(f"install: {p} 顶层须为 JSON 对象——拒改")
+plugins = cfg.setdefault("plugins", [])
+if not isinstance(plugins, list):
+    sys.exit(f"install: {p} plugins 段须为数组——拒改，请手修后重试")
+if not any(isinstance(e, dict) and e.get("package") == plugin_dir for e in plugins):
+    plugins.append({
+        "package": plugin_dir,
+        "options": {"model": {
+            "default": "zai-coding-plan/glm-5.3-flash",
+            "complex": "zai-coding-plan/glm-5.3",
+        }},
+    })
+p.write_text(json.dumps(cfg, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+PY
 
 # ---- 4a) skills 复制（主会话编排剧本；纯 md 整目录拷，同值覆写＝幂等）----
 mkdir -p "$OC_DIR/skills"

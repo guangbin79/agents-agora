@@ -99,7 +99,7 @@ def run_checks(p, now=None):
     for src, dep, excludes in [
         (os.path.join(p.src, "agorad"), os.path.join(p.home, ".agora/agorad"),
          ["-x", "__pycache__", "-x", "PAYLOAD_VERSION"]),
-        (os.path.join(p.src, "agora-plugin"), os.path.join(os.path.expanduser("~"), ".config/opencode/plugins/agora"),
+        (os.path.join(p.src, "agora-plugin"), os.path.join(os.path.expanduser("~"), ".config/opencode/agora-plugin"),
          ["-x", "__pycache__", "-x", "*.test.ts", "-x", "tests"]),
         (os.path.join(p.src, "agora"), p.agora_cli, []),
     ]:

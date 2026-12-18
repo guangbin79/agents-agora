@@ -131,18 +131,26 @@ a = cfg["mcp"]["agora"]
 assert a["type"] == "local", a
 assert a["command"][1] == sys.argv[2], a' "$OCJ" "$REPO/agora_mcp.py"
 
-chk "插件复制 index.ts (Req: F1)" cmp -s "$REPO/agora-plugin/index.ts" "$H1/.config/opencode/plugins/agora/index.ts"
-chk "插件复制 core/lift.ts (Req: F176)"  cmp -s "$REPO/agora-plugin/core/lift.ts"  "$H1/.config/opencode/plugins/agora/core/lift.ts"
-chk "插件复制 core/hook/cred/inject/envPath/audit (Req: F176)" bash -c '
-for f in hook cred inject envPath audit; do
-  cmp -s "$1/agora-plugin/core/$f.ts" "$2/plugins/agora/core/$f.ts" || exit 1
+chk "插件复制 index.ts (Req: F1)" cmp -s "$REPO/agora-plugin/index.ts" "$H1/.config/opencode/agora-plugin/index.ts"
+chk "插件复制 core/lift.ts (Req: F176)"  cmp -s "$REPO/agora-plugin/core/lift.ts"  "$H1/.config/opencode/agora-plugin/core/lift.ts"
+chk "插件复制 core/hook/cred/inject/envPath/audit/model (Req: F176/F423)" bash -c '
+for f in hook cred inject envPath audit model; do
+  cmp -s "$1/agora-plugin/core/$f.ts" "$2/agora-plugin/core/$f.ts" || exit 1
 done' _ "$REPO" "$H1/.config/opencode"
-chk "旧平铺件随重装收敛（Req: F176）" bash -c '
+chk "plugins 数组注册本插件＋两档 model options (Req: F423)" python3 -c '
+import json, sys
+cfg = json.load(open(sys.argv[1]))
+es = [e for e in cfg.get("plugins", []) if isinstance(e, dict) and e.get("package") == sys.argv[2]]
+assert len(es) == 1, cfg.get("plugins")
+assert es[0]["options"]["model"]["default"] == "zai-coding-plan/glm-5.3-flash", es[0]
+assert es[0]["options"]["model"]["complex"] == "zai-coding-plan/glm-5.3", es[0]' "$OCJ" "$H1/.config/opencode/agora-plugin"
+chk "旧自动发现目录已迁出（Req: F423）" bash -c '[ ! -e "$1/plugins/agora" ]' _ "$H1/.config/opencode"
+chk "旧平铺件随重装收敛（Req: F176/F423 旧目录整体抹除）" bash -c '
 for f in cred envPath hook inject lift; do
   [ ! -e "$1/plugins/agora/$f.ts" ] || exit 1
 done' _ "$H1/.config/opencode"
 chk "测试件不随装（无 *.test.ts）(Req: F1)" bash -c '
-[[ -z "$(find "$1/plugins/agora" -name "*.test.ts")" ]]' _ "$H1/.config/opencode"
+[[ -z "$(find "$1/agora-plugin" -name "*.test.ts")" ]]' _ "$H1/.config/opencode"
 
 chk "skills 复制 dispatch＋ops (Req: F12)" bash -c '
 for s in agora-dispatch agora-ops; do
@@ -278,7 +286,7 @@ for f in index scope; do  # 顶层接线层＋scope（wheel 数据面同清单�
   cp "$REPO/agora-plugin/$f.ts" "$PKGROOT/agora-plugin/"
 done
 mkdir -p "$PKGROOT/agora-plugin/core"  # Req: F176 判定核心子目录（含 audit）
-for f in audit cred envPath hook inject lift; do
+for f in audit cred envPath hook inject lift model; do
   cp "$REPO/agora-plugin/core/$f.ts" "$PKGROOT/agora-plugin/core/"
 done
 cp "$REPO/skills/agora-dispatch/SKILL.md" "$PKGROOT/skills/agora-dispatch/"
@@ -291,8 +299,8 @@ out5=$(env -u AGORA_PORT -u AGORA_OC_URL -u AGORA_OC_PASSWORD HOME="$H5" AGORA_H
        PATH="$SHIM:$BIN5:$PATH" bash "$PKGROOT/install.sh" 2>&1)
 rc5=$?
 chk "pkg 模式 install 退出 0 (Req: F31)" [ "$rc5" -eq 0 ]
-chk "pkg: 8 个非测试 ts 落插件目录且无测试件 (Req: F176)" bash -c '
-[ "$(find "$1/plugins/agora" -name "*.ts" | wc -l)" -eq 8 ] && [[ -z "$(find "$1/plugins/agora" -name "*.test.ts")" ]]' _ "$H5/.config/opencode"
+chk "pkg: 9 个非测试 ts 落插件目录且无测试件 (Req: F176/F423)" bash -c '
+[ "$(find "$1/agora-plugin" -name "*.ts" | wc -l)" -eq 9 ] && [[ -z "$(find "$1/agora-plugin" -name "*.test.ts")" ]]' _ "$H5/.config/opencode"
 chk "pkg: skills 两剧本在位 (Req: F31)" bash -c '
 for s in agora-dispatch agora-ops; do
   cmp -s "$1/skills/$s/SKILL.md" "$2/skills/$s/SKILL.md" || exit 1

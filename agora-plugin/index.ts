@@ -12,6 +12,7 @@
 import { onShellCreate, type ShellCreatePayload } from "./core/envPath";
 import { getCredential, peekCredentialRole, pullCredential, readRootToken, type PullResult } from "./core/cred";
 import { onInject } from "./core/inject";
+import { normalizeModelOptions, resolveModelFill } from "./core/model";
 import {
   AGORAD_TIMEOUT_MS, agoradUrl, ensureOnce, resetLift, LIFT_RECOVER, type LiftResult,
 } from "./core/lift";
@@ -45,6 +46,8 @@ export interface OcCtx {
   shell?: {
     hook(name: "create.before", fn: (ev: ShellCreatePayload) => void | Promise<void>): void;
   };
+  /** 本插件 entry 的 options（opencode.json plugins 数组项）；旧运行时缺省。 */
+  options?: { model?: unknown };
 }
 
 let enforceOverride: boolean | null = null; // 测试/特殊接线显式旗；生产置 null 走服务持旗拉取
@@ -75,6 +78,9 @@ async function pullEnforce(): Promise<boolean> {
 export default {
   id: "agora",
   setup(ctx: OcCtx): void {
+    // Req: F423 建单模型两档回填：捕获本插件 entry 的 options.model 两档——
+    // 旧运行时无 options→undefined→normalize null→零行为差。
+    const modelOpts = normalizeModelOptions(ctx.options?.model);
     ctx.session.hook("prompt", async (event) => {
       onInject({ sessionID: event.sessionID, text: event.prompt?.text ?? "" });
     });
@@ -171,6 +177,11 @@ export default {
         if (token) {
           input._token = token;
           input._sid = event.sessionID;
+        }
+        // Req: F423 建单模型两档回填：改 input 直达 MCP 服务端（附牌同款通道）——
+        // role 取缓存，空窗回落直读 Map 的原始查询（F300 同口径）；恒 false 不动。
+        if (event.tool === "agora_task_create") {
+          resolveModelFill(input, cred?.role ?? peekCredentialRole(event.sessionID), modelOpts);
         }
       }
       let hint = shouldBlock(event.tool, target, cwd, cred, on, pull?.reason ?? null);

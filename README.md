@@ -280,11 +280,12 @@ Honest by design — what's machine-checked vs what's trusted:
 If you installed from PyPI, run `pipx uninstall agents-agora` first; the residue below applies to both install routes.
 
 ```bash
-rm -rf ~/.config/opencode/plugins/agora ~/.config/opencode/skills/agora-dispatch \
+rm -rf ~/.config/opencode/agora-plugin ~/.config/opencode/skills/agora-dispatch \
        ~/.config/opencode/skills/agora-dispatch-gate \
        ~/.config/opencode/skills/agora-ops ~/.local/bin/agora ~/.local/bin/agora-board \
        ~/.agents-agora-plaza ~/.agora-home
-# then remove the "agora" entry from the mcp section of ~/.config/opencode/opencode.json
+# then remove the "agora" entry from the mcp section and the agora-plugin entry from
+# the plugins array of ~/.config/opencode/opencode.json
 ```
 
 (`~/.agents-agora-plaza` is the default `AGORA_HOME` — if you configured a custom one, remove that directory instead.)
