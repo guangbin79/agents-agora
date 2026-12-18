@@ -342,6 +342,7 @@ v2 全新开发，无数据迁移：任务状态从零开始。`~/plaza` wiki �
 - F423 opencode 插件建单模型两档配置回填（daemon 零改动）（2026-12-18） → entries/F423.md
 - F424 同仓独立任务一回合并行派发纪律（纯文档）（2026-12-18） → entries/F424.md
 - F425 插件 options 自读面（v2.6.3 运行时适配）（2026-12-18） → entries/F425.md
+- F426 插件装载布局回摆发现目录（2026-12-18） → entries/F426.md
 - F427 锚族拒收文案可诊断化（实测锚值附言）（2026-12-18） → entries/F427.md
 - ag-1488c5 审批 outcome 回流闭环——派发方代执行写回 pending→executed＋登记方回流（2026-12-08，HXNativeApp 三案三现） → entries/ag-1488c5.md
 - ag-419ad3 board_tui 桶归属口径对齐服务端——失败桶漂移修复（2026-11-30） → entries/ag-419ad3.md
