@@ -1880,8 +1880,8 @@ def load_messages():
 
 
 def _briefing4(client):
-    """client_v4.briefing() 组合（tasks/plans/messages/system 四查询首屏）
-    经 _lift 投影。"""
+    """client_v4.briefing() 组合（tasks 逐页收齐＋plans/messages/system
+    首屏，F440）经 _lift 投影。"""
     try:
         return client.briefing()
     except _v4()[2] as e:
@@ -2100,15 +2100,18 @@ def _num(v):
 
 
 def briefing_model(sids, days, now):
-    """简报数据模型（F400 v4 读模型单源）：client_v4.briefing()（tasks/system
-    首屏）＋ message.list（处置/升级面，显式单页上限 50）＋ doctor() 判读
-    （classification 服务端单源）；编排单进度仍直读本地 wiki（离线）。分区
-    设计 §5.7：处置（未应答＋顺序违背＋24h 升级）→ 在飞行 → 编排单进度 →
-    终态计数。
-    shortcut: tasks 取首屏（v4 Briefing 契约缺省 20 行）；最近合并序以
-    updated_at_ms 代交付序（v4 无 delivered_at 键）——when: 首屏不够用或
-    交付序漂移成误读，再上分页/明细面。视角 sid（ses_*）经 session.list
-    反查成 principal_id（pr-*）再比对——两 id 域不相交（ocr 轮1 #1/#2）。
+    """简报数据模型（F400 v4 读模型单源）：client_v4.briefing()（tasks
+    逐页收齐＋system 首屏，F440）＋ message.list（处置/升级面，显式单页
+    上限 50）＋ doctor() 判读（classification 服务端单源）；编排单进度仍
+    直读本地 wiki（离线）。分区设计 §5.7：处置（未应答＋顺序违背＋24h
+    升级）→ 在飞行 → 编排单进度 → 终态计数。
+    shortcut: 最近合并序以 updated_at_ms 代交付序（v4 无 delivered_at
+    键）——when: 交付序漂移成误读，再上明细面。tasks 首屏口径已退役
+    （F440：2026-12-18 事故，6 张新单把 08:46 在飞单挤出前 20 行，在飞
+    5→3；首屏不是对等，经验库 20261216-080517-70cd）——briefing() 收齐
+    每页，渲染仍 10 行顶＋「另有 N 个未列」可见截断。视角 sid（ses_*）
+    经 session.list 反查成 principal_id（pr-*）再比对——两 id 域不相交
+    （ocr 轮1 #1/#2）。
     """
     try:
         client = _client()
@@ -2229,7 +2232,7 @@ def render_briefing(m, full=False):
     lines.append(f"在飞 ({len(m['inflight'])}) · 本池活动 {m['pool_active']}")
     for i, r in enumerate(m["inflight"]):
         if not full and i >= 10:
-            lines.append(f"  …另有 {len(m['inflight']) - i} 个在飞，加 --full 查看全量")
+            lines.append(f"  …另有 {len(m['inflight']) - i} 个未列，加 --full 查看全量")
             break
         cells = ["  " * (1 + r["depth"]) + r["tid"], r["state"]]
         if r["cls"]:

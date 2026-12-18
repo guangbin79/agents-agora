@@ -217,9 +217,12 @@ class ClientV4:
         return self.call("task", "list", {"view": "board"})["result"]
 
     def briefing(self):
-        """镜像 read_model.Briefing.compose 键集：tasks/plans/messages/
-        system 直取各查询首屏，零客户端加工。"""
-        return {"tasks": self.call("task", "list", {})["result"],
+        """镜像 read_model.Briefing.compose 键集：tasks 逐页收齐（禁静默
+        截断，Req: F440——首屏不是对等，在飞/处置不算首页账；doctor 同
+        款），plans/messages/system 直取首屏，零其余客户端加工。"""
+        return {"tasks": {"items": self.all_pages("task", "list",
+                                                  {"limit": 50}),
+                          "next_page_token": None},
                 "plans": self.call("plan", "list", {})["result"],
                 "messages": self.call("message", "list", {})["result"],
                 "system": self.call("system", "status", {})["result"]}
