@@ -17,6 +17,7 @@ import os
 import queue
 import subprocess
 import sys
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -311,6 +312,41 @@ class TestDshAdapter(unittest.TestCase):
                 self.dsh.create(str(self.env_dir), "boot")
         self.assertIn("pidfile", str(cm.exception))
         self.assertIsNotNone(self._proc().poll())  # 无孤儿（即收口）
+
+    def test_create_serializes_same_env_spawn(self):  # OCR R2 [3]
+        """spawn 临界区串行锚：并发车道 B 的复核必落在 A 落账之后
+        （丢锁即双 worker TOCTOU 复开——本锚防回潮）。"""
+        entered, proceed = threading.Event(), threading.Event()
+        order = []
+
+        def spawn(argv, **kw):
+            order.append("enter")
+            entered.set()
+            self.assertTrue(proceed.wait(timeout=5))  # A 持临界区
+            order.append("exit")
+            proc = _FakeProc(argv, **kw)
+            self.proc_holder["proc"] = proc
+            return proc
+
+        self.dsh._spawn = spawn
+        results = queue.Queue()
+
+        def run():
+            results.put(self.dsh.create(str(self.env_dir), "boot"))
+
+        t = threading.Thread(target=run, daemon=True)
+        t.start()
+        self.assertTrue(entered.wait(timeout=5))  # A 入临界区（spawn 中）
+        t2 = threading.Thread(target=run, daemon=True)
+        t2.start()
+        self.assertTrue(proceed.wait(timeout=0.3) is False)  # B 未入——锁住
+        self.assertEqual(order, ["enter"])  # B 复核在 A 落账前不得进 spawn
+        proceed.set()
+        sid_a, sid_b = results.get(timeout=5), results.get(timeout=5)
+        t.join(timeout=5)
+        t2.join(timeout=5)
+        self.assertNotEqual(sid_a, sid_b)
+        self.assertEqual(order, ["enter", "exit", "enter", "exit"])
 
     def test_create_waits_initialize_receipt_before_prompt(self):
         """RC 实证口径：prompt 先于 initialize 应答＝协议拒（竞发被

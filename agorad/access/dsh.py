@@ -211,10 +211,11 @@ def _kill_group(pid):
         try:
             fn(pid, signal.SIGKILL)
         except ProcessLookupError:
-            return True
+            if fn is os.killpg:
+                continue  # 组空≠目标亡（pgid≠pid 异形）——落单杀复核
+            return not _pid_exists(pid)
         except (PermissionError, OSError):
             continue
-        break
     time.sleep(0.1)
     return not _pid_exists(pid) and not denied
 
@@ -306,18 +307,16 @@ def _terminate_proc(proc):
 # ---- 同 env spawn 串行锁（OCR 环 TOCTOU 修复）：refuse 复核→spawn→
 # pidfile 落账的临界区 per env 串行——并发车道（HTTP 派发线程×health
 # tick 重派）双双过复核的窗即同 env 双 worker；ex-docker --name 硬冲突
-# 的原子拒斥由锁恢复（跨进程双 daemon 不在本锁域——同 docker 面同域）。 ----
-_SPAWN_LOCKS = {}
-_SPAWN_LOCKS_GUARD = threading.Lock()
+# 的原子拒斥由锁恢复（跨进程双 daemon 不在本锁域——同 docker 面同域）。
+# 有界条带池（OCR 环 R2 [2]）：per-env 建锁无淘汰＝长驻 daemon 逐任务
+# 累计；64 条带同 env 恒同带（互斥保持）、跨 env 概率并串（无害）。 ----
+_SPAWN_STRIPE_N = 64
+_SPAWN_LOCKS = [threading.Lock() for _ in range(_SPAWN_STRIPE_N)]
 
 
 def _spawn_lock(kind, env_dir):
-    key = (kind, env_digest(env_dir))
-    with _SPAWN_LOCKS_GUARD:
-        lock = _SPAWN_LOCKS.get(key)
-        if lock is None:
-            lock = _SPAWN_LOCKS[key] = threading.Lock()
-        return lock
+    digest = env_digest(env_dir) + kind
+    return _SPAWN_LOCKS[int(digest[:8], 16) % _SPAWN_STRIPE_N]
 
 
 class DshUnavailable(Exception):
