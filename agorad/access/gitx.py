@@ -1113,6 +1113,13 @@ class Gitx:
         return self._git(["rev-parse", f"refs/heads/{branch}" if branch else "HEAD"],
                          cwd=repo_dir).stdout.strip()
 
+    def rev_parse_verify(self, repo_dir: str, raw: str) -> str | None:
+        """锚原文 sha 解析（Req: F427 代修，ag-1aaccc——851bf4c _anchor_diag 自起
+        git 子进程撞 F147 分层守卫；业务 git 归本缝注入）。可解析＝stdout 去尾空白
+        （与原 subprocess.run 形逐字同语义，含空 stdout 边），不可解析＝None。"""
+        r = self._git(["rev-parse", "--verify", raw], cwd=repo_dir, check=False)
+        return r.stdout.strip() if r.returncode == 0 else None
+
     def check_branch(self, repo_dir: str, branch: str) -> None:
         """信任边界校验：引用名语法（防 - 开头选项注入）＋分支存在（防裸 SHA detached 丢提交）。"""
         self._git(["check-ref-format", "--branch", branch], cwd=repo_dir)

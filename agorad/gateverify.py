@@ -699,10 +699,8 @@ class GateVerifyService:
                     continue
                 raw = p.read_text(encoding="utf-8", errors="replace").strip()
                 if self._SHA_RE.fullmatch(raw):
-                    rr = subprocess.run(["git", "rev-parse", "--verify", raw],
-                                        cwd=str(env_dir), capture_output=True,
-                                        text=True)
-                    resolved = rr.stdout.strip() if rr.returncode == 0 else "不可解析"
+                    resolved = self._gitx.rev_parse_verify(env_dir, raw)
+                    resolved = resolved if resolved is not None else "不可解析"
                 else:
                     resolved = "非 sha 形"
                 shown = raw if len(raw) <= 48 else raw[:45] + "..."

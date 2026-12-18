@@ -145,6 +145,16 @@ class TestAccessGitx(unittest.TestCase):
         env = self.gx.build_env(self.repo, "gt-f2a")  # env 头＝主干头（无任务提交）
         self.assertEqual(self.gx.merge_ff(env, str(self.repo)), "ok")  # 幂等续走集成 verify
 
+    def test_rev_parse_verify_resolves_and_rejects(self):  # Req: F427 代修（ag-1aaccc）
+        # 锚原文解析缝：可解析＝sha 去尾空白；垃圾/对象不存在＝None（_anchor_diag
+        # 映射「不可解析」）；--verify 挡 - 前缀选项样垃圾不进参数位语义同原直起形
+        sha = self._head(self.repo)
+        self.assertEqual(self.gx.rev_parse_verify(str(self.repo), sha), sha)
+        self.assertEqual(self.gx.rev_parse_verify(str(self.repo), sha[:7]), sha)
+        self.assertIsNone(self.gx.rev_parse_verify(str(self.repo), "deadbeef99"))
+        self.assertIsNone(self.gx.rev_parse_verify(str(self.repo), "--help"))
+        self.assertIsNone(self.gx.rev_parse_verify(str(self.repo), ""))
+
     def test_merge_ff_ancestor_probe_env_failure_raises_not_nonff(self):  # Req: F29
         class BoomGitx(Gitx):  # merge-base 自身病（rc=128 对象损坏类）宁抛不伪装 non-ff
             def _git(self, args, cwd, check=True):
