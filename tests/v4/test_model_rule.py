@@ -124,9 +124,19 @@ class TestLoaderAndResolve(unittest.TestCase):  # A2＋坏文件 fail-fast
         self.assertIsNot(rule, DEFAULT_RULE)  # 深拷贝：改写不污染常量
         self.home.path.joinpath(".agora").mkdir(exist_ok=True)
         p = self.home.path.joinpath(".agora", "model-rule.json")
-        for bad in ("{not json", '{"selection": "x"}', '{"selection": {}}'):
+        sel = json.loads(json.dumps(DEFAULT_RULE))["selection"]
+        no_oc = {"selection": {"dsh": sel["dsh"]}, "providers": {}}
+        no_complex = {"selection": {"opencode": sel["opencode"].copy(),
+                                    "dsh": sel["dsh"]},
+                      "providers": {}}
+        del no_complex["selection"]["opencode"]["complex"]
+        bad_shape = json.loads(json.dumps(DEFAULT_RULE))
+        bad_shape["selection"]["opencode"]["default"] = "no-slash"
+        for bad in ("{not json", '{"selection": "x"}', '{"selection": {}}',
+                    json.dumps(no_oc), json.dumps(no_complex),
+                    json.dumps(bad_shape)):
             p.write_text(bad, encoding="utf-8")
-            with self.assertRaises(ValueError):  # 坏文件 fail-fast
+            with self.assertRaises(ValueError):  # 坏文件 fail-fast（F-1 轮）
                 load(self.home.path)
 
     def test_resolve_shared_function(self):
@@ -201,12 +211,14 @@ class TestDispatchAndRecovery(_Base):  # A1：首派与重派落定缺省档
 class _Face:
     """oc 鸭子面：models() 可桩化（A3 可用名单面）。"""
 
-    def __init__(self, models=None):
+    def __init__(self, models="list"):
         self._models = models
 
     def models(self):
         if self._models is None:
             raise OcUnavailable("unreachable")
+        if self._models == "drift":  # B-F2 形状漂移替身
+            raise AttributeError("'str' object has no attribute 'get'")
         return self._models
 
 
@@ -242,8 +254,10 @@ class TestComposeAndStatus(_Base):  # 组装根装载＋system.status 报出面�
             json.dumps(rule), encoding="utf-8")
         self.assertEqual(self.stack().model_rule["selection"]["opencode"]
                          ["default"], "new/prov")
-        # oc 不可达＝缺供禁伪造
+        # oc 不可达/形状漂移＝缺供禁伪造（F-2 轮：捕获宽度放宽）
         self.assertIsNone(self.stack(_Face(None)).system_service
+                          .status()["models"])
+        self.assertIsNone(self.stack(_Face("drift")).system_service
                           .status()["models"])
 
     def test_provider_raw_still_wins(self):

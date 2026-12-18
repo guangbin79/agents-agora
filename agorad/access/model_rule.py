@@ -10,15 +10,18 @@ $AGORA_HOME/.agora/model-rule.json：操作者的规则文件，daemon 只读、
   容器，名片记键名不记值）。
 
 缺文件＝全按代码现值（DEFAULT_RULE 深拷贝）工作（A2）；坏文件装载即
-raise ValueError（组装根 fail-fast，同 AGORA_GATE_MAX_CONCURRENT 旋钮
-口径——静默回落会让操作者改了不生效还不自知）。resolve()＝落定共享
-小函数（dispatch/recovery 两参数工厂共用，A1）：任务显式带 model 原样
-透传；未带且宿主为 opencode（缺省宿主）＝规则缺省档；容器宿主与未
-装配（rule None）零改动＝现值行为。规则全录 docs/reqs/entries/F432.md。
+raise ValueError（坏 JSON/形状）、OSError 族（权限/目录位）照抛——组装
+根 fail-fast，同 AGORA_GATE_MAX_CONCURRENT 旋钮口径（main.py 两族都收
+口 rc=2 干净报因）——静默回落会让操作者改了不生效还不自知。resolve()＝
+落定共享小函数（dispatch/recovery 两参数工厂共用，A1）：任务显式带
+model 原样透传；未带且宿主为 opencode（缺省宿主）＝规则缺省档；容器
+宿主与未装配（rule None）零改动＝现值行为。规则全录
+docs/reqs/entries/F432.md。
 """
 import copy
 import json
 import os
+import re
 
 __all__ = ["DEFAULT_RULE", "load", "resolve", "rule_path"]
 
@@ -59,19 +62,30 @@ def rule_path(home) -> str:
     return os.path.join(os.fspath(home), RULE_REL)
 
 
+_MODEL_SHAPE = re.compile(r"[^/]+/[^/]+")
+
+
 def _validate(data):
-    """形状闸：两块在位、缺省档非空 str、名片为对象。坏形 ValueError。"""
+    """形状闸：两块在位、opencode 档必在（default＋complex）、各缺省档
+    呈 provider/model 形（消费端 resolve/oc._prompt_body 的不变量在装载
+    期兑现——F-1 评审轮）。坏形 ValueError（OSError 族照抛：main.py
+    rc=2 收口两族）。"""
     if not isinstance(data, dict):
         raise ValueError("model-rule.json 顶层须为 JSON 对象")  # noqa: TRY004
     sel = data.get("selection")
     if not isinstance(sel, dict) or not sel:
         raise ValueError("model-rule.json 缺 selection〔用哪个〕块")
+    if not isinstance(sel.get("opencode"), dict):
+        raise ValueError(  # noqa: TRY004
+            "model-rule.json selection.opencode 缺失（resolve 消费不变量）")
     for host, item in sel.items():
-        if not isinstance(item, dict) or not isinstance(item.get("default"),
-                                                        str) \
-                or not item["default"]:
-            raise ValueError(
-                f"model-rule.json selection.{host}.default 须非空 str")
+        keys = ("default", "complex") if host == "opencode" else ("default",)
+        for key in keys:
+            value = item.get(key) if isinstance(item, dict) else None
+            if not isinstance(value, str) or not _MODEL_SHAPE.fullmatch(value):
+                raise ValueError(
+                    f"model-rule.json selection.{host}.{key} 须非空"
+                    f" provider/model 形 str（收到 {value!r}）")
     prov = data.get("providers")
     if not isinstance(prov, dict):
         raise ValueError("model-rule.json 缺 providers〔供应商名片〕块")  # noqa: TRY004

@@ -56,7 +56,6 @@ from agorad.access.effect_runner import (
 from agorad.access.env_reclaim import EnvReclaimer  # Req: F410 终态回收
 from agorad.access.gate_resources import GateResources
 from agorad.access.model_rule import load as load_model_rule  # Req: F432
-from agorad.access.oc import OcUnavailable  # Req: F432 可用名单缺供面
 from agorad.access.pi import Pi, PiUnavailable  # Req: F411 容器宿主面
 from agorad.application.approval import ApprovalService
 from agorad.application.artifact import ArtifactService
@@ -586,14 +585,15 @@ class V4Stack:
 
     def _models_available(self):
         """Req: F432 可用名单（system.status models 缺供位）：oc 缺席、
-        无 models 面、不可达（OcUnavailable）＝None 缺供禁伪造，不合成
-        空表——桩 face 缺面同款缺供（鸭子面能力缺位＝取不到）。"""
+        无 models 面、任何取败（OcUnavailable/形状漂移 AttributeError 等
+        ——F56 实证 oc 端点形状漂移史）＝None 缺供禁伪造，不合成空表；
+        缺陷面在本方新接的读面捕获宽度，oc.models() 自身加固另行单。"""
         fn = getattr(self.oc, "models", None) if self.oc is not None else None
         if not callable(fn):
             return None
         try:
             return fn()
-        except OcUnavailable:
+        except Exception:  # noqa: BLE001 —— 取败＝缺供（读面禁 500）
             return None
 
     def health_tick(self) -> dict:
