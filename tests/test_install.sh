@@ -445,6 +445,19 @@ env -u AGORA_PORT -u AGORA_OC_URL -u AGORA_OC_PASSWORD HOME="$H5" AGORA_HOME="$A
   PATH="$SHIM:$BIN5:$PATH" bash "$PKGROOT/install.sh" >/dev/null 2>&1 || bad "pkg 二装退出 0 (Req: F31)"
 chk "pkg: repo 残留形态链接被收敛（round-2 B 册回归锚）" bash -c '[ ! -L "$1" ]' _ "$H5/.local/bin/agora-board"
 
+# ---------- F432 反路径（ocr 轮2）：坏注入→fail 报因＋终名零落盘＋tmp 残留收敛（锁 tmp+mv 原子语义）----
+A5B="$FIX/plaza-badimport"; H5B="$FIX/home-badimport"; EMPTY5="$FIX/empty-agorad-src"
+mkdir -p "$A5B" "$H5B" "$EMPTY5"
+out5b=$(cd "$FIX" && env -u AGORA_PORT -u AGORA_OC_URL -u AGORA_OC_PASSWORD HOME="$H5B" AGORA_HOME="$A5B" \
+        AGORA_PKG_ROOT="$PKGROOT" AGORA_AGORAD_SRC="$EMPTY5" \
+        PATH="$SHIM:$BIN5:$PATH" bash "$PKGROOT/install.sh" 2>&1)  # cwd 移出仓：python3 -c 的 sys.path 含 cwd，cwd=REPO 会从仓导入 agorad 绕过坏注入守卫
+rc5b=$?
+chk "pkg 坏注入 install 非零退出 (Req: F432)" [ "$rc5b" -ne 0 ]
+chk "pkg 坏注入报因含 model-rule（actionable 不裸 traceback）" bash -c '[[ "$1" == *"model-rule.json 种子生成失败"* ]]' _ "$out5b"
+chk "pkg 坏注入终名零落盘＋tmp 残留收敛（原子语义不半写）" bash -c '
+shopt -s nullglob; f=("$1"/.agora/model-rule.json*)
+[ ${#f[@]} -eq 0 ]' _ "$A5B"
+
 # ---------- 哨兵（Req: F413）：真机单元状态快照——本脚本外层用裸 systemctl（夹具只在 run_install 内前缀 shim，外层 PATH 未动）；
 # 存 shell 变量（teardown 会删夹具目录）；systemctl 不可用或单元文件缺席如实记录，汇总前断言前后全等 ----
 sent_unit_state() {
