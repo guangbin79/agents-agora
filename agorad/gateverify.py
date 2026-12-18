@@ -523,7 +523,7 @@ class GateVerifyService:
                                      ".review-base 链根"
                                      "缺失——F111 双件齐全才算在锚）——跑评审环"
                                      "重建锚（==HEAD 且评审环绿）后重新 "
-                                     "post(done, commit)")
+                                     f"post(done, commit){self._anchor_diag(t.env_dir)}")
         if a is not None:
             if a.get("head") != c:
                 return self._deny_anchor(tid, "anchor", f"任务 {tid} 合并前置"
@@ -675,6 +675,41 @@ class GateVerifyService:
             if r.get("state") == "blocked":
                 self._quality_blocked(tid, f"任务 {tid} 受理连败 blocked")
         return self._deny(tid, code, message)
+
+    _SHA_RE = re.compile(r"[0-9a-fA-F]{4,40}")  # anchors._SHA_RE 同口径（服务层禁 import access）
+
+    def _anchor_diag(self, env_dir):
+        """锚拒收实测值快照（ag-f75f57 实证：缺失/落后/链根坏三失败因坍缩成
+        一条通用文案，worker 无法分辨便原样盲试→连败 3 blocked）——best-effort
+        只读，任何异常静默降级为空串（诊断增益，不替代拒收语义）。HEAD 走注入
+        _gitx 缝；锚原文是 worker 自写申报面（F114），非 sha 形（含 - 前缀选项样
+        垃圾）一律不进 git 参数位——sha 正则全匹配后才 rev-parse --verify。"""
+        try:
+            loop = pathlib.Path(env_dir) / ".review-loop"
+            try:
+                head = self._gitx.head(env_dir)
+            except RuntimeError:
+                head = ""
+            parts = [f"HEAD={head or '?'}"]
+            for label, name in ((".last-reviewed", "last-reviewed"),
+                                (".review-base", "review-base")):
+                p = loop / f".{name}"
+                if not p.is_file():
+                    parts.append(f"{label}=缺失")
+                    continue
+                raw = p.read_text(encoding="utf-8", errors="replace").strip()
+                if self._SHA_RE.fullmatch(raw):
+                    rr = subprocess.run(["git", "rev-parse", "--verify", raw],
+                                        cwd=str(env_dir), capture_output=True,
+                                        text=True)
+                    resolved = rr.stdout.strip() if rr.returncode == 0 else "不可解析"
+                else:
+                    resolved = "非 sha 形"
+                shown = raw if len(raw) <= 48 else raw[:45] + "..."
+                parts.append(f"{label}={shown!r}→{resolved}")
+            return "；实测 " + "，".join(parts)
+        except Exception:
+            return ""
 
     # ---- 门体（上篇：探针→env verify→门审/锚复验→集成复跑） ----
 
@@ -1144,7 +1179,7 @@ class GateVerifyService:
                 "未绿/链根漂移（F111：.review-loop/.review-base ≠ 任务起点）"
                 "——重建锚（.last-reviewed ==HEAD 且评审环绿且 "
                 ".review-loop/.review-base == 任务"
-                "起点）后重新 post(done, commit)",
+                f"起点）后重新 post(done, commit){self._anchor_diag(env)}",
                 reason="锚缺失/落后/未绿/链根漂移")
             return "reopened"
         return None
