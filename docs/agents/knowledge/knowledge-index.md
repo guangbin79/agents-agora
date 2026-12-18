@@ -1,7 +1,7 @@
 # opencode-agora 项目知识索引
 
 > 2026-10-27 首次归档（三天全弧：需求→设计→三计划→实装→狗粮）
-> Last updated: 2026-12-17（P4B-9c Req: F410：env 身份稳定与终态回收——recorded_env 复用优先读面＋remove_env 非幂等的 probe-first 回收＋校验闸四查（leaf 命名/parent 同级/非符号链接/非主检出，四查全有测试钉）＋在飞期 fail-closed 语义边界，见 modules/session-lifecycle.md §6）
+> Last updated: 2026-12-18（F437 ingest：纯文档单 ocr 零判别坑，见「关键模式」末条）
 
 ## 架构决策
 
@@ -72,6 +72,7 @@
 - **e2e 裸拉 MCP 必沙箱 HOME**（20261112-081929-95c0）：直拉 agora_mcp.py 只覆写 AGORA_HOME 不够——write_pointer 仍写宿主 ~/.agora-home；子进程 env 必同时覆写 HOME，红跑后核对/恢复宿主指针
 - **AGORAD_SCRIPT 毒丸逐字契约**（F230 ocr 环实证，2026-11-30）：env 脚本值须逐字生效——/dev/null＝dsh/pi worker 隔离面防拉真 agorad 毒丸（F182，dsh-shim/run-worker.sh:46、pi-shim/run-pi-worker.sh:73）、不存在路径＝e2e 拒拉（t2/t3）；解析序对 env 候选加 is_file 类存在性过滤会击穿毒丸（/dev/null 非 regular file 被弃→回退真脚本）；lift 失败须 stderr 留诊断防最终报因只含连接层而丢 lift 因
 - **聚合计数与逐条过滤必须同源单点**（ag-419ad3，2026-11-30）：board_tui 计数行取服务端 buckets、桶视图过滤走本地 _bucket，两套口径漂移——服务端"失败"＝blocked＋delivery.status=failed（adapter.buckets），本地把 blocked 无条件归"阻塞"，实测 Failed=1 无条目（错显 Blocked 桶，按 3 键空）；修＝_bucket/_domain 改收 task dict 逐支镜像 adapter.buckets（失败沿用 blocked 色）；定式＝凡"计数取 A 面、过滤取 B 面"双路径，改口径必两侧同 diff，行为探针须 base 红（旧签名对 dict 返"在飞"）才有判别力
+- **纯文档单 ocr 零判别**（F437，2026-12-18，ag-d7185c2b77e3）：ocr review 对全 .md diff 整单 skipped（逐文件 unsupported_ext 排除→"no items were selected"、OCR_EXIT=0 假绿）——纯文档/规则文本单的评审环不能指望 ocr，改零共享 LLM 分册（需求符合性逐字比对＋规则语义一致性），评审器可插拔契约见 docs/review-loop.md §3；锚门照常双件不受影响
 
 ## 已知接受面
 
