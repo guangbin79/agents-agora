@@ -1,14 +1,14 @@
-"""dsh worker 北向适配器（Req: F184）——agorad 多 harness 指挥通道。
+"""dsh worker 北向适配器（Req: F184；F428 原生化）——agorad 多 harness 指挥通道。
 
-形态（F181/F182 实证链上的服务侧收口）：create 经 ``docker run -i``
-（run-worker.sh 同形态：host 网络＋宿主 UID＋GLM key 只进进程 env＋
-AGORA_HOME 只读挂载）拉起容器化 dsh worker，容器内跑
-``dsh --profile sdk --patch dsh-shim/cordis.worker.yml``——即 DeepSeek
-Harness SDK 运行时：stdout 专承载 newline-delimited JSON-RPC 2.0 帧，
+形态（F428 裁定：产品执行路径弃 docker）：create 宿主直拉原生进程
+``dsh --profile sdk --patch <payload>/dsh-shim/cordis.worker.host.yml``——即
+DeepSeek Harness SDK 运行时：stdout 专承载 newline-delimited JSON-RPC 2.0 帧，
 本适配器在其 stdin/stdout 上指挥 worker 全生命周期：
 
 - ``initialize{cwd,provider,model}``＝握手；须等应答后才能 prompt（RC
-  实证：竞发直接被「SDK server is not initialized」拒）。
+  实证：竞发直接被「SDK server is not initialized」拒）。cwd＝宿主 env
+  目录（行 env_dir 原样——shim 写闸判定的会话根，与 /cred_for_sid 回流
+  的 envDir 同源字串，serverv3 F428/R1）。
 - ``session/prompt{sessionId,contentBlocks}``＝排一条 user 消息并唤醒
   （followup：idle 起新 turn、busy 排队）；sessionId 由客户端提供（未知
   id 惰性建 agent+session 对），故适配器自造 ``session-<uuid>`` 作为
@@ -24,19 +24,24 @@ inject_silent→同通道落地——SDK 协议 0.2.2-rc.5 无免唤醒输入面
 switch），偏差＝silent 类低频 note digest 以一次 turn 代价落上下文
 （部署注记在 docs/reqs F184 条目）。
 
-写闸/凭据/休眠全在 shim 侧（F182 交付，本模块只消费不改动）：
-dsh-home 每任务独立（``<env>/.dsh-worker-home``，随 env 回收）；
-worker 视角的 env 固定挂载位 /work/task-env（/cred_for_sid 的 env_dir
-按 harness 分流回容器路径，见 httpd/serverv3 接线）。GLM key 只经进程
-env 透传（部署/测试侧供给——agorad 零凭据库接触，禁打印禁落盘）。
-git 面（Req: F187）：任务 env＝linked worktree——spawn 时解析 env/.git
-的 gitdir 指针并把主仓 .git 以同绝对路径 rw 挂载进容器，worker 容器
-内即具完整 git 面（git 普通操作只信 .git 文件指针；注册区 back-pointer
-路径失配无碍 add/commit——moved-worktree 实证）。指针内容不可信（env 是
-worker 可写面）——_gitdir_mount 以注册区回指绑定校验防投毒（毒指针一律
-fail-closed 零挂载）。并发多 worker 同挂主仓 .git＝git 锁机制同宿主并行
-worktree，服务侧 CAS/交付锁兜底（F96/F109）；rw 信任面＝任务页设计裁定
-（oc worker 宿主进程同级能力），破坏性命令风险属既有面注记非本模块防线。
+worker 进程 env：HOME/DSH_HOME＝<env>/.dsh-worker-home（每任务独立、随
+env 回收）；AGORA_HOME 宿主直传；GLM key 只经进程 env 透传（部署/测试
+侧供给——agorad 零凭据库接触，禁打印禁落盘）。进程 cwd＝载荷根（
+host overlay 的 agora-mcp command/cwd 宿主相对解析基，F428/R2）。
+MCP 接线：``dsh-shim/cordis.worker.host.yml``（宿主形态）；既有
+cordis.worker.yml 留作容器夹具参照不删。
+
+git 面（F428 原生形态自然成立）：worker＝宿主进程，任务 env＝linked
+worktree，git 普通操作只信 .git 文件指针——ex-F187 的 .git 挂载面随
+docker 面退役，零代码即达同语义。
+
+PID 持久句柄（Req: F428/R3，ex-F231 容器探针/收割的进程形态化）：
+``<AGORA_HOME>/state/<kind>-worker-<sha256(realpath(env))[:16]>.pid`` 记
+pid＋cmdline 期望形＋starttime；判死/收割前经 /proc 复核 cmdline＋
+starttime 匹配预期 worker 形态，失配＝不杀＋审计（防 PID 投毒
+fail-closed）；create 前残留复核兼防同 env 双 worker（活锁在→拒 spawn
+并报）。tasksvc._confirmed_dead/_harvest_prev_container 的重启后语境
+语义保持（句柄全在盘，探针零内存态）。
 网络故障/进程死亡→DshUnavailable（OcUnavailable 同角色）；死会话
 inject 返回 False 不抛（oc 契约同款）。
 
@@ -50,7 +55,7 @@ import itertools
 import json
 import os
 import pathlib
-import stat
+import signal
 import subprocess
 import threading
 import time
@@ -58,13 +63,12 @@ import uuid
 
 HARNESSES = ("opencode", "dsh", "pi")  # 权威值域在 contracts.HARNESSES（本处仅供
 # 文档注记；路由判定用字面 "dsh"——OCR round2 #15：消双源漂移）
-_DEFAULT_IMAGE = "opencode-agora/f182-dsh-worker:1"
 _DEFAULT_MODEL = "glm-gptload/glm-5.3"
-_INIT_TIMEOUT = 180.0   # 握手：profile 装载＋插件树就绪（含冷启 pnpm workspace）
+_INIT_TIMEOUT = 180.0   # 握手：profile 装载＋插件树就绪
 _REQ_TIMEOUT = 30.0     # 请求应答（prompt 回执即时返回）
-_PROBE_TIMEOUT = 15.0   # Req: F231 容器探针/收割（docker inspect/rm）
 _EVENT_CAP = 4000       # 每会话累计事件上限（用量原料/健康摘要足够，防无界内存）
-_STDERR_TAIL = 60       # 容器诊断尾舱行数（失败报因用）
+_STDERR_TAIL = 60       # worker 诊断尾舱行数（失败报因用）
+_KILL_GRACE_S = 10.0    # 进程组 TERM→KILL 宽限（ex-容器 10s 同口径）
 
 
 def payload_root():
@@ -72,78 +76,201 @@ def payload_root():
     return pathlib.Path(__file__).resolve().parents[2]
 
 
-def container_name(env_dir, prefix):
-    """Req: F231 确定性容器名：``<prefix>-<sha256(realpath(env))[:16]>``——
-    spawn（--name）/判死探针（docker inspect）/容器收割（rm -f）共一判据；
-    同 env 同名跨 agorad 重启稳定（探针/收割不依赖内存注册表）。"""
-    digest = hashlib.sha256(
+# ---- PID 持久句柄（Req: F428/R3；pi 同源复用，禁拷贝） ----
+
+def env_digest(env_dir):
+    """确定性 env 指纹：``sha256(realpath(env))[:16]``——pidfile 判据
+    （spawn/判死/收割共一判据，同 env 跨 agorad 重启稳定）。"""
+    return hashlib.sha256(
         os.path.realpath(str(env_dir)).encode("utf-8")).hexdigest()[:16]
-    return f"{prefix}-{digest}"
 
 
-def _read_gitdir_file(path):
-    """不可信面小文件读（Req: F187；ocr 环 security 修复）——同 inode 打开
-    ＋有界读：O_NONBLOCK 下 FIFO 打开亦不阻塞（阻塞挂死面）；fstat 同一
-    fd（stat 与读之间换源 rename 无法插队——大小守卫不被 TOCTOU 绕过）；
-    os.read 帽 4097（fstat 后文件仍可增长时的兜底上限）；非普通文件或
-    >4K 一律 fail-closed None（设备/FIFO/目录尽拒）。"""
+def worker_pidfile(agora_home, env_dir, kind):
+    """pid 持久句柄路径：``<AGORA_HOME>/state/<kind>-worker-<digest>.pid``。"""
+    return pathlib.Path(agora_home) / "state" / (
+        f"{kind}-worker-{env_digest(env_dir)}.pid")
+
+
+def _proc_cmdline(pid):
+    with open(f"/proc/{pid}/cmdline", "rb") as f:
+        return [p.decode("utf-8", "replace")
+                for p in f.read().split(b"\0") if p]
+
+
+def _proc_starttime(pid):
+    """/proc/<pid>/stat 第 22 域——PID 复用免疫：cmdline 同形＋starttime
+    同值才认活（回收 pid 换壳即失配）。comm 可含括号——取末个 ')' 后解析。"""
+    with open(f"/proc/{pid}/stat", "rb") as f:
+        text = f.read().decode("utf-8", "replace")
+    return int(text[text.rindex(")") + 2:].split()[19])
+
+
+def _pidfile_write(path, pid, argv):
+    """落句柄（spawn 后即写）：pid＋cmdline 期望形＋starttime（读不到
+    ＝None→复核恒失配→判死走慢通道，不阻断 create）。"""
     try:
-        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+        starttime = _proc_starttime(pid)
+    except (OSError, ValueError, IndexError):
+        starttime = None
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"pid": pid, "argv": list(argv),
+                                "starttime": starttime,
+                                "ts_ms": int(time.time() * 1000)}),
+                    encoding="utf-8")
+
+
+def _pidfile_read(path):
+    try:
+        rec = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
+    return rec if isinstance(rec, dict) else None
+
+
+def _pidfile_clear(path):
     try:
-        st = os.fstat(fd)
-        if not stat.S_ISREG(st.st_mode) or st.st_size > 4096:
-            return None
-        return os.read(fd, 4097).decode("utf-8", errors="replace").strip()
+        path.unlink()
+    except OSError:
+        pass
+
+
+def _pid_probe(rec):
+    """pidfile 复核：'alive'（进程在＋cmdline＋starttime 全匹配）／
+    'gone'（进程不在——确认死）／'mismatch'（进程在但形态不符＝PID
+    复用或投毒句柄——worker 必已不在，fail-closed 不杀）。"""
+    pid = rec.get("pid")
+    if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 1:
+        return "mismatch"
+    try:
+        if _proc_cmdline(pid) != rec.get("argv"):
+            return "mismatch"
+        if _proc_starttime(pid) != rec.get("starttime"):
+            return "mismatch"
+        return "alive"
     except (OSError, ValueError):
-        return None
-    finally:
-        os.close(fd)
+        return "gone"
 
 
-def _gitdir_mount(env_dir):
-    """env/.git gitdir 指针→主仓 .git 绝对路径（Req: F187；防投毒校验）。
+def _pid_exists(pid):
+    """进程在且非僵尸（Z＝已亡待收——组收割语义下即死；os.kill(pid,0)
+    对僵尸仍成功，不能作存活性判据）。"""
+    try:
+        with open(f"/proc/{pid}/stat", "rb") as f:
+            text = f.read().decode("utf-8", "replace")
+        return text[text.rindex(")") + 2:].split()[0] != "Z"
+    except (OSError, ValueError, IndexError):
+        return False
 
-    linked worktree 的 .git 文件形如 ``gitdir: <repo>/.git/worktrees/<n>``：
-    回溯 .git 命名祖先＝主仓 .git（worktree 注册区与 objects/refs 同树一
-    并可达），同绝对路径挂进容器即恢复 git 面（git 普通操作只信 .git 文
-    件指针——注册区 back-pointer 失配无碍 add/commit，moved-worktree 实证）。
-    env/.git 位于 worker 可写面（写闸对 env 内写放行、bash 无路径闸）——
-    指针内容与注册区回指均不可信，全链 fail-closed：(a) 两处读皆 stat
-    先行（FIFO/字符设备/巨型文件拒——open 阻塞与无界读即 DoS 面）；
-    (b) NUL 拒（pathlib ValueError 会逃逸 DshUnavailable 契约）；
-    (c) 指针须有 .git 命名祖先目录 A，A 落 env 内（含 dsh-home）＝可换源
-    TOCTOU 拒，A 的 repo 目录与 env 不同级（gitx 落位闸不变量）＝他 env
-    内伪造同拒；(d) 注册区回指文件 ``<指针>/gitdir``（git worktree add
-    落册原值＝``<env>/.git`` 文件路径）解析后等于本 env 的 .git 文件才挂
-    A。任一不满足→None（零追加——worker 失 git 面不越权；复用再 spawn
-    （recover 原址 create）读到的投毒指针照此拒）。相对形/separate-git-dir
-    形（指针直指 .git 本体，无注册区回指）一律不挂——plaza env 恒为
-    linked worktree，不产生该形。已知限制：同级他仓注册区伪造（需攻击
-    者另持同父目录他任务仓 .git 写权）残留——根治＝dispatch 链路下传
-    project_dir 校验，归后续裁定。"""
-    text = _read_gitdir_file(pathlib.Path(env_dir) / ".git")
-    if not text or not text.startswith("gitdir:") or "\x00" in text:
-        return None
-    p = pathlib.Path(text[len("gitdir:"):].strip())
-    if not p.is_absolute():
-        return None
-    main = next((q for q in p.parents if q.name == ".git"), None)
-    if main is None or not main.is_dir():
-        return None
-    env_real = pathlib.Path(env_dir).resolve()
-    main_real = main.resolve()
-    if env_real == main_real or env_real in main_real.parents:
-        return None  # main 落 env（worker 可写面，含 dsh-home）＝可换源 TOCTOU
-    if main.parent.parent != pathlib.Path(env_dir).parent:
-        return None  # repo 与 env 须同级（gitx 落位闸）；他 env 内伪造同拒
-    back = _read_gitdir_file(p / "gitdir")
-    if not back or "\x00" in back:
-        return None
-    if pathlib.Path(back).resolve() != (env_real / ".git").resolve():
-        return None
-    return str(main)
+
+def _kill_group(pid):
+    """进程组收割：TERM→宽限等退→KILL（create 用 start_new_session，
+    pgid=pid，MCP 子进程同组同收）；组杀落空（pgid≠pid 异形）退化单杀。
+    进程不在（含僵尸）＝True（已死即已收割）。"""
+    if not _pid_exists(pid):
+        return True
+    try:
+        os.killpg(pid, signal.SIGTERM)
+    except (ProcessLookupError, PermissionError, OSError):
+        try:
+            os.kill(pid, signal.SIGTERM)  # 退化单杀（非本组形态兜底）
+        except OSError:
+            return True
+    deadline = time.monotonic() + _KILL_GRACE_S
+    while time.monotonic() < deadline:
+        if not _pid_exists(pid):
+            return True
+        time.sleep(0.05)
+    for fn in (os.killpg, os.kill):  # 组 KILL→单杀兜底（同上异形）
+        try:
+            fn(pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError, OSError):
+            continue
+        break
+    return True
+
+
+def _audit_pidfile(agora_home, kind, env_dir, event, rec):
+    """句柄复核异常审计（失配不杀等 fail-closed 动作落 jsonl——排障
+    报因面；有界域防日志膨胀）。"""
+    line = json.dumps({
+        "ts_ms": int(time.time() * 1000), "kind": kind, "event": event,
+        "env": str(env_dir)[:200],
+        "recorded_pid": rec.get("pid"),
+        "recorded_argv": (rec.get("argv") or [])[:8]}, ensure_ascii=False)
+    try:
+        p = pathlib.Path(agora_home) / "state" / (
+            f"{kind}-worker-pidfile-audit.jsonl")
+        p.parent.mkdir(parents=True, exist_ok=True)
+        with p.open("a", encoding="utf-8") as f:
+            f.write(line + "\n")
+    except OSError:
+        pass  # 审计尽力而为（盘满不阻断收割主链）
+
+
+def _ensure_alive_or_refuse(agora_home, env_dir, kind, exc):
+    """create 前句柄复核（Req: F428/R3 双 worker 防线）：活锁在→拒
+    spawn 并报；残留（死/失配/坏形）即清零放行（幂等回收）。"""
+    if not agora_home:
+        return
+    pf = worker_pidfile(agora_home, env_dir, kind)
+    rec = _pidfile_read(pf)
+    if rec is None:
+        return
+    if _pid_probe(rec) == "alive":
+        raise exc(f"同 env 活 worker 在场（pid={rec.get('pid')}）"
+                  "——拒 spawn 防双 worker")
+    _pidfile_clear(pf)
+
+
+def _probe_dead(agora_home, env_dir, kind):
+    """判死探针（进程形态，ex-F231 容器探针）：句柄缺席＝False 免判
+    fail-open（ex-无名容器口径）；进程不在/形态失配＝True 确认死。"""
+    if not agora_home:
+        return False
+    rec = _pidfile_read(worker_pidfile(agora_home, env_dir, kind))
+    if rec is None:
+        return False
+    return _pid_probe(rec) != "alive"
+
+
+def _terminate_by_handle(agora_home, env_dir, kind):
+    """收割（进程形态，ex-docker rm -f）：句柄复核匹配才杀（进程组
+    TERM→KILL）；失配＝不杀＋审计（防 PID 投毒 fail-closed）；句柄
+    缺席＝False no-op。杀/清句柄后回执。"""
+    if not agora_home:
+        return False
+    pf = worker_pidfile(agora_home, env_dir, kind)
+    rec = _pidfile_read(pf)
+    if rec is None:
+        return False
+    verdict = _pid_probe(rec)
+    if verdict == "alive":
+        ok = _kill_group(rec["pid"])
+    else:
+        ok = verdict == "gone"  # 已死即无事可收；失配＝拒杀（负例）
+        _audit_pidfile(agora_home, kind, env_dir,
+                       f"harvest_skip_{verdict}", rec)
+    _pidfile_clear(pf)
+    return ok
+
+
+def _terminate_proc(proc):
+    """Popen 持有的活 worker 收口：stdin EOF（SDK 有界关停）→进程组
+    TERM→宽限→KILL；组杀无对象时退化单杀（Popen 竞窗兜底）。"""
+    try:
+        proc.stdin.close()  # EOF＝SDK 有界关停；已亡管道的报错无语义
+    except (OSError, ValueError):
+        pass
+    if proc.poll() is not None:
+        return
+    _kill_group(proc.pid)
+    try:
+        proc.wait(timeout=_KILL_GRACE_S)
+    except (subprocess.TimeoutExpired, OSError, ValueError):
+        try:
+            proc.kill()
+        except OSError:
+            pass
 
 
 class DshUnavailable(Exception):
@@ -164,7 +291,7 @@ class _Pending:
 
 
 class _Worker:
-    """一个容器化 worker 会话：docker 进程＋JSON-RPC 传输＋事件账。"""
+    """一个原生 worker 会话：dsh 进程＋JSON-RPC 传输＋事件账。"""
 
     def __init__(self, sid, env_dir, dsh_home, created_ms):
         self.sid = sid
@@ -185,13 +312,12 @@ class _Worker:
 
 
 class Dsh:
-    """dsh worker 容器会话适配器：Oc 同形消费面（create/inject×3/alive/
+    """dsh worker 原生会话适配器：Oc 同形消费面（create/inject×3/alive/
     session/last_message/messages/probe/models）；spawn 可注入桩（测试）。"""
 
-    def __init__(self, repo_root=None, image=None, home=None, *,
+    def __init__(self, repo_root=None, home=None, *,
                  model=None, glm_key_env="GLM_API_KEY", spawn=None):
         self.repo_root = str(pathlib.Path(repo_root or payload_root()))
-        self.image = image or os.environ.get("AGORA_DSH_IMAGE") or _DEFAULT_IMAGE
         self.home = home  # None＝create 时取进程 env AGORA_HOME
         self.model = model or _DEFAULT_MODEL
         self._glm_key_env = glm_key_env
@@ -202,11 +328,13 @@ class Dsh:
     # ---- Oc 同形消费面 ----
 
     def create(self, env_dir, boot, title=None, model=None) -> str:
-        """建容器化 worker 会话：boot 文本作首条 prompt（followup 起首 turn）。
+        """建原生 worker 会话：boot 文本作首条 prompt（followup 起首 turn）。
 
         dsh-home＝<env>/.dsh-worker-home（每任务独立、随 env 回收）；
-        会话 cwd＝容器挂载位 /work/task-env。返回自造 sid（session-<uuid>）。
-        title 无 SDK 通道（运行时禁模型标题）——接受形参但不落地。"""
+        会话 cwd＝宿主 env 目录（行 env_dir 原样——shim 写闸比对域）；
+        进程 cwd＝载荷根（host overlay MCP 相对解析基）。返回自造 sid
+        （session-<uuid>）。title 无 SDK 通道（运行时禁模型标题）——接受
+        形参但不落地。"""
         env_dir = str(pathlib.Path(env_dir))
         agora_home = str(self.home or os.environ.get("AGORA_HOME") or "")
         if not os.path.isdir(env_dir):
@@ -219,13 +347,9 @@ class Dsh:
                 "GLM key 缺失（进程 env GLM_API_KEY 或 opencode 凭据库）")
         dsh_home = pathlib.Path(env_dir) / ".dsh-worker-home"
         dsh_home.mkdir(parents=True, exist_ok=True)
-        # Req: F231 spawn 前清前代残名（ocr 轮 2：docker run --name 硬冲突
-        # ——残名蹲占曾致 reinject/startup 车道逐 tick 名冲突永久失败）：
-        # 非 running 残名＝已死容器幂等收割（一处覆盖全 create 车道）；
-        # running 残名＝活物在场照旧冲突拒派（fail-closed 防同 env 双
-        # worker——tasksvc 旁路收割另有审计，此处纯回收）
-        if self.container_dead(env_dir):
-            self.terminate_env(env_dir)
+        # Req: F428/R3 spawn 前句柄复核：活锁在→拒 spawn（防同 env 双
+        # worker）；残留即清零（幂等回收，覆盖全 create 车道）
+        _ensure_alive_or_refuse(agora_home, env_dir, "dsh", DshUnavailable)
         route = model or self.model
         if "/" not in route:  # OCR round2 #13：坏形早拒（契约口径）
             raise DshUnavailable(
@@ -233,23 +357,28 @@ class Dsh:
         provider, mname = route.split("/", 1)
         sid = f"session-{uuid.uuid4()}"
         w = _Worker(sid, env_dir, dsh_home, _now_ms())
-        try:  # spawn 纳入契约 try（评审 B 册 S1：docker 缺失→DshUnavailable
+        try:  # spawn 纳入契约 try（评审 B 册 S1：dsh 缺失→DshUnavailable
             # 而非裸 FileNotFoundError 穿透 OcUnavailable 同角色契约）
-            w.proc = self._spawn(self._argv(env_dir, dsh_home, agora_home),
+            argv = self._argv()
+            w.proc = self._spawn(argv,
                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                  stderr=subprocess.PIPE, text=True,
                                  encoding="utf-8", errors="replace",
-                                 env={**os.environ, self._glm_key_env: key},
-                                 cwd=str(pathlib.Path.cwd()))
+                                 env=self._worker_env(dsh_home, agora_home,
+                                                      key),
+                                 cwd=self.repo_root,  # 载荷根（MCP 相对基）
+                                 start_new_session=True)  # 组收割（F428/R3）
         except OSError as e:
             raise DshUnavailable(f"dsh worker 拉起失败: {e}") from e
+        _pidfile_write(
+            worker_pidfile(agora_home, env_dir, "dsh"), w.proc.pid, argv)
         threading.Thread(target=self._read, args=(w,), daemon=True,
                          name=f"dsh-io-{sid[:16]}").start()
         threading.Thread(target=self._drain_stderr, args=(w,), daemon=True,
                          name=f"dsh-err-{sid[:16]}").start()
         try:
             self._rpc(w, "initialize", {
-                "cwd": "/work/task-env", "provider": provider,
+                "cwd": env_dir, "provider": provider,
                 "model": mname}, timeout=_INIT_TIMEOUT)
             self._rpc(w, "session/prompt", {
                 "sessionId": sid,
@@ -322,36 +451,21 @@ class Dsh:
                 if m is not None]
 
     def probe(self) -> dict:
-        return {"ok": True, "dsh_image": self.image}
+        return {"ok": True}
 
-    def container_dead(self, env_dir) -> bool:
-        """Req: F231 判死探针（容器状态）：docker inspect 确定性名——在册且
-        非 running（exited/dead）＝确认死；无名容器（--rm 已回收/前代匿名
-        容器）/inspect 失败（daemon 不可达）＝False 免判 fail-open。"""
-        name = container_name(env_dir, "agora-dsh")
-        try:
-            out = subprocess.run(
-                [self._docker_bin(), "inspect", "--format",
-                 "{{.State.Status}}", name],
-                capture_output=True, text=True, timeout=_PROBE_TIMEOUT)
-        except (OSError, subprocess.SubprocessError):
-            return False
-        return out.returncode == 0 and out.stdout.strip() != "running"
+    def worker_dead(self, env_dir) -> bool:
+        """Req: F428/R3 判死探针（进程形态）：pidfile＋/proc 复核——
+        进程不在/形态失配＝确认死；活锁在＝False；句柄缺席＝False 免判
+        （fail-open，ex-无名容器口径）。"""
+        return _probe_dead(self._agora_home(), env_dir, "dsh")
 
     def terminate_env(self, env_dir) -> bool:
-        """Req: F231/F223 容器收割面：docker rm -f 确定性名（幂等——
-        无名容器 rc!=0＝False 即 no-op）。"""
-        name = container_name(env_dir, "agora-dsh")
-        try:
-            out = subprocess.run(
-                [self._docker_bin(), "rm", "-f", name],
-                capture_output=True, text=True, timeout=_PROBE_TIMEOUT)
-        except (OSError, subprocess.SubprocessError):
-            return False
-        return out.returncode == 0
+        """Req: F428/R3 收割面：句柄复核匹配→进程组杀；失配→不杀＋审计
+        （fail-closed 防投毒）；句柄缺席＝False no-op。"""
+        return _terminate_by_handle(self._agora_home(), env_dir, "dsh")
 
     def models(self) -> list:
-        """候选模型最小面（cordis.worker.yml 钉死的 gpt-load 路由单模）。"""
+        """候选模型最小面（host overlay 钉死的 gpt-load 路由单模）。"""
         return [self.model]
 
     # ---- 装配/测试面 ----
@@ -362,7 +476,7 @@ class Dsh:
             return sid in self._workers
 
     def close(self):
-        """收口：shutdown 全部 worker（容器随 docker client 退出被 --rm 回收）。"""
+        """收口：shutdown 全部 worker（进程组杀＋句柄清）。"""
         with self._lock:
             workers = list(self._workers.values())
             self._workers.clear()
@@ -371,36 +485,28 @@ class Dsh:
 
     # ---- 内部 ----
 
-    def _argv(self, env_dir, dsh_home, agora_home):
-        env_dir = os.path.realpath(env_dir)
-        dsh_home = os.path.realpath(dsh_home)
-        agora_home = os.path.realpath(agora_home)
-        # dsh_bin 形态（复用 run-worker.sh）：写闸归 shim 判定链（F182 V1
-        # 实证 danger-full-access 下越界写仍拒）＋headless worker 零交互。
-        argv = [self._docker_bin(), "run", "-i", "--rm",
-                "--name", container_name(env_dir, "agora-dsh"),  # Req: F231
-                "--network=host",
-                "-u", f"{os.getuid()}:{os.getgid()}",
-                "-e", self._glm_key_env,
-                "-e", "HOME=/work/dsh-home", "-e", "DSH_HOME=/work/dsh-home",
-                "-e", "AGORA_HOME=/work/agora-home",
-                "-e", "AGORAD_SCRIPT=/dev/null",
-                "-e", "DSH_PERMISSION_MODE=danger-full-access",
-                "-e", "DSH_APPROVAL_POLICY=never",
-                "-v", f"{self.repo_root}:/work/repo:ro",
-                "-v", f"{env_dir}:/work/task-env",
-                "-v", f"{agora_home}:/work/agora-home:ro",
-                "-v", f"{dsh_home}:/work/dsh-home"]
-        gitdir = _gitdir_mount(env_dir)
-        if gitdir:  # Req: F187——主仓 .git 同绝对路径 rw 挂载（容器 git 面）
-            argv += ["-v", f"{gitdir}:{gitdir}"]
-        return argv + [self.image,
-                       "dsh", "--profile", "sdk",
-                       "--patch", "/work/repo/dsh-shim/cordis.worker.yml"]
+    def _argv(self):
+        """原生 worker argv（Req: F428）：宿主直拉 dsh sdk profile，patch
+        指宿主形态 overlay（MCP command/cwd 宿主相对——载荷根解析）。"""
+        return ["dsh", "--profile", "sdk", "--patch",
+                str(pathlib.Path(self.repo_root) / "dsh-shim"
+                    / "cordis.worker.host.yml")]
 
-    @staticmethod
-    def _docker_bin():
-        return os.environ.get("AGORA_DSH_DOCKER", "docker")
+    def _worker_env(self, dsh_home, agora_home, key):
+        """worker 进程 env（ex-docker -e 面直译）：GLM key 只经进程 env；
+        HOME/DSH_HOME＝任务级 dsh-home；AGORAD_SCRIPT=/dev/null 防拉真
+        agorad 毒丸（worker 隔离面同款）。"""
+        return {**os.environ,
+                self._glm_key_env: key,
+                "HOME": str(dsh_home), "DSH_HOME": str(dsh_home),
+                "AGORA_HOME": str(agora_home),
+                "AGORAD_SCRIPT": "/dev/null",
+                "DSH_PERMISSION_MODE": "danger-full-access",
+                "DSH_APPROVAL_POLICY": "never"}
+
+    def _agora_home(self):
+        home = str(self.home or os.environ.get("AGORA_HOME") or "")
+        return home if home and os.path.isdir(home) else None
 
     def _get(self, sid):
         with self._lock:
@@ -480,8 +586,7 @@ class Dsh:
                     p.event.set()
                 w.pending.clear()
                 # 评审环 B 册 W3：进程亡后注册表条目瘦身（保留近窗诊断史，
-                # 防 daemon 长驻逐任务累计内存）；容器侧 EOF→sdk 有界关闭
-                # →--rm 回收（agorad 退出即 docker client 亡→stdin 断）。
+                # 防 daemon 长驻逐任务累计内存）
                 del w.events[:-50]
                 w.calls.clear()
 
@@ -531,19 +636,10 @@ class Dsh:
     def _kill(self, w):
         try:
             if w.proc is not None and w.proc.poll() is None:
-                try:
-                    w.proc.stdin.close()
-                except Exception:
-                    pass
-                try:
-                    w.proc.terminate()
-                    w.proc.wait(timeout=10)
-                except Exception:
-                    try:
-                        w.proc.kill()
-                    except Exception:
-                        pass
+                _terminate_proc(w.proc)
         finally:
+            _pidfile_clear(worker_pidfile(
+                self._agora_home() or "", w.env_dir, "dsh"))
             with self._lock:
                 self._workers.pop(w.sid, None)
 
@@ -609,9 +705,9 @@ class HarnessRouter:
     create 按任务 harness 路由（dsh/pi 缺席即拒＝can_spawn 熔断口径）；
     注入/探活按 sid 路由：dsh/pi 注册表命中各归其主，否则透传 oc。
     probe/models 恒走 oc（doctor 面口径不变）。model 仅显式携带时透传（
-    v3 oc inject 两参面不被 v2 专属 kwarg 打爆）。Req: F231 判死探针
-    confirmed_dead/世代 generation/容器收割 terminate_env 按 harness 分流
-    （探针路由与 create 同款——行 harness 权威，非 sid 注册表）。"""
+    v3 oc inject 两参面不被 v2 专属 kwarg 打爆）。Req: F231/F428 判死
+    探针 confirmed_dead/世代 generation/收割 terminate_env 按 harness
+    分流（探针路由与 create 同款——行 harness 权威，非 sid 注册表）。"""
 
     def __init__(self, oc, dsh=None, pi=None):
         self._oc = oc
@@ -633,7 +729,7 @@ class HarnessRouter:
             return self._dsh.create(env, boot, title=title, model=model)
         if harness == "pi":  # Req: F191
             if self._pi is None:
-                from agorad.access.pi import PiUnavailable  # 惰性防环（pi 反向借 _gitdir_mount）
+                from agorad.access.pi import PiUnavailable  # 惰性防环
                 raise PiUnavailable(
                     "harness=pi 未配置（Pi 适配器缺席）——部署注记 docs/reqs")
             return self._pi.create(env, boot, title=title, model=model)
@@ -658,11 +754,11 @@ class HarnessRouter:
         return self._route(sid).session(sid)
 
     def terminate(self, sid):
-        # Req: F223 worker 收割终止面（v1＝oc 宿主；dsh/pi 容器收割后续留位
-        # ——tasksvc 恒按任务 harness 闸在非 oc 宿主跳过收割，路由面仅 oc sid）
+        # Req: F223 worker 收割终止面（v1＝oc 宿主；tasksvc 恒按任务
+        # harness 闸在非 oc 宿主跳过收割，路由面仅 oc sid）
         return self._route(sid).terminate(sid)
 
-    # ---- Req: F231 判死探针/世代/容器收割（harness 路由） ----
+    # ---- Req: F231/F428 判死探针/世代/收割（harness 路由） ----
 
     def generation(self):
         """oc 服务世代（发现面同源）；face 缺 generation 面/读失＝None 免判。"""
@@ -675,21 +771,23 @@ class HarnessRouter:
             return None
 
     def confirmed_dead(self, harness, worker_gen=None, env_dir=None) -> bool:
-        """Req: F231 判死探针（宿主级证据，harness 路由——create 同款按
-        harness 分流）：oc＝世代比对（行记世代 vs 当前世代，失配＝服务重启
-        前会话物理不可能存活）；dsh/pi＝容器状态探针（docker inspect
-        确定性名，非 running＝确认死）。恒 False＝活/免判（探测不可达
-        fail-open，③ 通道；行无世代证据＝免判——前代派发行）。"""
+        """Req: F231/F428 判死探针（宿主级证据，harness 路由——create
+        同款按 harness 分流）：oc＝世代比对（行记世代 vs 当前世代，失配
+        ＝服务重启前会话物理不可能存活）；dsh/pi＝进程句柄探针（pidfile
+        ＋/proc 复核，进程不在/形态失配＝确认死）。恒 False＝活/免判
+        （探测不可达 fail-open，③ 通道；行无世代证据＝免判——前代派发
+        行）。"""
         if harness == "dsh" and self._dsh is not None:
-            return bool(env_dir) and self._dsh.container_dead(env_dir)
+            return bool(env_dir) and self._dsh.worker_dead(env_dir)
         if harness == "pi" and self._pi is not None:
-            return bool(env_dir) and self._pi.container_dead(env_dir)
+            return bool(env_dir) and self._pi.worker_dead(env_dir)
         cur = self.generation()
         return bool(cur) and bool(worker_gen) and cur != worker_gen
 
     def terminate_env(self, harness, env_dir):
-        """Req: F231/F223 dsh/pi 容器收割面（确认死旁路专用——杀无活物）；
-        oc 宿主收割走 terminate(sid) 既有面（本面恒 False）。"""
+        """Req: F231/F428 dsh/pi 收割面（确认死旁路专用——进程组杀＋
+        /proc 复核失配不杀）；oc 宿主收割走 terminate(sid) 既有面
+        （本面恒 False）。"""
         if harness == "dsh" and self._dsh is not None:
             return self._dsh.terminate_env(env_dir)
         if harness == "pi" and self._pi is not None:

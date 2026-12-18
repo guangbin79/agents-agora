@@ -2,8 +2,8 @@
 
 四象限（任务页 ag-7ecd68）：
 ①正常——oc 世代失配→tick 即判死（reinject 即调、免 20min 静默边/nudge）＋
-  dispatch 放行重派（新世代随派落行、旧牌作废、收割顺跑）；dsh 容器
-  exited→同快道（terminate_env 容器收割）。
+  dispatch 放行重派（新世代随派落行、旧牌作废、收割顺跑）；dsh/pi 进程
+  死亡（句柄复核）→同快道（terminate_env 进程组收割，F428 形态）。
 ②负路径——同世代静默→梯子不变（20min 边照旧拍僵＋nudge；深潜 busy 拒派
   保护不变）；世代不可得/探针面缺席→免判 fail-open；open_children 让位
   保护不变（确认死不废子链防线）。
@@ -11,21 +11,22 @@
   照判（agorad 重启语义）。
 ④幂等——reinject 改绑回写新世代后二轮 tick 不再判死；旁路重派恰一次
   （行世代回写当前世代）。
-附：oc 世代读取（发现面同源 service.json 身份对）＋dsh/pi 容器探针
-（fake docker 四态：exited/running/无名/坏 bin）＋HarnessRouter 路由
-（harness 分流＋收割面 terminate_env）＋确定性容器名（--name 落 _argv）。
+附：oc 世代读取（发现面同源 service.json 身份对）＋dsh/pi 进程句柄
+探针（pidfile＋/proc 复核四态：活/死/失配/句柄缺席）＋HarnessRouter 路由
+（harness 分流＋收割面 terminate_env）＋原生 argv 形态（Req: F428）。
 """
 import dataclasses
 import json
 import os
 import shutil
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
 
 from agorad.access import oc as ocmod
-from agorad.access.dsh import Dsh, HarnessRouter
+from agorad.access.dsh import Dsh, HarnessRouter, _pidfile_write, worker_pidfile
 from agorad.access.pi import Pi
 from agorad.authsvc import AuthService
 from agorad.compose import Recover
@@ -497,7 +498,7 @@ class _HarnessStub:
         self.probed = []
         self.terminated = []
 
-    def container_dead(self, env_dir):
+    def worker_dead(self, env_dir):
         self.probed.append(env_dir)
         return self.dead
 
@@ -540,16 +541,33 @@ class TestRouterProbe(unittest.TestCase):
         self.assertFalse(r.terminate_env("opencode", "/env-1"))
 
 
-# ---- 附：dsh/pi 容器探针（fake docker）＋确定性容器名 ----
+# ---- 附：dsh/pi 进程句柄探针（真 /proc 复核）＋原生 argv 形态（Req: F428） ----
 
 
-def _shq(path):
-    return "'" + str(path).replace("'", "'\\''") + "'"
+class _ProcHarness:
+    """真进程桩：sleep 进程＋pidfile 落盘（F428 探针/收割断言原料）。"""
+
+    def __init__(self, home, env_dir, kind):
+        self.home, self.env_dir, self.kind = home, env_dir, kind
+        # start_new_session＝生产 spawn 同形态（pgid=pid，组收割可达）
+        self.proc = subprocess.Popen(["sleep", "30"], start_new_session=True)
+
+    def pidfile(self, argv=None, pid=None):
+        pf = worker_pidfile(str(self.home), str(self.env_dir), self.kind)
+        _pidfile_write(pf, self.proc.pid if pid is None else pid,
+                       ["sleep", "30"] if argv is None else argv)
+        return pf
+
+    def close(self):
+        self.proc.kill()
 
 
-class TestDshContainerProbe(unittest.TestCase):
+class TestDshWorkerProbe(unittest.TestCase):
+    """Req: F428 b——判死走 pidfile＋/proc 复核（非 docker inspect）；
+    收割走进程组杀＋复核失配不杀（负例）；句柄缺席免判/no-op。"""
+
     def setUp(self):
-        self.tmp = Path(tempfile.mkdtemp(prefix="dsh-f231-t-"))
+        self.tmp = Path(tempfile.mkdtemp(prefix="dsh-f428-t-"))
         self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
         self.home = self.tmp / "agora-home"
         self.home.mkdir()
@@ -557,106 +575,112 @@ class TestDshContainerProbe(unittest.TestCase):
         self.env_dir.mkdir()
 
     def _dsh(self):
-        return Dsh(repo_root=str(self.tmp), image="test-img",
-                   home=str(self.home), spawn=lambda *a, **k: None)
+        return Dsh(repo_root=str(self.tmp), home=str(self.home),
+                   spawn=lambda *a, **k: None)
 
-    def _fake_docker(self, status, rc=0):
-        """fake docker：inspect 回预设 status；参数落文件供断言。"""
-        args_path = self.tmp / "docker-args"
-        script = self.tmp / "fake-docker"
-        script.write_text(
-            "#!/bin/sh\necho \"$@\" > " + _shq(args_path) + "\n"
-            + (f"echo {status}\n" if rc == 0 else "")
-            + f"exit {rc}\n", encoding="utf-8")
-        script.chmod(0o755)
-        return script, args_path
+    def _harness(self):
+        h = _ProcHarness(self.home, self.env_dir, "dsh")
+        self.addCleanup(h.close)
+        return h
 
-    def test_container_dead_states(self):
-        for status, expected in (("exited", True), ("dead", True),
-                                 ("running", False)):
-            script, _ = self._fake_docker(status)
-            with mock.patch.dict(os.environ,
-                                 {"AGORA_DSH_DOCKER": str(script)}):
-                self.assertEqual(
-                    self._dsh().container_dead(str(self.env_dir)),
-                    expected, status)
-        script, _ = self._fake_docker("x", rc=1)  # 无名容器（--rm 已回收）
-        with mock.patch.dict(os.environ, {"AGORA_DSH_DOCKER": str(script)}):
-            self.assertFalse(self._dsh().container_dead(str(self.env_dir)))
-        with mock.patch.dict(os.environ,
-                             {"AGORA_DSH_DOCKER": str(self.tmp / "no-bin")}):
-            self.assertFalse(self._dsh().container_dead(
-                str(self.env_dir)))  # 坏 bin（daemon 不可达）免判
-
-    def test_container_dead_probes_deterministic_name(self):
-        script, args_path = self._fake_docker("exited")
-        with mock.patch.dict(os.environ, {"AGORA_DSH_DOCKER": str(script)}):
-            self._dsh().container_dead(str(self.env_dir))
-        argv = args_path.read_text(encoding="utf-8").split()
-        self.assertEqual(argv[:3], ["inspect", "--format", "{{.State.Status}}"])
-        self.assertTrue(argv[3].startswith("agora-dsh-"))  # 确定性名
-
-    def test_terminate_env_removes_container(self):
-        script, args_path = self._fake_docker("x")
-        with mock.patch.dict(os.environ, {"AGORA_DSH_DOCKER": str(script)}):
-            self.assertTrue(self._dsh().terminate_env(str(self.env_dir)))
-        argv = args_path.read_text(encoding="utf-8").split()
-        self.assertEqual(argv[:2], ["rm", "-f"])
-        self.assertTrue(argv[2].startswith("agora-dsh-"))
-
-    def test_argv_carries_deterministic_name(self):
+    def test_worker_dead_states(self):
         dsh = self._dsh()
-        argv = dsh._argv(str(self.env_dir),
-                         str(self.env_dir / ".dsh-worker-home"),
-                         str(self.home))
-        name = argv[argv.index("--name") + 1]
-        self.assertTrue(name.startswith("agora-dsh-"))
-        argv2 = dsh._argv(str(self.env_dir),
-                          str(self.env_dir / ".dsh-worker-home"),
-                          str(self.home))
-        self.assertEqual(argv2[argv2.index("--name") + 1], name)  # 同 env 同名
-        other = self.tmp / "env2"
-        other.mkdir()
-        argv3 = dsh._argv(str(other), str(other / ".dsh-worker-home"),
-                          str(self.home))
-        self.assertNotEqual(argv3[argv3.index("--name") + 1], name)
+        self.assertFalse(dsh.worker_dead(str(self.env_dir)))  # 句柄缺席免判
+        h = self._harness()
+        h.pidfile()
+        self.assertFalse(dsh.worker_dead(str(self.env_dir)))  # 活锁在
+        h.close()
+        self.assertTrue(dsh.worker_dead(str(self.env_dir)))  # 进程不在
+        h2 = self._harness()
+        h2.pidfile(argv=["dsh", "--other"])  # 形态失配（PID 复用/投毒形）
+        self.assertTrue(dsh.worker_dead(str(self.env_dir)))
+        h2.close()
+
+    def test_terminate_env_kills_matching_worker(self):
+        dsh = self._dsh()
+        h = self._harness()
+        h.pidfile()
+        self.assertTrue(dsh.terminate_env(str(self.env_dir)))
+        self.assertIsNotNone(h.proc.poll())  # 进程组收割落地
+        self.assertFalse(worker_pidfile(str(self.home), str(self.env_dir),
+                                        "dsh").exists())  # 句柄清
+
+    def test_terminate_env_refuses_mismatched_pid(self):
+        dsh = self._dsh()
+        h = self._harness()
+        h.pidfile(argv=["dsh", "--spoofed"])  # 句柄记他形（投毒形）
+        self.assertFalse(dsh.terminate_env(str(self.env_dir)))  # 不杀
+        self.assertIsNone(h.proc.poll())  # 无辜进程原样活着（负例）
+        audit = self.home / "state" / "dsh-worker-pidfile-audit.jsonl"
+        self.assertIn("harvest_skip_mismatch",
+                      audit.read_text(encoding="utf-8"))
+        h.close()
+
+    def test_terminate_env_noop_without_handle(self):
+        self.assertFalse(self._dsh().terminate_env(str(self.env_dir)))
+
+    def test_argv_native_shape(self):
+        argv = self._dsh()._argv()
+        self.assertNotIn("docker", argv)
+        self.assertEqual(argv[:4], ["dsh", "--profile", "sdk", "--patch"])
+        self.assertEqual(argv[4], str(self.tmp / "dsh-shim"
+                                      / "cordis.worker.host.yml"))
 
 
-class TestPiContainerProbe(unittest.TestCase):
+class TestPiWorkerProbe(unittest.TestCase):
+    """Req: F428 b（pi 同款共享面）＋原生 argv 形态。"""
+
     def setUp(self):
-        self.tmp = Path(tempfile.mkdtemp(prefix="pi-f231-t-"))
+        self.tmp = Path(tempfile.mkdtemp(prefix="pi-f428-t-"))
         self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.home = self.tmp / "agora-home"
+        self.home.mkdir()
         self.env_dir = self.tmp / "env"
         self.env_dir.mkdir()
 
     def _pi(self):
-        return Pi(repo_root=str(self.tmp), home=str(self.tmp),
+        return Pi(repo_root=str(self.tmp), home=str(self.home),
                   spawn=lambda *a, **k: None)
 
-    def _fake_docker(self, status):
-        script = self.tmp / "fake-docker"
-        script.write_text(
-            "#!/bin/sh\necho " + status + "\nexit 0\n", encoding="utf-8")
-        script.chmod(0o755)
-        return script
+    def _harness(self):
+        h = _ProcHarness(self.home, self.env_dir, "pi")
+        self.addCleanup(h.close)
+        return h
 
-    def test_container_dead_exited_true_running_false(self):
-        with mock.patch.dict(os.environ,
-                             {"AGORA_PI_DOCKER":
-                              str(self._fake_docker("exited"))}):
-            self.assertTrue(self._pi().container_dead(str(self.env_dir)))
-        with mock.patch.dict(os.environ,
-                             {"AGORA_PI_DOCKER":
-                              str(self._fake_docker("running"))}):
-            self.assertFalse(self._pi().container_dead(str(self.env_dir)))
-
-    def test_argv_carries_pi_container_name(self):
+    def test_worker_dead_states(self):
         pi = self._pi()
-        pi_home = self.env_dir / ".pi-worker-home"
-        argv = pi._argv(str(self.env_dir), str(pi_home), str(self.tmp),
-                        "glm-gptload/glm-5.3")
-        name = argv[argv.index("--name") + 1]
-        self.assertTrue(name.startswith("agora-pi-"))
+        self.assertFalse(pi.worker_dead(str(self.env_dir)))  # 句柄缺席免判
+        h = self._harness()
+        h.pidfile()
+        self.assertFalse(pi.worker_dead(str(self.env_dir)))  # 活锁在
+        h.close()
+        self.assertTrue(pi.worker_dead(str(self.env_dir)))  # 进程不在
+        h2 = self._harness()
+        h2.pidfile(argv=["pi", "--other"])
+        self.assertTrue(pi.worker_dead(str(self.env_dir)))
+        h2.close()
+
+    def test_terminate_env_kills_matching_and_refuses_mismatch(self):
+        pi = self._pi()
+        h = self._harness()
+        h.pidfile()
+        self.assertTrue(pi.terminate_env(str(self.env_dir)))
+        self.assertIsNotNone(h.proc.poll())
+        h2 = self._harness()
+        h2.pidfile(argv=["pi", "--spoofed"])
+        self.assertFalse(pi.terminate_env(str(self.env_dir)))  # 不杀
+        self.assertIsNone(h2.proc.poll())  # 无辜进程原样活着（负例）
+        audit = self.home / "state" / "pi-worker-pidfile-audit.jsonl"
+        self.assertIn("harvest_skip_mismatch",
+                      audit.read_text(encoding="utf-8"))
+        h2.close()
+
+    def test_argv_native_shape(self):
+        argv = self._pi()._argv("glm-gptload/glm-5.3")
+        self.assertNotIn("docker", argv)
+        self.assertEqual(argv[:4], ["pi", "--mode", "rpc", "--no-approve"])
+        self.assertEqual(argv[argv.index("--agent-dir") + 1],
+                         ".pi-worker-home/agent")
 
 
 # ---- 附：authsvc bind_worker 换号清世代证据（ocr 轮 2 采纳④） ----

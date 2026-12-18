@@ -1,0 +1,46 @@
+# dsh worker overlay——宿主原生形态（Req: F428/R2）。产品执行路径弃 docker：
+# 适配器宿主直拉 ``dsh --profile sdk --patch <payload>/dsh-shim/cordis.worker.host.yml``。
+# 与 cordis.worker.yml（容器夹具参照，保留不删）唯一差异在 agora-mcp 接线：
+# command/cwd 宿主相对——worker 进程 cwd＝载荷根（适配器 spawn 落位），
+# MCP 子进程继承之，agora 入口＝载荷根 agora_mcp.py（零绝对路径，安装位
+# 无关）。overlay 源 TS 直载（F194）：'./agora-shim.ts' 相对本文件解析。
+# 凭据纪律：GLM token 只经 GLM_API_KEY 进程 env（llm-pi-ai apiKeyEnv），零落盘。
+- id: llm-pi-ai
+  config:
+    providers:
+      glm-gptload:
+        api: openai-completions
+        apiKeyEnv: GLM_API_KEY
+        baseURL: http://127.0.0.1:13579/proxy/zai-glm/api/coding/paas/v4
+        models:
+          - id: glm-5.3
+            name: GLM 5.3 (gpt-load)
+            contextWindow: 200000
+            maxTokens: 32768
+
+- id: agent-default-model
+  config:
+    provider: glm-gptload
+    model: glm-5.3
+
+- insert:
+    # 真 MCP 壳（宿主形态）：stdio 挂载荷根 agora_mcp.py，工具名 mcp__agora__*。
+    - id: agora-mcp
+      name: '@deepseek-ai/dsh-mcp-client'
+      config:
+        serverName: agora
+        transport: stdio
+        command: python3
+        args:
+          - agora_mcp.py
+        env: {}
+        cwd: .
+        toolCallTimeoutMs: 60000
+        startupTimeoutMs: 30000
+        closeTimeoutMs: 5000
+        expandTemplates: false
+        failOnStartupError: false
+
+- insert:
+    - id: agora-shim
+      name: './agora-shim.ts'

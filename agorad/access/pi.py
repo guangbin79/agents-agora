@@ -1,9 +1,9 @@
-"""pi worker 北向适配器（Req: F191）——agorad 多 harness 指挥通道（pi）。
+"""pi worker 北向适配器（Req: F191；F428 原生化）——agorad 多 harness 指挥通道（pi）。
 
-形态（F185 探针＋F189 容器链上的服务侧收口）：create 经 ``docker run -i``
-（run-pi-worker.sh 同形态：host 网络＋宿主 UID＋GLM key 只进进程 env＋
-AGORA_HOME 只读挂载＋四件 ro 钉死）拉起容器化 pi worker，容器内跑
-``pi --mode rpc``——stdin/stdout 承载严格 LF JSONL RPC 帧（F185 设计输入④：
+形态（F185 探针＋F189 容器链上的服务侧收口；F428 弃 docker）：create
+宿主直拉原生进程 ``pi --mode rpc``（cwd＝宿主 env 目录＝shim 写闸判定的
+会话根 ctx.cwd；/cred_for_sid 的 env_dir 回同源宿主路径，serverv3
+F428/R1）——stdin/stdout 承载严格 LF JSONL RPC 帧（F185 设计输入④：
 按字节 0x0A 切帧，禁通用行读器——U+2028/U+2029 误分帧坑；pi 官方 rpc.md
 同款纪律）。本适配器在其 stdin/stdout 上指挥 worker 全生命周期：
 
@@ -28,19 +28,18 @@ idle 起 turn）；busy 排队＝steer（定则「busy 期 steer 排队」）；
 写闸/凭据/休眠全在 shim 侧（F189 交付，本模块只消费不改动）：pi-home
 每任务独立（``<env>/.pi-worker-home``，随 env 回收）；四件（models.json
 （${GLM_API_KEY} 插值零落盘）/settings.json/mcp.json/extensions/）在
-create 时逐次重播种再 ro 钉死挂载——W-1 关键补丁：pi-home 落 env 内即
-经 /work/task-env 路径可写（与 /work/pi-home ro 挂载同 inode），逐次
-重播种使 worker 篡改不跨 spawn 存活（毒 models.json 只影响已死进程的
-残骸文件，新 spawn 前必被覆写）。worker 视角的 env 固定挂载位
-/work/task-env（/cred_for_sid 的 env_dir 按 harness 分流回容器路径，
-见 httpd/serverv3 接线）。GLM key 只经进程 env 透传（部署/测试侧供给
-——agorad 零凭据库接触，禁打印禁落盘）。
+create 时逐次重播种——W-1 补注原为容器 ro 挂载形态，原生形态下 pi-home
+本就 worker 可写，逐次重播种使篡改不跨 spawn 存活（同语义）。MCP 接线：
+pi-shim 经 import.meta.url 相对解析载荷根 agora_mcp.py（F428/R2：pi 侧
+无宿主 yml 需求）。GLM key 只经进程 env 透传（部署/测试侧供给——agorad
+零凭据库接触，禁打印禁落盘）。
 
-git 面（Req: F187 同源复用）：任务 env＝linked worktree——spawn 时解析
-env/.git 的 gitdir 指针并把主仓 .git 以同绝对路径 rw 挂载进容器（
-_gitdir_mount 自 access/dsh.py 原样 import，禁拷贝——防投毒校验全链
-fail-closed 见其 docstring）。容器内 -w /work/task-env＝pi 会话 cwd＝
-shim ctx.cwd（写闸判定的会话根）。
+git 面（F428 原生形态自然成立）：worker＝宿主进程，任务 env＝linked
+worktree，git 普通操作只信 .git 文件指针——ex-F187 的 .git 挂载面随
+docker 面退役，零代码即达同语义。
+
+PID 持久句柄（Req: F428/R3）：共享 dsh 侧进程句柄面（pidfile＋/proc
+复核＋组杀＋失配不杀审计，禁拷贝原样 import）——kind="pi" 判据独立。
 
 extension_ui_request 即答（F185 P6/V6）：confirm→confirmed:false（deny
 -first：headless 无人面，宁可拒不误准）、select→首项、input/editor→空串
@@ -58,14 +57,20 @@ import subprocess
 import threading
 import time
 
-from agorad.access.dsh import _gitdir_mount, container_name  # Req: F187/F231 同源复用（禁拷贝）
+from agorad.access.dsh import (  # Req: F428/R3 同源复用（禁拷贝）
+    _ensure_alive_or_refuse,
+    _pidfile_clear,
+    _pidfile_write,
+    _probe_dead,
+    _terminate_by_handle,
+    _terminate_proc,
+    worker_pidfile,
+)
 
-_DEFAULT_IMAGE = "opencode-agora/f189-pi-worker:1"  # pi-shim/Dockerfile（F189）
 _DEFAULT_MODEL = "glm-gptload/glm-5.3"
-_READY_TIMEOUT = 90.0    # 起活：容器拉起＋pi RPC 服务就绪（get_state 轮询）
+_READY_TIMEOUT = 90.0    # 起活：pi RPC 服务就绪（get_state 轮询）
 _REQ_TIMEOUT = 30.0      # 请求应答（prompt 回执即时返回）
-_STDERR_TAIL = 60        # 容器诊断尾舱行数（失败报因用）
-_PROBE_TIMEOUT = 15.0    # Req: F231 容器探针/收割（docker inspect/rm）
+_STDERR_TAIL = 60        # worker 诊断尾舱行数（失败报因用）
 
 # pi-home agent-dir 四件预置（mk 形态——F189 verify.sh mk_pi_home 同款；
 # models.json 仅 ${GLM_API_KEY} 插值占位，密钥零落盘）
@@ -113,7 +118,7 @@ class PiUnavailable(Exception):
 
 
 class _Pending:
-    __slots__ = ("event", "result", "error")
+    __slots__ = ("error", "event", "result")
 
     def __init__(self):
         self.event = threading.Event()
@@ -122,7 +127,7 @@ class _Pending:
 
 
 class _Worker:
-    """一个容器化 pi worker 会话：docker 进程＋JSONL RPC 传输＋idle 账。"""
+    """一个原生 pi worker 会话：pi 进程＋JSONL RPC 传输＋idle 账。"""
 
     def __init__(self, env_dir, pi_home, created_ms):
         self.sid = ""                # get_state 回填（pi 会话 id）
@@ -138,15 +143,13 @@ class _Worker:
 
 
 class Pi:
-    """pi worker 容器会话适配器：Oc 同形消费面（create/inject×3/alive/
+    """pi worker 原生会话适配器：Oc 同形消费面（create/inject×3/alive/
     session/last_message/messages/probe/models）；
     spawn 可注入桩（测试）。"""
 
-    def __init__(self, repo_root=None, image=None, home=None, *,
+    def __init__(self, repo_root=None, home=None, *,
                  model=None, glm_key_env="GLM_API_KEY", spawn=None):
         self.repo_root = str(pathlib.Path(repo_root or payload_root()))
-        self.image = (image or os.environ.get("AGORA_PI_IMAGE")
-                      or _DEFAULT_IMAGE)
         self.home = home  # None＝create 时取进程 env AGORA_HOME
         self.model = model or _DEFAULT_MODEL
         self._glm_key_env = glm_key_env
@@ -157,12 +160,13 @@ class Pi:
     # ---- Oc 同形消费面 ----
 
     def create(self, env_dir, boot, title=None, model=None) -> str:
-        """建容器化 pi worker 会话：boot 文本作首条 prompt（起首回合）。
+        """建原生 pi worker 会话：boot 文本作首条 prompt（起首回合）。
 
         pi-home＝<env>/.pi-worker-home（每任务独立、随 env 回收；四件
-        逐次重播种——见模块 docstring W-1 补注）；会话 cwd＝容器挂载位
-        /work/task-env。返回 pi 会话 id（shim /cred_for_sid 同源）。title
-        经 set_session_name 落地（best-effort：失败不废启动）。"""
+        逐次重播种——见模块 docstring W-1 补注）；会话 cwd＝宿主 env
+        目录（spawn cwd＝pi ctx.cwd＝shim 写闸判定根）。返回 pi 会话 id
+        （shim /cred_for_sid 同源）。title 经 set_session_name 落地
+        （best-effort：失败不废启动）。"""
         env_dir = str(pathlib.Path(env_dir))
         agora_home = str(self.home or os.environ.get("AGORA_HOME") or "")
         if not os.path.isdir(env_dir):
@@ -179,21 +183,24 @@ class Pi:
                 f"model 须为 provider/model 形（收到 {route!r}）")
         pi_home = pathlib.Path(env_dir) / ".pi-worker-home"
         self._seed_agent_dir(pi_home / "agent")
-        # Req: F231 spawn 前清前代残名（ocr 轮 2；dsh 同款）——非 running
-        # 残名幂等收割（docker run --name 硬冲突面，覆盖全 create 车道）
-        if self.container_dead(env_dir):
-            self.terminate_env(env_dir)
+        # Req: F428/R3 spawn 前句柄复核：活锁在→拒 spawn（防同 env 双
+        # worker）；残留即清零（幂等回收，dsh 同款）
+        _ensure_alive_or_refuse(agora_home, env_dir, "pi", PiUnavailable)
         w = _Worker(env_dir, pi_home, _now_ms())
-        try:  # spawn 纳入契约 try（docker 缺失→PiUnavailable 而非裸
+        try:  # spawn 纳入契约 try（pi 缺失→PiUnavailable 而非裸
             # FileNotFoundError 穿透 OcUnavailable 同角色契约）
+            argv = self._argv(route)
             w.proc = self._spawn(
-                self._argv(env_dir, pi_home, agora_home, route),
+                argv,
                 stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
-                env={**os.environ, self._glm_key_env: key},
-                cwd=str(pathlib.Path.cwd()))
+                env=self._worker_env(pi_home, agora_home, key),
+                cwd=env_dir,  # pi 会话 cwd＝shim 写闸判定根
+                start_new_session=True)  # 组收割（F428/R3）
         except OSError as e:
             raise PiUnavailable(f"pi worker 拉起失败: {e}") from e
+        _pidfile_write(
+            worker_pidfile(agora_home, env_dir, "pi"), w.proc.pid, argv)
         threading.Thread(target=self._read, args=(w,), daemon=True,
                          name="pi-io").start()
         threading.Thread(target=self._drain_stderr, args=(w,), daemon=True,
@@ -288,31 +295,17 @@ class Pi:
         return [m for m in (_message_view(x) for x in raw) if m is not None]
 
     def probe(self) -> dict:
-        return {"ok": True, "pi_image": self.image}
+        return {"ok": True}
 
-    def container_dead(self, env_dir) -> bool:
-        """Req: F231 判死探针（容器状态，dsh 同款）：docker inspect 确定性
-        名——在册且非 running＝确认死；无名容器/inspect 失败＝False 免判。"""
-        name = container_name(env_dir, "agora-pi")
-        try:
-            out = subprocess.run(
-                [self._docker_bin(), "inspect", "--format",
-                 "{{.State.Status}}", name],
-                capture_output=True, text=True, timeout=_PROBE_TIMEOUT)
-        except (OSError, subprocess.SubprocessError):
-            return False
-        return out.returncode == 0 and out.stdout.strip() != "running"
+    def worker_dead(self, env_dir) -> bool:
+        """Req: F428/R3 判死探针（进程形态，dsh 同款共享面）：pidfile＋
+        /proc 复核——进程不在/形态失配＝确认死；活锁在/句柄缺席＝False。"""
+        return _probe_dead(self._agora_home(), env_dir, "pi")
 
     def terminate_env(self, env_dir) -> bool:
-        """Req: F231/F223 容器收割面：docker rm -f 确定性名（幂等 no-op）。"""
-        name = container_name(env_dir, "agora-pi")
-        try:
-            out = subprocess.run(
-                [self._docker_bin(), "rm", "-f", name],
-                capture_output=True, text=True, timeout=_PROBE_TIMEOUT)
-        except (OSError, subprocess.SubprocessError):
-            return False
-        return out.returncode == 0
+        """Req: F428/R3 收割面（dsh 同款共享面）：句柄复核匹配→进程组杀；
+        失配→不杀＋审计（防 PID 投毒 fail-closed）。"""
+        return _terminate_by_handle(self._agora_home(), env_dir, "pi")
 
     def models(self) -> list:
         """候选模型最小面（agent-dir models.json 钉死的 gpt-load 路由单模）。"""
@@ -326,8 +319,7 @@ class Pi:
             return sid in self._workers
 
     def close(self):
-        """收口：shutdown 全部 worker（stdin EOF→pi 有界退出→--rm 回收；
-        实证：stdin /dev/null 直跑 exit 0——干净起停）。"""
+        """收口：shutdown 全部 worker（stdin EOF→pi 有界退出→组杀兜底）。"""
         with self._lock:
             workers = list(self._workers.values())
             self._workers.clear()
@@ -337,47 +329,35 @@ class Pi:
     # ---- 内部 ----
 
     def _seed_agent_dir(self, agent):
-        """四件预置（F189 mk 形态）＋逐次重播种（W-1 补注：pi-home 经
-        /work/task-env 路径可写——篡改不跨 spawn 存活，每次 create 覆写）。"""
+        """四件预置（F189 mk 形态）＋逐次重播种（W-1 补注：pi-home 为
+        worker 可写面——篡改不跨 spawn 存活，每次 create 覆写）。"""
         agent.mkdir(parents=True, exist_ok=True)
         (agent / "extensions").mkdir(exist_ok=True)
         for name, body in _AGENT_FILES.items():
             (agent / name).write_text(body, encoding="utf-8")
 
-    def _argv(self, env_dir, pi_home, agora_home, model):
-        env_dir = os.path.realpath(env_dir)
-        pi_home = os.path.realpath(pi_home)
-        agora_home = os.path.realpath(agora_home)
-        agent = "/work/pi-home/agent"
-        argv = [self._docker_bin(), "run", "-i", "--rm",
-                "--name", container_name(env_dir, "agora-pi"),  # Req: F231
-                "--init",  # F189 B3 教训：tini 转发 SIGTERM（防孤儿容器）
-                "--network=host",
-                "-u", f"{os.getuid()}:{os.getgid()}",
-                "-e", self._glm_key_env,
-                "-e", "HOME=/work/pi-home", "-e", "AGORA_HOME=/work/agora-home",
-                "-e", "AGORAD_SCRIPT=/dev/null",
-                "-v", f"{self.repo_root}:/work/repo:ro",
-                "-v", f"{env_dir}:/work/task-env",
-                "-v", f"{agora_home}:/work/agora-home:ro",
-                "-v", f"{pi_home}:/work/pi-home",
-                "-v", f"{pi_home}/agent/models.json:{agent}/models.json:ro",
-                "-v", f"{pi_home}/agent/settings.json:{agent}/settings.json:ro",
-                "-v", f"{pi_home}/agent/mcp.json:{agent}/mcp.json:ro",
-                "-v", f"{pi_home}/agent/extensions:{agent}/extensions:ro",
-                "-w", "/work/task-env"]  # pi 会话 cwd＝shim 写闸判定根
-        gitdir = _gitdir_mount(env_dir)
-        if gitdir:  # Req: F187——主仓 .git 同绝对路径 rw 挂载（容器 git 面）
-            argv += ["-v", f"{gitdir}:{gitdir}"]
-        return argv + [self.image,
-                       "pi", "--mode", "rpc", "--no-approve",
-                       "--agent-dir", agent,
-                       "--model", model,
-                       "--extension", "/work/repo/pi-shim/agora-pi-shim.ts"]
+    def _argv(self, model):
+        """原生 worker argv（Req: F428）：宿主直拉 pi rpc 模式；extension
+        指载荷根 pi-shim（MCP 脚本 import.meta.url 相对解析，R2：pi 侧
+        无宿主 yml 需求）。"""
+        return ["pi", "--mode", "rpc", "--no-approve",
+                "--agent-dir", ".pi-worker-home/agent",  # cwd=env_dir 相对
+                "--model", model,
+                "--extension", str(pathlib.Path(self.repo_root)
+                                   / "pi-shim" / "agora-pi-shim.ts")]
 
-    @staticmethod
-    def _docker_bin():
-        return os.environ.get("AGORA_PI_DOCKER", "docker")
+    def _worker_env(self, pi_home, agora_home, key):
+        """worker 进程 env（ex-docker -e 面直译）：HOME＝任务级 pi-home；
+        GLM key 只经进程 env；AGORAD_SCRIPT=/dev/null 防拉真 agorad 毒丸。"""
+        return {**os.environ,
+                self._glm_key_env: key,
+                "HOME": str(pi_home),
+                "AGORA_HOME": str(agora_home),
+                "AGORAD_SCRIPT": "/dev/null"}
+
+    def _agora_home(self):
+        home = str(self.home or os.environ.get("AGORA_HOME") or "")
+        return home if home and os.path.isdir(home) else None
 
     def _get(self, sid):
         with self._lock:
@@ -540,18 +520,13 @@ class Pi:
                 try:
                     with w.lock:  # 与 _rpc 写同锁：防 close 竞窗下在飞写
                         # 抛 ValueError 穿透窄捕获（B 册复现 D）
-                        w.proc.stdin.close()  # EOF→pi 有界退出→--rm 回收
+                        w.proc.stdin.close()  # EOF→pi 有界退出→组杀兜底
                 except Exception:
                     pass
-                try:
-                    w.proc.terminate()
-                    w.proc.wait(timeout=10)
-                except Exception:
-                    try:
-                        w.proc.kill()
-                    except Exception:
-                        pass
+                _terminate_proc(w.proc)
         finally:
+            _pidfile_clear(worker_pidfile(
+                self._agora_home() or "", w.env_dir, "pi"))
             with self._lock:
                 if w.sid:
                     self._workers.pop(w.sid, None)

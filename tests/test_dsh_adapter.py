@@ -1,10 +1,12 @@
-"""Req: F184 — dsh 适配器（mock JSON-RPC 传输）＋harness 分流双代测试。
+"""Req: F184/F428 — dsh 适配器（mock JSON-RPC 传输）＋harness 分流双代测试。
 
-三段（对齐任务页断言 B1/B2）：
+三段（对齐任务页断言 a-f）：
   A. Dsh 适配器本体：_FakeProc（进程内假 JSON-RPC 服务端，注入 spawn 桩）
      驱动真适配器逻辑——握手时序（initialize 应答落地前不得 prompt，RC
      实证口径）/sid 形态/inject 三通道映射（silent 偏差同通道落地）/
-     alive/session busy 口径/last_message＋messages 投影/RPC 拒与收口。
+     alive/session busy 口径/last_message＋messages 投影/RPC 拒与收口；
+     F428 原生形态：argv 零 docker＋宿主 yml＋进程 env 面＋pidfile 句柄
+     （活 worker 拒双 spawn/残留清零/收口清句柄）＋构造面零 root 牌（R4）。
   B. HarnessRouter：create 按 harness 路由、注入/探活按 sid 路由、
      model kwarg 兼容（v3 oc 两参面不被 v2 专属 kwarg 打爆）。
   C. 分流（Req: F218——v2 真栈段已随 v2 删）：v3（TaskService 桩件）——
@@ -13,19 +15,21 @@
 import json
 import os
 import queue
-import threading
+import subprocess
+import sys
 import time
 import unittest
-import urllib.error
-import urllib.request
 from pathlib import Path
-from unittest import mock  # Req: F231 create 清残名锚（AGORA_DSH_DOCKER 注入）
 
-import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from agorad.access.dsh import Dsh, DshUnavailable, HarnessRouter  # noqa: E402
-
+from agorad.access.dsh import (
+    Dsh,
+    DshUnavailable,
+    HarnessRouter,
+    _pidfile_write,
+    worker_pidfile,
+)
 
 # ---- A 段基件：进程内假 JSON-RPC 服务端 ----
 
@@ -110,11 +114,15 @@ class _FakeStdin:
 
 
 class _FakeProc:
-    """Popen 形桩：stdin 写→服务端同步应答；stdout 队列行源。"""
+    """Popen 形桩：stdin 写→服务端同步应答；stdout 队列行源；pid/env/cwd
+    记账（F428 spawn 注入断言面）。"""
 
     def __init__(self, argv, stdin=None, stdout=None, stderr=None, text=None,
-                 encoding=None, errors=None, env=None, cwd=None):
+                 encoding=None, errors=None, env=None, cwd=None,
+                 start_new_session=None):
         self.argv = argv
+        self.env, self.cwd = env, cwd
+        self.pid = 424242  # 桩 pid（无 /proc 实体→句柄复核恒 gone）
         self.out = _FakeStdout()
         self.server = _FakeServer(self.out)
         self.stdin = _FakeStdin(self.server)
@@ -138,6 +146,7 @@ class _FakeProc:
         self.terminate()
 
     def wait(self, timeout=None):
+        self._alive = False  # 组收割后等退＝进程消亡（F428 进程形态）
         return 0
 
 
@@ -162,7 +171,7 @@ class TestDshAdapter(unittest.TestCase):
             self.proc_holder["proc"] = proc
             return proc
 
-        self.dsh = Dsh(repo_root=str(self.tmp), image="test-img",
+        self.dsh = Dsh(repo_root=str(self.tmp),
                        home=str(self.home), spawn=spawn)
         self._old_key = os.environ.get("GLM_API_KEY")
         os.environ["GLM_API_KEY"] = "test-key"
@@ -179,61 +188,81 @@ class TestDshAdapter(unittest.TestCase):
     def _proc(self):
         return self.proc_holder["proc"]
 
-    def test_create_reaps_stale_container_name(self):  # Req: F231（ocr 轮2）
-        """create 前清前代残名：非 running 残名（exited 蹲占确定性名）幂等
-        收割——docker run --name 硬冲突面不设回收则 reinject 车道逐 tick
-        名冲突永久失败。"""
-        args_path = self.tmp / "docker-args"
-        script = self.tmp / "fake-docker"
-        script.write_text(
-            "#!/bin/sh\necho \"$@\" > '" + str(args_path) + "'\n"
-            "echo exited\nexit 0\n", encoding="utf-8")
-        script.chmod(0o755)
-        with mock.patch.dict(os.environ,
-                             {"AGORA_DSH_DOCKER": str(script)}):
-            sid = self.dsh.create(str(self.env_dir), "BOOT-TEXT")
-        self.assertTrue(sid.startswith("session-"))
-        calls = args_path.read_text(encoding="utf-8").split()
-        self.assertEqual(calls[:2], ["rm", "-f"])  # 残名收割先于 run
-        name = calls[2]
-        self.assertTrue(name.startswith("agora-dsh-"))
-        argv = self._proc().argv  # run 侧挂同名（判死探针/收割共判据）
-        self.assertEqual(argv[argv.index("--name") + 1], name)
+    def test_create_refuses_live_worker_same_env(self):  # Req: F428/R3
+        """create 前句柄复核：同 env 活 worker（pidfile＋/proc 匹配）在
+        场→拒 spawn 防双 worker（ex-F231 活容器冲突拒派口径，显式报因）。"""
+        proc = subprocess.Popen(["sleep", "30"])
+        self.addCleanup(proc.kill)
+        pf = worker_pidfile(str(self.home), str(self.env_dir), "dsh")
+        _pidfile_write(pf, proc.pid, ["sleep", "30"])
+        with self.assertRaises(DshUnavailable) as cm:
+            self.dsh.create(str(self.env_dir), "boot")
+        self.assertIn("双 worker", str(cm.exception))
+        self.assertIsNone(proc.poll())  # 活物未被动（拒派不误杀）
 
-    def test_create_no_reap_when_container_absent_or_alive(self):
-        """无名容器（rc!=0）＝免判零收割——create 直落 spawn。"""
-        script = self.tmp / "fake-docker"
-        script.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
-        script.chmod(0o755)
-        with mock.patch.dict(os.environ,
-                             {"AGORA_DSH_DOCKER": str(script)}):
-            sid = self.dsh.create(str(self.env_dir), "BOOT-TEXT")
-        self.assertTrue(sid.startswith("session-"))  # 无残名照常建
-        self.assertFalse((self.tmp / "docker-args").exists())
+    def test_create_clears_stale_pidfile(self):  # Req: F428/R3
+        """残留句柄（进程已死）幂等清零——create 照常建（ex-残名收割
+        幂等口径）。"""
+        pf = worker_pidfile(str(self.home), str(self.env_dir), "dsh")
+        _pidfile_write(pf, 999999, ["dsh", "--gone"])
+        sid = self.dsh.create(str(self.env_dir), "BOOT-TEXT")
+        self.assertTrue(sid.startswith("session-"))  # 无活锁照常建
+        rec = json.loads(pf.read_text(encoding="utf-8"))
+        self.assertEqual(rec["pid"], self._proc().pid)  # 残清后落新句柄
 
-    def test_create_handshake_and_sid(self):
+    def test_create_pidfile_lifecycle(self):  # Req: F428/R3
+        """spawn 后落句柄（pid＋cmdline 期望形），收口清句柄——判死/收割
+        的重启后语境证据面。"""
+        self.dsh.create(str(self.env_dir), "boot")
+        pf = worker_pidfile(str(self.home), str(self.env_dir), "dsh")
+        rec = json.loads(pf.read_text(encoding="utf-8"))
+        self.assertEqual(rec["pid"], self._proc().pid)
+        self.assertEqual(rec["argv"], self._proc().argv)
+        self.dsh.close()
+        self.assertFalse(pf.exists())
+
+    def test_create_native_argv_and_env(self):  # Req: F428 a
+        """spawn 注入收到预期 argv/env：宿主直拉（零 docker）＋宿主 yml
+        patch＋进程 cwd＝载荷根＋env 面（HOME/AGORA_HOME/隔离旗）。"""
         sid = self.dsh.create(str(self.env_dir), "BOOT-TEXT")
         self.assertTrue(sid.startswith("session-"))  # SDK 侧 sid 单值来源
         methods = [m for m, _ in self._proc().server.requests]
         self.assertEqual(methods[:2], ["initialize", "session/prompt"])
         init = self._proc().server.requests[0][1]
-        self.assertEqual(init["cwd"], "/work/task-env")  # 容器挂载位
+        self.assertEqual(init["cwd"], str(self.env_dir))  # 宿主 env 目录
         self.assertEqual(init["provider"], "glm-gptload")
         prompt = self._proc().server.requests[1][1]
         self.assertEqual(prompt["sessionId"], sid)
         self.assertEqual(prompt["contentBlocks"],
                          [{"type": "text", "text": "BOOT-TEXT"}])
-        argv = self._proc().argv  # dsh_bin 形态：sdk profile＋worker patch
-        self.assertIn("--profile", argv)
-        self.assertEqual(argv[argv.index("--profile") + 1], "sdk")
-        patch = argv[argv.index("--patch") + 1]
-        self.assertTrue(patch.endswith("dsh-shim/cordis.worker.yml"))
-        mounts = [argv[i + 1] for i, a in enumerate(argv) if a == "-v"]
-        targets = {m.split(":")[1] for m in mounts if ":" in m}
-        self.assertIn("/work/task-env", targets)
-        self.assertIn("/work/repo", targets)
-        self.assertIn("/work/agora-home", targets)
-        self.assertIn("/work/dsh-home", targets)
+        proc = self._proc()
+        argv = proc.argv
+        self.assertNotIn("docker", argv)  # 产品执行路径零 docker
+        self.assertEqual(argv[:3], ["dsh", "--profile", "sdk"])
+        self.assertEqual(argv[argv.index("--patch") + 1],
+                         str(self.tmp / "dsh-shim" / "cordis.worker.host.yml"))
+        self.assertEqual(proc.cwd, str(self.tmp))  # 载荷根（MCP 相对解析基）
+        env = proc.env
+        self.assertEqual(env["HOME"], str(self.env_dir / ".dsh-worker-home"))
+        self.assertEqual(env["DSH_HOME"], env["HOME"])
+        self.assertEqual(env["AGORA_HOME"], str(self.home))
+        self.assertEqual(env["AGORAD_SCRIPT"], "/dev/null")
+        self.assertEqual(env["DSH_PERMISSION_MODE"], "danger-full-access")
+        self.assertEqual(env["DSH_APPROVAL_POLICY"], "never")
+        self.assertEqual(env["GLM_API_KEY"], "test-key")
+
+    def test_construction_carries_no_root_credential(self):  # Req: F428 e/R4
+        """构造面负断言：argv／env dict／注入帧零 root 牌路径与
+        root.token 字串（root 牌是 daemon 自持面，worker 构造零接触）。"""
+        self.dsh.create(str(self.env_dir), "BOOT-TEXT")
+        proc = self._proc()
+        blob = json.dumps([proc.argv, proc.env])
+        self.assertNotIn("root.token", blob)
+        self.assertNotIn(str(self.home / ".agora"), blob)
+        frames = [p for m, p in proc.server.requests
+                  if m in ("initialize", "session/prompt")]
+        for p in frames:
+            self.assertNotIn("root.token", json.dumps(p))
 
     def test_create_waits_initialize_receipt_before_prompt(self):
         """RC 实证口径：prompt 先于 initialize 应答＝协议拒（竞发被
@@ -243,63 +272,6 @@ class TestDshAdapter(unittest.TestCase):
         # message id 回填成功（create 正常返回即证）。
         sid = self.dsh.create(str(self.env_dir), "b")
         self.assertEqual(self._proc().server.requests[0][0], "initialize")
-
-    def test_create_mounts_main_gitdir_same_path(self):
-        """Req: F187——env/.git gitdir 指针→主仓 .git 同绝对路径 rw 挂载。
-        防投毒（评审环 C 册 F1 回归锚）：指针内容在 worker 可写面——仅当
-        注册区回指（worktrees/<n>/gitdir）解析后等于本 env 才挂载；毒指针
-        （socket/根路径/他仓注册区/悬空）与普通仓（.git 为目录）零追加。"""
-        fake = self.tmp / "fakerepo" / ".git"
-        admin = fake / "worktrees" / "ag-t"
-        admin.mkdir(parents=True)
-        # 回指＝git worktree add 落册原值：<env>/.git 文件路径（非 env 目录）
-        (admin / "gitdir").write_text(f"{self.env_dir}/.git\n",
-                                      encoding="utf-8")
-        dot = self.env_dir / ".git"
-        dot.write_text(f"gitdir: {admin}\n", encoding="utf-8")
-        self.dsh.create(str(self.env_dir), "boot")
-        self.assertIn(f"{fake}:{fake}", self._mounts())
-        # 毒指针：无 .git 祖先（socket/任意路径）→零追加
-        dot.write_text("gitdir: /var/run/docker.sock\n", encoding="utf-8")
-        self.dsh.create(str(self.env_dir), "boot2")
-        self.assertEqual(len(self._mounts()), 4)
-        # 毒指针：他仓注册区（回指他处的 .git≠本 env）→零追加
-        other = self.tmp / "otherrepo" / ".git" / "worktrees" / "ow"
-        other.mkdir(parents=True)
-        (other / "gitdir").write_text(f"{self.tmp / 'other-wt'}/.git\n",
-                                      encoding="utf-8")
-        dot.write_text(f"gitdir: {other}\n", encoding="utf-8")
-        self.dsh.create(str(self.env_dir), "boot3")
-        self.assertEqual(len(self._mounts()), 4)
-        # 毒指针：回指悬空（注册区不存在）→零追加
-        gone = self.tmp / "gone" / ".git" / "worktrees" / "x"
-        dot.write_text(f"gitdir: {gone}\n", encoding="utf-8")
-        self.dsh.create(str(self.env_dir), "boot4")
-        self.assertEqual(len(self._mounts()), 4)
-        # 毒指针：in-env 伪造（ocr 环 TOCTOU 锚——main 落 env 可换源）→零追加
-        inenv = self.env_dir / "sub" / ".git" / "worktrees" / "z"
-        inenv.mkdir(parents=True)
-        (inenv / "gitdir").write_text(f"{self.env_dir}/.git\n",
-                                      encoding="utf-8")
-        dot.write_text(f"gitdir: {inenv}\n", encoding="utf-8")
-        self.dsh.create(str(self.env_dir), "boot6")
-        self.assertEqual(len(self._mounts()), 4)
-        # 毒指针：.git 为 FIFO（ocr 环 DoS 锚——open 永久阻塞面）→零追加
-        dot.unlink()
-        os.mkfifo(str(dot))
-        try:
-            self.dsh.create(str(self.env_dir), "boot7")
-            self.assertEqual(len(self._mounts()), 4)
-        finally:
-            dot.unlink()
-        # 普通仓（.git 为目录）→零追加
-        dot.mkdir()
-        self.dsh.create(str(self.env_dir), "boot5")
-        self.assertEqual(len(self._mounts()), 4)
-
-    def _mounts(self):
-        argv = self.proc_holder["proc"].argv
-        return [argv[i + 1] for i, a in enumerate(argv) if a == "-v"]
 
     def test_inject_three_channels_same_wire(self):
         """三通道映射：inject/inject_notify→session/prompt（唤醒）；
@@ -394,14 +366,14 @@ class TestDshAdapter(unittest.TestCase):
         self.dsh._spawn = bad_spawn
         with self.assertRaises(DshUnavailable):
             self.dsh.create(str(self.env_dir), "boot")
-        self.assertTrue(self._proc().terminated)  # 失败即回收
+        self.assertIsNotNone(self._proc().poll())  # 失败即回收（进程形态）
 
     def test_close_terminates_workers(self):
         sid = self.dsh.create(str(self.env_dir), "boot")
         proc = self._proc()
         self.dsh.close()
         self.assertFalse(self.dsh.has(sid))
-        self.assertTrue(proc.terminated)
+        self.assertIsNotNone(proc.poll())  # 收口＝进程收割（F428 进程形态）
 
     def test_shape_drift_frame_never_kills_reader(self):
         """评审 B 册 W2 回归锚：JSON 合法但字段形状漂移的帧只丢帧——
@@ -560,8 +532,8 @@ class TestV3HarnessRouting(unittest.TestCase):
     """v3 tasksvc（桩件直构）：nested DTO harness／worker 继承与拒／路由。"""
 
     def setUp(self):
-        import shutil
         import tempfile
+
         from agorad.gitstore import GitStore
         from agorad.tasksvc import TaskService
         from tests.test_v3_task_service import GitxStub, OcStub

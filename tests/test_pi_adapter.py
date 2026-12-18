@@ -15,21 +15,24 @@
 import json
 import os
 import queue
-import threading
+import subprocess
+import sys
 import time
 import unittest
-from unittest import mock  # Req: F231 create 清残名锚（AGORA_PI_DOCKER 注入）
-import urllib.error
-import urllib.request
 import uuid
 from pathlib import Path
 
-import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from agorad.access.dsh import HarnessRouter  # noqa: E402
-from agorad.access.pi import Pi, PiUnavailable  # noqa: E402
-
+from agorad.access.dsh import (
+    HarnessRouter,
+    _pidfile_write,
+    worker_pidfile,
+)
+from agorad.access.pi import (
+    Pi,
+    PiUnavailable,
+)
 
 # ---- A 段基件：进程内假 pi RPC 服务端（JSONL 帧） ----
 
@@ -126,11 +129,13 @@ class _FakeStderr:
 
 
 class _FakeProc:
-    """Popen 形桩（字节管道）：stdin 写→服务端同步应答；stdout 队列块源。"""
+    """Popen 形桩（字节管道）：stdin 写→服务端同步应答；stdout 队列块源；
+    pid 记账（F428 spawn 注入断言面）。"""
 
     def __init__(self, argv, stdin=None, stdout=None, stderr=None, env=None,
-                 cwd=None):
-        self.argv, self.env = argv, env
+                 cwd=None, start_new_session=None):
+        self.argv, self.env, self.cwd = argv, env, cwd
+        self.pid = 424242  # 桩 pid（无 /proc 实体→句柄复核恒 gone）
         self.out = _FakeStdout()
         self.server = _FakeServer(self.out)
         self.stdin = _FakeStdin(self.server)
@@ -154,6 +159,7 @@ class _FakeProc:
         self.terminate()
 
     def wait(self, timeout=None):
+        self._alive = False  # 组收割后等退＝进程消亡（F428 进程形态）
         return 0
 
 
@@ -174,7 +180,7 @@ class TestPiAdapter(unittest.TestCase):
             self.proc_holder["proc"] = proc
             return proc
 
-        self.pi = Pi(repo_root=str(self.tmp), image="test-img",
+        self.pi = Pi(repo_root=str(self.tmp),
                      home=str(self.home), spawn=spawn)
         self._old_key = os.environ.get("GLM_API_KEY")
         os.environ["GLM_API_KEY"] = "test-key"
@@ -209,59 +215,64 @@ class TestPiAdapter(unittest.TestCase):
         name = proc.server.requests[1][1]
         self.assertEqual(name["name"], "t1: 标题")
 
-    def test_create_reaps_stale_container_name(self):  # Req: F231（ocr 轮2）
-        """create 前清前代残名（dsh 同款）：exited 蹲占确定性名幂等收割。"""
-        args_path = self.tmp / "docker-args"
-        script = self.tmp / "fake-docker"
-        script.write_text(
-            "#!/bin/sh\necho \"$@\" > '" + str(args_path) + "'\n"
-            "echo exited\nexit 0\n", encoding="utf-8")
-        script.chmod(0o755)
-        with mock.patch.dict(os.environ,
-                             {"AGORA_PI_DOCKER": str(script)}):
-            sid = self.pi.create(str(self.env_dir), "BOOT-TEXT")
-        self.assertTrue(sid)
-        calls = args_path.read_text(encoding="utf-8").split()
-        self.assertEqual(calls[:2], ["rm", "-f"])  # 残名收割先于 run
-        name = calls[2]
-        self.assertTrue(name.startswith("agora-pi-"))
-        argv = self._proc().argv  # run 侧挂同名（判死探针/收割共判据）
-        self.assertEqual(argv[argv.index("--name") + 1], name)
+    def test_create_refuses_live_worker_same_env(self):  # Req: F428/R3
+        """create 前句柄复核：同 env 活 worker 在场→拒 spawn 防双 worker
+        （dsh 同款共享面）。"""
+        proc = subprocess.Popen(["sleep", "30"])
+        self.addCleanup(proc.kill)
+        pf = worker_pidfile(str(self.home), str(self.env_dir), "pi")
+        _pidfile_write(pf, proc.pid, ["sleep", "30"])
+        with self.assertRaises(PiUnavailable) as cm:
+            self.pi.create(str(self.env_dir), "boot")
+        self.assertIn("双 worker", str(cm.exception))
+        self.assertIsNone(proc.poll())
+
+    def test_create_clears_stale_pidfile(self):  # Req: F428/R3
+        """残留句柄（进程已死）幂等清零——create 照常建。"""
+        pf = worker_pidfile(str(self.home), str(self.env_dir), "pi")
+        _pidfile_write(pf, 999999, ["pi", "--gone"])
+        sid = self.pi.create(str(self.env_dir), "boot")
+        self.assertEqual(sid, self._proc().server.session_id)
+        rec = json.loads(pf.read_text(encoding="utf-8"))
+        self.assertEqual(rec["pid"], self._proc().pid)  # 残清后落新句柄
 
     def test_create_argv_shape(self):
-        """spawn 形态（run-pi-worker.sh 同款）：docker run -i＋host 网络＋
-        宿主 UID＋挂载面（仓 ro/env/agora-home ro/pi-home＋四件 ro 钉死）＋
-        -w 会话根＋pi 内层参数；GLM key 只进进程 env。"""
+        """spawn 形态（F428 原生）：宿主直拉 pi rpc（零 docker）＋会话
+        cwd＝宿主 env 目录（shim 写闸判定根）＋agent-dir/extension 宿主
+        相对/载荷根路径；GLM key 只进进程 env。"""
         self.pi.create(str(self.env_dir), "boot")
-        argv = self._proc().argv
-        # Req: F231 --name 确定性容器名（判死探针/收割共一判据）插在 --rm 后
-        self.assertEqual(argv[:4], ["docker", "run", "-i", "--rm"])
-        self.assertEqual(argv[4], "--name")
-        self.assertTrue(argv[5].startswith("agora-pi-"))
-        self.assertEqual(argv[6], "--init")
-        self.assertIn("--network=host", argv)
-        self.assertEqual(argv[argv.index("-w") + 1], "/work/task-env")
-        i = argv.index("pi")
-        self.assertEqual(argv[i:i + 8],
-                         ["pi", "--mode", "rpc", "--no-approve",
-                          "--agent-dir", "/work/pi-home/agent",
-                          "--model", "glm-gptload/glm-5.3"])
+        proc = self._proc()
+        argv = proc.argv
+        self.assertNotIn("docker", argv)  # 产品执行路径零 docker
+        self.assertEqual(argv[:4], ["pi", "--mode", "rpc", "--no-approve"])
+        self.assertEqual(argv[argv.index("--agent-dir") + 1],
+                         ".pi-worker-home/agent")  # cwd=env_dir 相对
+        self.assertEqual(argv[argv.index("--model") + 1],
+                         "glm-gptload/glm-5.3")
         self.assertEqual(argv[argv.index("--extension") + 1],
-                         "/work/repo/pi-shim/agora-pi-shim.ts")
-        mounts = [argv[i + 1] for i, a in enumerate(argv) if a == "-v"]
-        targets = [m.split(":")[1].split(":")[0] for m in mounts]
-        for t in ("/work/repo", "/work/task-env", "/work/agora-home",
-                  "/work/pi-home"):
-            self.assertIn(t, targets)
-        # 四件 ro 钉死（W-1 形态）
-        pinned = [m for m in mounts if m.endswith(":ro")]
-        for f in ("models.json", "settings.json", "mcp.json", "extensions"):
-            self.assertTrue(any(f"/agent/{f}" in m for m in pinned), f)
-        self.assertEqual(self._proc().env["GLM_API_KEY"], "test-key")
+                         str(self.tmp / "pi-shim" / "agora-pi-shim.ts"))
+        self.assertEqual(proc.cwd, str(self.env_dir))  # 写闸判定根
+        env = proc.env
+        self.assertEqual(env["HOME"], str(self.env_dir / ".pi-worker-home"))
+        self.assertEqual(env["AGORA_HOME"], str(self.home))
+        self.assertEqual(env["AGORAD_SCRIPT"], "/dev/null")
+        self.assertEqual(env["GLM_API_KEY"], "test-key")
+
+    def test_construction_carries_no_root_credential(self):  # Req: F428 e/R4
+        """构造面负断言：argv／env dict／注入帧零 root 牌路径与
+        root.token 字串（dsh 同款）。"""
+        self.pi.create(str(self.env_dir), "boot")
+        proc = self._proc()
+        blob = json.dumps([proc.argv, proc.env])
+        self.assertNotIn("root.token", blob)
+        self.assertNotIn(str(self.home / ".agora"), blob)
+        frames = [p for t, p in proc.server.requests]
+        for p in frames:
+            self.assertNotIn("root.token", json.dumps(p))
 
     def test_pi_home_seed_and_tamper_overwrite(self):
-        """四件预置（mk 形态）＋逐次重播种（W-1 补注：pi-home 经
-        /work/task-env 路径可写——篡改不跨 spawn 存活）。"""
+        """四件预置（mk 形态）＋逐次重播种（W-1 补注：pi-home 为 worker
+        可写面——篡改不跨 spawn 存活）。"""
         self.pi.create(str(self.env_dir), "boot")
         agent = self._agent()
         for f in ("models.json", "settings.json", "mcp.json"):
@@ -276,29 +287,6 @@ class TestPiAdapter(unittest.TestCase):
         models2 = (agent / "models.json").read_text(encoding="utf-8")
         self.assertIn("${GLM_API_KEY}", models2)
         self.assertNotIn("tampered", models2)
-
-    def test_create_mounts_main_gitdir_same_path(self):
-        """Req: F187 同源锚——env/.git gitdir 指针→主仓 .git 同路径 rw 挂载；
-        毒指针（无 .git 祖先）零追加。"""
-        fake = self.tmp / "fakerepo" / ".git"
-        admin = fake / "worktrees" / "ag-t"
-        admin.mkdir(parents=True)
-        (admin / "gitdir").write_text(f"{self.env_dir}/.git\n",
-                                      encoding="utf-8")
-        (self.env_dir / ".git").write_text(f"gitdir: {admin}\n",
-                                           encoding="utf-8")
-        self.pi.create(str(self.env_dir), "boot")
-        mounts = self._mounts()
-        self.assertIn(f"{fake}:{fake}", mounts)
-        # 毒指针：无 .git 命名祖先 →零追加
-        (self.env_dir / ".git").write_text(
-            "gitdir: /var/run/docker.sock\n", encoding="utf-8")
-        self.pi.create(str(self.env_dir), "boot2")
-        self.assertEqual(len(self._mounts()), 8)  # 基础 8 挂载（含四钉）
-
-    def _mounts(self):
-        argv = self.proc_holder["proc"].argv
-        return [argv[i + 1] for i, a in enumerate(argv) if a == "-v"]
 
     def test_inject_idle_prompt_busy_steer(self):
         """注入映射（任务页定则）：idle→prompt（唤醒起回合）；busy→steer
@@ -416,7 +404,7 @@ class TestPiAdapter(unittest.TestCase):
         self.pi._spawn = bad_spawn
         with self.assertRaises(PiUnavailable):
             self.pi.create(str(self.env_dir), "boot")
-        self.assertTrue(self._proc().terminated)  # 失败即回收
+        self.assertIsNotNone(self._proc().poll())  # 失败即回收（进程形态）
 
     def test_create_early_exit_rolls_back(self):
         def dead_spawn(argv, **kw):
@@ -476,7 +464,7 @@ class TestPiAdapter(unittest.TestCase):
         proc = self._proc()
         self.pi.close()
         self.assertFalse(self.pi.has(sid))
-        self.assertTrue(proc.terminated)
+        self.assertIsNotNone(proc.poll())  # 收口＝进程收割（F428 进程形态）
 
     def test_missing_key_or_env_rejected(self):
         os.environ.pop("GLM_API_KEY", None)
@@ -609,8 +597,8 @@ class TestV3HarnessRoutingPi(unittest.TestCase):
     """v3 tasksvc（桩件直构）：nested DTO harness=pi／worker 继承与拒／路由。"""
 
     def setUp(self):
-        import shutil
         import tempfile
+
         from agorad.gitstore import GitStore
         from agorad.tasksvc import TaskService
         from tests.test_v3_task_service import GitxStub, OcStub
