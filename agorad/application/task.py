@@ -23,6 +23,7 @@ import json
 import os
 import re
 import secrets
+import shlex
 import threading
 import time
 import weakref
@@ -265,6 +266,104 @@ def _norm_execution_values(value):
     return model, project_dir, harness
 
 
+# ---- verify 命令卫生静态闸（Req: F429 复原 F99 判据，两阻断类）----
+
+_DEP_SEGMENTS = frozenset({"venv", ".venv", "node_modules", "site-packages"})
+_SHELL_PUNCT = frozenset("();<>|&")
+_ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
+_DOLLAR_HOME_RE = re.compile(r"\$\{HOME\}|\$HOME(?![A-Za-z0-9_])")
+_HYGIENE_HINTS = {
+    "ABSOLUTE_CD": "绝对 cd/pushd 改写 cwd 语义、脱离任务 env（ag-df192c 假红）"
+                   "——改用相对路径 cd",
+    "PROJECT_PATH": "绝对路径落在主仓内，verify 将读改主检出而非任务 env 副本"
+                    "——改用相对路径或依赖目录（venv/node_modules）",
+}
+
+
+def _quoted_literal(tok):
+    return len(tok) >= 2 and tok[0] in "\"'" and tok[-1] == tok[0]
+
+
+def _expand_home(text, home):
+    """$HOME/${HOME}/~ 展开（~user 形态不属本 HOME，保持字面）；home 空＝
+    home 相关判定跳过（F99 fail-open），文本原样返回。"""
+    if not home:
+        return text
+    text = _DOLLAR_HOME_RE.sub(home, text)
+    return home + text[1:] if text == "~" or text.startswith("~/") else text
+
+
+def _hygiene_findings(cmd, project_dir):
+    """verify 命令纯静态分析（只读不执行、不展开命令替换），返回
+    (code, fragment) 列表。ABSOLUTE_CD＝cd/pushd 首操作数绝对路径
+    （含 $HOME/~ 展开与赋值前缀/引号包命令字形态）；PROJECT_PATH＝
+    非引号字面量 token 中落主仓内（非依赖段）的绝对路径（剥 VAR=
+    前缀按冒号分段，realpath 归一两侧）。引号字面量放行；shlex 解析
+    失败＝fail-open 静默放行。已知限：命令替换/变量间接/ANSI-C 引用
+    与引号拼接形态放行（F99 同款静态限）。"""
+    project = os.path.realpath(project_dir) if project_dir else None
+    home = os.environ.get("HOME") or ""
+    try:
+        # 换行与 ; 同为命令分隔符：先归一，免 true\ncd /tmp 单段逃过 cd 判
+        lex = shlex.shlex(cmd.replace("\r", "\n").replace("\n", "; "),
+                          posix=False, punctuation_chars=True)
+        lex.whitespace_split = True
+        toks = list(lex)
+    except ValueError:
+        return []
+    segs, seg = [], []
+    for tok in toks + [";"]:  # 哨兵切尾段
+        if tok and all(c in _SHELL_PUNCT for c in tok):
+            if seg:
+                segs.append(seg)
+                seg = []
+        else:
+            seg.append(tok)
+    findings = []
+    for seg in segs:
+        body = list(seg)
+        while body and _ASSIGN_RE.match(body[0]) \
+                and not _quoted_literal(body[0]):
+            body.pop(0)  # 赋值前缀（ENV=a cd /tmp）：剥出真命令字
+        cd_tok = None
+        if body and body[0].strip("\"'") in ("cd", "pushd"):
+            for tok in body[1:]:
+                if tok.startswith("-") and tok != "-":
+                    continue
+                raw = tok[1:-1] if _quoted_literal(tok) else tok
+                if os.path.isabs(_expand_home(raw, home)):
+                    cd_tok = tok
+                    findings.append(("ABSOLUTE_CD", tok))
+                break  # 只判首个非旗标操作数
+        for tok in seg:
+            if tok is cd_tok or _quoted_literal(tok):
+                continue  # cd 已判；引号字面量放行（grep 模式不误杀）
+            for piece in _expand_home(
+                    _ASSIGN_RE.sub("", tok, count=1), home).split(":"):
+                if not piece.startswith("/") or project is None:
+                    continue
+                abs_p = os.path.realpath(piece)
+                rel = ("" if abs_p == project
+                       else abs_p[len(project) + 1:]
+                       if abs_p.startswith(project + os.sep) else None)
+                if rel is not None \
+                        and _DEP_SEGMENTS.isdisjoint(rel.split(os.sep)) \
+                        and ("PROJECT_PATH", tok) not in findings:
+                    findings.append(("PROJECT_PATH", tok))
+    return findings
+
+
+def _reject_dirty_verify_cmd(cmd, project_dir):
+    """登记面卫生闸（F429）：命中即拒、零副作用，报因含 code/fragment/hint。"""
+    try:
+        findings = _hygiene_findings(cmd or "", project_dir)
+    except ValueError:  # NUL 等不可静态判定输入：fail-open（F99 同哲学）
+        return
+    for code, fragment in findings:
+        raise _invalid(f"verify.cmd 卫生闸拒绝 code={code} "
+                       f"fragment={fragment!r} hint={_HYGIENE_HINTS[code]}")
+
+
 class TaskService:
     """task 创建/读取/更新/内部派发入口（公开写经 OperationService）。"""
 
@@ -455,6 +554,7 @@ class TaskService:
         elif parent_id and parent_id not in rows:
             raise ApiError(code="not_found",
                            message=f"父任务不存在: {parent_id}")
+        _reject_dirty_verify_cmd(verify.get("cmd"), project_dir)  # F429
         req_raw = _opt_str(spec.execution.get("req_id"), "execution.req_id")
         req_id = self._resolve_req_id(req_raw, operation_id, rows.values())
         after = validate_after(None, spec.execution.get("after"), rows)
@@ -809,6 +909,19 @@ class TaskService:
             if not can_update_field(name, state, in_gate=False):
                 raise _invalid(f"字段不可更新@{state.value}: {name}")
             applied[name] = self._norm_update_value(name, value)
+        proj = row.get("project_dir")  # F429：行可缺键（创建时未带）
+        if "execution" in applied \
+                and applied["execution"].get("project_dir") is not None:
+            new_proj = applied["execution"]["project_dir"]
+            if new_proj != proj:  # 换 project_dir 单独更新同闸（两步布防）
+                _reject_dirty_verify_cmd(
+                    (row.get("verify") or {}).get("cmd"), new_proj)
+            proj = new_proj
+        for name in ("verify", "verify.cmd"):  # F429：verify 登记同闸
+            if name in applied:
+                _reject_dirty_verify_cmd(
+                    applied[name] if name == "verify.cmd"
+                    else applied[name].get("cmd"), proj)
         if "after" in applied:  # 重跑环检测
             res = {r["id"]: data_to_resource(r)
                    for r in self._store.tasks_v4_all()}
