@@ -81,6 +81,7 @@ class FakeHost:
         self.calls = []
         self.verify_env_outcome = "passed"
         self.integration_outcome = "passed"
+        self.integration_files = None  # F430 conflict 相位清单
         self.deliver_outcome = "delivered"
         self.fail = None
 
@@ -97,7 +98,8 @@ class FakeHost:
     def verify_integration(self, task_id, *, head, base, effect_id):
         self.calls.append(("verify_integration", head, base, effect_id))
         self._maybe_fail("verify_integration")
-        return {"outcome": self.integration_outcome}
+        return {"outcome": self.integration_outcome,
+                "conflict_files": self.integration_files}
 
     def deliver(self, task_id, *, head, base, effect_id):
         self.calls.append(("deliver", head, base, effect_id))
@@ -685,6 +687,35 @@ class TestDeliveryBranches(_Base):
         self.assertEqual(out["run"].state.value, "succeeded")
         self.assertEqual(out["outcome"]["outcome"], "head_changed")
         self.assertNotIn("deliver", self.host_labels())
+
+
+class TestHeadChangedBranches(_Base):  # Req: F430
+    def test_integration_conflict_maps_head_changed_with_files(self):
+        # 宿主 rebase 冲突（outcome=conflict）→reopened/succeeded 零交付
+        self.dispatch_task(tid="ag-ic")
+        self.make_wf()
+        self.host.integration_outcome = "conflict"
+        self.host.integration_files = ["a.txt", "b/c.txt"]
+        out = self.complete(tid="ag-ic")
+        self.assertEqual(out["task"].state.value, "reopened")
+        self.assertEqual(out["run"].state.value, "succeeded")
+        self.assertEqual(out["outcome"],
+                         {"outcome": "head_changed",
+                          "conflict_files": ["a.txt", "b/c.txt"]})
+        self.assertNotIn("deliver", self.host_labels())  # 零交付零 notify
+        self.assertNotIn("notify", self.host_labels())
+
+    def test_delivery_head_changed_maps_reopened_zero_notify(self):
+        # 交付相位 non-ff（宿主 outcome=head_changed）→同一 reopened 收口
+        # （completion_settle 直写终态，无 finish 记录——F355 既有语义）
+        self.dispatch_task(tid="ag-dh")
+        self.make_wf()
+        self.host.deliver_outcome = "head_changed"
+        out = self.complete(tid="ag-dh")
+        self.assertEqual(out["task"].state.value, "reopened")
+        self.assertEqual(out["run"].state.value, "succeeded")
+        self.assertEqual(out["outcome"]["outcome"], "head_changed")
+        self.assertNotIn("notify", self.host_labels())
 
 
 class TestCrashWindows(_Base):

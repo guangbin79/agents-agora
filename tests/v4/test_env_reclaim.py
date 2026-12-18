@@ -385,7 +385,8 @@ class TestRetain(_Base):
         self.assertEqual(
             host.deliver(tid, head=self.gitx.head(env), base=base,
                          effect_id="e"),
-            {"outcome": "failed", "error": "non_ff"})  # 真 merge 判 non-ff
+            {"outcome": "head_changed",
+             "error": "non_ff"})  # F430 有意翻转：non-ff＝主支前移→head_changed
         wf, registry = self.drive_wf(_NonFfHost())
         out = wf.drive(tid, registry.new_run(
             WorkflowName.COMPLETION, tid).id)

@@ -218,7 +218,7 @@ class TestVerifyMatrix(_Base):
                                            base="b" * 40,
                                            effect_id="run-1-integration-3-0")
         self.assertLess(time.monotonic() - t0, 3)  # killpg 及时收杀
-        self.assertEqual(out, {"outcome": "failed"})  # 超时＝质量败
+        self.assertEqual(out["outcome"], "failed")  # 超时＝质量败
         self.assertEqual(self.sink.metas[0]["rc"], 124)  # overrun 惯例位
         self.assertEqual(self.sink.metas[0]["phase"], "verify_integration")
 
@@ -288,13 +288,15 @@ class TestDeliverMatrix(_Base):
         self.assertEqual(out, {"outcome": "delivered"})
         self.assertEqual(merge.calls, [(env, str(self.repo), "main")])
 
-    def test_managed_merge_non_ff_failed(self):  # Req: F380
+    def test_managed_merge_non_ff_head_changed(self):  # Req: F430 有意翻转
+        # F380 原钉 non-ff→failed；F430 起 non-ff＝主支前移，改回可判别
+        # head_changed（workflow 映射 reopened 退 worker，零 blocked 判死）
         self.host.gitx = FakeMergeGitx(outcome="non-ff")
         self.seed_task()
         self.seed_dispatch("ag-h1")
         out = self.host.deliver("ag-h1", head="a" * 40, base="b" * 40,
                                 effect_id="run-1-delivery-4-0")
-        self.assertEqual(out, {"outcome": "failed", "error": "non_ff"})
+        self.assertEqual(out, {"outcome": "head_changed", "error": "non_ff"})
 
     def test_managed_git_sickness_infra_error(self):  # Req: F380
         self.host.gitx = FakeMergeGitx(error=RuntimeError("git boom"))
@@ -324,6 +326,110 @@ class TestDeliverMatrix(_Base):
         self.assertEqual(out2, {"outcome": "delivered"})  # 幂等复推
         self.assertEqual(_git("rev-parse", "refs/heads/main",
                               cwd=self.repo).stdout.strip(), head)
+
+
+class TestIntegrationDelivery(_Base):
+    """F430 集成一步真 git 面：主支前移（重放干净/冲突/验证后再动）。
+
+    (a) 干净→交付成功，main 含重放提交、env 分支不动、历史线性、集成验证
+    cwd＝集成检出、检出回收；(b) 冲突→reopened＋零合并＋清单经 post+inject
+    到 worker；(c) 验证与交付之间主支又动→reopened 不判死。
+    """
+
+    def _seed_worker_commit(self, tid, name="feature.txt", body="feat\n"):
+        env, _ = self.seed_dispatch(tid)
+        p = pathlib.Path(env) / name
+        p.write_text(body)
+        _git("add", name, cwd=env)
+        _git("-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q",
+             "-m", f"feat {name}", cwd=env)
+        return env, self.gitx.head(env)
+
+    def _advance_main(self, name="other.txt", body="main\n"):
+        (self.repo / name).write_text(body)
+        _git("add", name, cwd=self.repo)
+        _git("-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q",
+             "-m", f"main {name}", cwd=self.repo)
+        return _git("rev-parse", "refs/heads/main", cwd=self.repo) \
+            .stdout.strip()
+
+    def test_replay_clean_delivers_replayed_tip(self):  # Req: F430 (a)
+        self.seed_task(tid="ag-it", verify_cmd="cat feature.txt",
+                       target_branch="main")
+        env, sha = self._seed_worker_commit("ag-it")
+        t1 = self._advance_main()
+        out = self.wf.complete(ROOT, "root", "ag-it", 1,
+                               {"kind": "commit", "sha": sha}, "op-it")
+        self.assertEqual(out["task"].state.value, "closed")
+        self.assertEqual(out["run"].state.value, "succeeded")
+        main = _git("rev-parse", "refs/heads/main",
+                    cwd=self.repo).stdout.strip()
+        self.assertNotEqual(main, t1)  # 快进到重放 tip
+        self.assertNotEqual(main, sha)
+        self.assertIn("feat", (self.repo / "feature.txt").read_text())
+        self.assertIn("main", (self.repo / "other.txt").read_text())
+        self.assertEqual(
+            _git("rev-list", "--merges", "main", cwd=self.repo).stdout,
+            "")  # 历史线性（零 merge commit）
+        self.assertEqual(  # env 分支不被改写
+            _git("rev-parse", f"refs/heads/{pathlib.Path(env).name}",
+                 cwd=self.repo).stdout.strip(), sha)
+        integ = pathlib.Path(f"{env}__gate")
+        self.assertFalse(integ.exists())  # 交付后回收集成检出
+        phases = [(m["phase"], m["cwd"]) for m in self.sink.metas]
+        self.assertIn(("verify_integration", str(integ)), phases)  # 新锚：cwd=集成检出
+        self.assertIn(("verify_env", env), phases)  # verify_env 相位 cwd 不变
+
+    def test_replay_conflict_reopens_and_notifies_files(self):  # Req: F430 (b)
+        self.seed_task(tid="ag-ic", verify_cmd="true", target_branch="main")
+        env, sha = self._seed_worker_commit("ag-ic", "shared.txt", "worker\n")
+        t1 = self._advance_main("shared.txt", "main\n")
+        with self.store.uow():  # 预置 worker 活绑定（inject 路由）
+            self.store.put_session_binding(WORKER, "ses-1", 1, True)
+        out = self.wf.complete(ROOT, "root", "ag-ic", 1,
+                               {"kind": "commit", "sha": sha}, "op-ic")
+        self.assertEqual(out["task"].state.value, "reopened")
+        self.assertEqual(out["run"].state.value, "succeeded")
+        self.assertEqual(out["outcome"]["outcome"], "head_changed")
+        self.assertEqual(out["outcome"]["conflict_files"], ["shared.txt"])
+        self.assertEqual(  # 零合并：main 仍在自己的 tip
+            _git("rev-parse", "refs/heads/main", cwd=self.repo)
+            .stdout.strip(), t1)
+        self.assertEqual(  # env 分支不动
+            _git("rev-parse", f"refs/heads/{pathlib.Path(env).name}",
+                 cwd=self.repo).stdout.strip(), sha)
+        rows = self.messages()
+        self.assertEqual(len(rows), 1)  # post 落账恰一
+        self.assertIn("冲突文件: shared.txt", rows[0]["body"])
+        self.assertEqual(self.sessions.injected, [("ses-1", rows[0]["body"])])
+        self.assertFalse(pathlib.Path(f"{env}__gate").exists())  # 冲突回收
+
+    def test_main_moved_between_verify_and_deliver_reopens(self):  # (c)
+        self.seed_task(tid="ag-im", verify_cmd="true", target_branch="main")
+        env, sha = self._seed_worker_commit("ag-im")
+        orig = self.host.verify_integration
+
+        def advance_after(task_id, *, head, base, effect_id):
+            res = orig(task_id, head=head, base=base, effect_id=effect_id)
+            # 主支推进是 git 子进程：UoW 属主线程禁 subprocess——借宿主
+            # helper 线程（与生产效果同通道）
+            self.host._off_guard(lambda: self._advance_main("late.txt"),
+                                 self.host._join_budget())
+            return res
+
+        self.host.verify_integration = advance_after
+        out = self.wf.complete(ROOT, "root", "ag-im", 1,
+                               {"kind": "commit", "sha": sha}, "op-im")
+        self.assertEqual(out["task"].state.value, "reopened")  # 不判死
+        self.assertEqual(out["run"].state.value, "succeeded")
+        self.assertEqual(out["outcome"]["outcome"], "head_changed")
+        self.assertEqual(  # 零合并：main 停在 gate 外的那次推进
+            _git("rev-parse", "refs/heads/main", cwd=self.repo).stdout.strip(),
+            self._gitx_head_main())
+
+    def _gitx_head_main(self):
+        return _git("rev-parse", "refs/heads/main",
+                    cwd=self.repo).stdout.strip()
 
 
 class TestNotifyMatrix(_Base):

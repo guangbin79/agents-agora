@@ -9,7 +9,8 @@ operation）→ registry.new_run（pinned run）——两步禁嵌套 UoW，assi
 逐 effect 独立 operation 幂等执行→finish succeeded）。效果顺序冻结：
 preflight→build_env→create_session→issue_identity→bind→wake；所有效果
 经 EffectRunner（DispatchEffectRunner），workflow 零直接 Gitx/
-SessionGateway 调用（网关仅构造注入 runner）。RecoverableEffectError：
+SessionGateway 调用（网关仅构造注入 runner；例外＝_settle_failed 收口
+时对遗留启动会话的 terminate＋bootstrap 牌撤销清理，Req: F430）。RecoverableEffectError：
 run 保持 waiting、task 保持 dispatched，同键重试只执行未完成效果；
 UnrecoverableEffectError：dispatch_fail operation（system-agorad）一次
 收口 run failed＋task 经新合法迁移 dispatched→blocked＋error 入该
@@ -30,10 +31,12 @@ state_conflict；CancelGuard 每 effect 前复核 task 未 cancelled——cancel
 即结算 run 并停止后续效果（跨进程 cancel 兜底），零取消后 env/session/
 token。
 """
+import contextlib
 import time
 
 from agorad.api import ApiError
-from agorad.access.effect_runner import (DispatchEffectRunner,
+from agorad.access.effect_runner import (EFFECT_ACTION, EFFECT_PRINCIPAL,
+                                         DispatchEffectRunner,
                                          UnrecoverableEffectError)
 from agorad.application.task import (data_to_resource, resource_to_data,
                                      task_lock)
@@ -48,6 +51,7 @@ __all__ = ["DispatchWorkflow", "DISPATCH_BOOT", "CancelGuard",
            "RunCancelled", "settle_cancelled_run"]
 
 DISPATCH_BOOT = "agora-dispatch-boot"  # create_session 首条注入（wake 不重复）
+_CREATE_SESSION_IDX = 2  # 效果序：preflight(0)→build_env(1)→create_session(2)
 _WORKFLOW_VERSION = 1
 # 效果顺序冻结＋各自 params 键位（params 最小面，入 operation payload）
 _EFFECT_PARAMS = (
@@ -334,7 +338,11 @@ class DispatchWorkflow:
 
     def _settle_failed(self, run, task_id, err):
         """Unrecoverable 收口：run failed＋task dispatched→blocked＋error
-        入 dispatch_fail operation payload（canonical 先于 mutate）。"""
+        入 dispatch_fail operation payload（canonical 先于 mutate）。F430：
+        create_session 已留会话则尽力而为 terminate＋revoke_session 撤其
+        bootstrap 牌（连 credential.json/token 文件）——防无身份会话带
+        shell 滞留读面。网关/撤销病放弃——重派侧 bind 接管闸兜底。"""
+        self._cleanup_created_session(task_id, run.id)
         now = self._clock()
         payload = {"run_id": run.id, "task_id": task_id, "step": run.step,
                    "attempt": run.attempt,
@@ -366,3 +374,26 @@ class DispatchWorkflow:
         blocked = transition_task(task, TaskState.BLOCKED, now)  # F341 新边
         return {"run": run_data,
                 "task": self._store.put_task_v4(resource_to_data(blocked))}
+
+    def _cleanup_created_session(self, task_id, run_id):
+        """F430：读取 create_session 效果记录（单步工作流恒 start/1 位）
+        的 sid，尽力而为 terminate 遗留启动会话＋revoke_session 撤销该
+        会话 bootstrap 牌（文件面 credential.json/token 连目录清；worker
+        自名义过权限闸）。撤销病/删除病一律放弃（重派接管闸兜底）。"""
+        rec = self._store.get_operation(
+            EFFECT_PRINCIPAL, EFFECT_ACTION,
+            f"{run_id}-start-1-{_CREATE_SESSION_IDX}")
+        sid = ((rec.result or {}).get("result") or {}).get("sid") \
+            if rec is not None else None
+        if not (isinstance(sid, str) and sid):
+            return
+        terminate = getattr(self._sessions, "terminate", None)
+        if callable(terminate):
+            with contextlib.suppress(Exception):
+                terminate(sid)
+        revoke = getattr(self._identity, "revoke_session", None)
+        if callable(revoke):
+            pid = worker_principal_for_task(task_id)
+            with contextlib.suppress(Exception):  # 同键幂等；CAS 病放弃
+                revoke(pid, sid, pid, "worker",
+                       f"{run_id}-identity-cleanup")

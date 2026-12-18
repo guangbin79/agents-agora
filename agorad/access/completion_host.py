@@ -19,10 +19,15 @@ resources 每效果独立 acquire(row.project_dir)→finally release；goal
 记 artifact（extra 携 effect_id）；spawn OSError（cwd/env 病）与 dispatch
 build_env 记录缺失/非法、cmd 未登记→outcome=infra_error 带 error；
 notify 网关注入瞬断→RecoverableGateError（穿 UoW 回滚零记录，重试重执
-行）；OOB 交付 head=None→跳 git 返 outcome=delivered；managed 交付
-merge_ff ok→delivered、non-ff→failed（error=non_ff）、git 机械病→
-infra_error。宿主不建去重表——重放幂等靠 gate probe-first＋merge_ff
-already-up-to-date 幂等＋ambient 消息 id 由 (task,to,body) 确定性派生。
+行）；OOB 交付 head=None→跳 git 返 outcome=delivered。managed 集成相位
+（F430）：目标支 tip（local_branch_sha 权威定基）建 detached 集成检出
+＋rebase_onto 重放 env 提交——冲突→outcome=conflict（清单 post+inject
+两步送达 worker）；干净→重放 tip 上跑验收（cwd=集成检出）。managed 交
+付：集成检出在盘即以其验证过的 tip ff_sha 快进（ok→delivered、non-ff
+→head_changed——主支在验证后又动了，退回 worker 不判死）、检出缺席
+（异常残留路径）回退 merge_ff env 直并；git 机械病→infra_error。宿主
+不建去重表——重放幂等靠 gate probe-first＋ff/merge already-up-to-date
+幂等＋ambient 消息 id 由 (task,to,body) 确定性派生。
 
 notifier＝ambient 适配器（AmbientNotifier）：store.put_message_v4 直写
 落当前事务（禁经 MailboxService——嵌套 UoW），返回 to 的活绑定 sid 供
@@ -31,6 +36,7 @@ host 统一经 _off_guard 注入。store/sessions/gate_resources 为组合根迟
 顺序 chicken-egg，main 组合后即接同实例）。
 """
 import atexit
+import contextlib
 import hashlib
 import os
 import signal
@@ -38,6 +44,7 @@ import subprocess
 import sys
 import threading
 import time
+from pathlib import Path
 
 from agorad.access.completion_gate import RecoverableGateError
 from agorad.access.effect_runner import recorded_env
@@ -181,7 +188,78 @@ class ProductionCompletionHost:
         return self._verify(task_id, "verify_env", effect_id)
 
     def verify_integration(self, task_id, *, head, base, effect_id):
-        return self._verify(task_id, "verify_integration", effect_id)
+        row = self.store.get_task_v4(task_id)
+        if row is None:
+            return {"outcome": "infra_error",
+                    "error": f"task 不存在: {task_id}"}
+        if (row.get("delivery") or {}).get("deliverable", "managed") \
+                != "managed":  # OOB/external 无合并面——照旧 env 内复跑
+            return self._verify(task_id, "verify_integration", effect_id)
+        return self._verify_integration_managed(row, task_id, effect_id)
+
+    def _verify_integration_managed(self, row, task_id, effect_id):
+        """F430 集成一步：目标支 tip（local_branch_sha 权威定基，非
+        build_integration 的 baseline）建 detached 集成检出，rebase_onto
+        把 env 分支提交重放上去（env 分支不被改写）。冲突→outcome=
+        conflict（conflicts 出参取证，F105）＋清单经 _push 两步送达
+        worker；干净→以重放 tip 跑验收（cwd=集成检出，不再 env 复跑），
+        检出留盘交付相位 ff 快进用（deliver 尾回收）。"""
+        cmd = (row.get("verify") or {}).get("cmd")
+        env, err = self._resolve_env(task_id)
+        if err is not None:
+            return {"outcome": "infra_error", "error": err}
+        if not isinstance(cmd, str) or not cmd.strip():
+            return {"outcome": "infra_error",
+                    "error": f"task {task_id} verify cmd 未登记"}
+        target = row.get("project_dir")
+        if not target:
+            return {"outcome": "infra_error",
+                    "error": f"task {task_id} project_dir 缺失"}
+        branch = row.get("target_branch")
+        started = self._clock()
+
+        def run():
+            integ = f"{env}__gate"  # v3 惯例（F137）：env 路径 +__gate
+            t1 = self.gitx.local_branch_sha(
+                target, branch or self.gitx.symref(target))
+            self.gitx.build_integration_at(target, integ, t1)
+            conflicts: list = []
+            r = self.gitx.rebase_onto(env, integ, conflicts)
+            if r == "conflict":
+                with contextlib.suppress(Exception):  # 回收尽力而为——残留由复跑重建收敛
+                    self.gitx.remove_integration(integ, target)
+                return {"outcome": "conflict", "conflict_files": conflicts,
+                        "integration_dir": integ}
+            rc, out = self._run_cmd(integ, cmd)
+            if rc != 0:  # 质量红＝无交付相位：回收后再退（重建收敛）
+                with contextlib.suppress(Exception):
+                    self.gitx.remove_integration(integ, target)
+            return {"outcome": "passed" if rc == 0 else "failed",
+                    "integration_sha": r, "integration_dir": integ,
+                    "rc": rc, "output": out}
+
+        try:
+            out = self._repo_effect(row, run)
+        except (OSError, RuntimeError) as e:  # spawn/cwd 族与 git 机械病
+            self._record(task_id, "verify_integration", env, cmd, None, "",
+                         started, effect_id, error=e)
+            return {"outcome": "infra_error", "error": str(e)}
+        integ = out["integration_dir"]
+        if out["outcome"] == "conflict":
+            files = out.get("conflict_files") or []
+            shown = ", ".join(files) or "（取证缺席）"
+            self._record(task_id, "verify_integration", integ, cmd, None,
+                         "", started, effect_id,
+                         error=f"rebase_conflict: {shown}")
+            self._push(row, task_id,
+                       f"任务 {task_id} 交付冲突（主支已前移，重放冲突）"
+                       f"——任务退回重做；冲突文件: {shown}")
+            return {"outcome": "conflict", "conflict_files": files}
+        self._record(task_id, "verify_integration", integ, cmd,
+                     out["rc"], out["output"], started, effect_id)
+        return {"outcome": out["outcome"],
+                "integration_sha": out["integration_sha"],
+                "integration_dir": integ}
 
     def _verify(self, task_id, phase, effect_id):
         row = self.store.get_task_v4(task_id)
@@ -273,17 +351,29 @@ class ProductionCompletionHost:
         branch = row.get("target_branch")
 
         def merge():
-            return self.gitx.merge_ff(env, target, branch)
+            integ = f"{env}__gate"
+            if not Path(integ).is_dir():
+                # 集成检出缺席（异常残留路径）＝env 直并保底（F430 前语义）
+                return {"via": "env",
+                        "ff": self.gitx.merge_ff(env, target, branch)}
+            r = self.gitx.head(integ)  # detached 在验证过的重放 tip 上
+            ff = self.gitx.ff_sha(target, r, branch)
+            with contextlib.suppress(Exception):  # 交付/退回后均回收（尽力而为；复跑重建收敛）
+                self.gitx.remove_integration(integ, target)
+            return {"via": "integ", "ff": ff, "sha": r}
 
         try:
-            outcome = self._repo_effect(row, merge)
+            out = self._repo_effect(row, merge)
         except (OSError, RuntimeError) as e:
             return {"outcome": "infra_error", "error": str(e)}
-        if outcome == "ok":
+        ff = out["ff"]
+        if ff == "ok":
             return {"outcome": "delivered"}
-        if outcome == "non-ff":
-            return {"outcome": "failed", "error": "non_ff"}
-        return {"outcome": "failed", "error": f"merge_ff: {outcome}"}
+        if ff == "non-ff":
+            # F430 主支在集成验证后又动了：head_changed 收口退回 worker，
+            # 不判死不门内重走（workflow 映射 _settle_head_changed reopened）
+            return {"outcome": "head_changed", "error": "non_ff"}
+        return {"outcome": "failed", "error": f"merge: {ff}"}
 
     # ---- notify ----
 
@@ -291,8 +381,6 @@ class ProductionCompletionHost:
         row = self.store.get_task_v4(task_id)
         if row is None:
             return {"sent": False}
-        to = (row.get("assignee_principal_id")
-              or row.get("owner_principal_id"))
         delivery = row.get("delivery") or {}
         if row.get("state") == "closed":
             body = f"任务 {task_id} 已交付（closed）"
@@ -301,6 +389,15 @@ class ProductionCompletionHost:
                     "——外部交付确认走 task.deliver")
         else:
             body = f"任务 {task_id} 完成推进（{row.get('state')}）"
+        self._push(row, task_id, body)
+        return {"sent": True}
+
+    def _push(self, row, task_id, body):
+        """两步通知面（F430 冲突清单与 notify 共用）：post 落当前事务＋
+        inject 注入会话（helper 线程）。注入瞬断＝RecoverableGateError
+        （效果回滚零记录，重试重执行；post 确定性 id 防重复落账）。"""
+        to = (row.get("assignee_principal_id")
+              or row.get("owner_principal_id"))
         sid = self.notifier.post(self.store, task_id, to, body)
         if sid is not None and self.sessions is not None:
             try:
@@ -311,4 +408,3 @@ class ProductionCompletionHost:
             except Exception as e:  # 网关瞬断＝可重试（Recoverable 穿 UoW）
                 raise RecoverableGateError(
                     f"notify inject 瞬时失败: {e}") from e
-        return {"sent": True}

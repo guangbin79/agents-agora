@@ -18,7 +18,10 @@ delivery；每 step finish 同 UoW 结算 task+run（mutate 内重读校验，�
 （suppressed_by_cancel）。delivery 外发＋结算持同一 task_lock 与
 cancel 互斥（queued 零外发；closed 后 cancel 被终态闸拒）；外发前重读
 live current_head 安全复核（不进 canonical），漂移即 completion_settle
-reopened（outcome=head_changed，零 delivery）。managed/OOB 全绿同 UoW
+reopened（outcome=head_changed，零 delivery）。F430：主支前移同收口——
+宿主集成相位 rebase 冲突（outcome=conflict）与交付 non-ff 都映射
+head_changed（reopened/succeeded/零交付，冲突清单经宿主两步通知送达
+worker），零 blocked 判死。managed/OOB 全绿同 UoW
 done→merged→closed 两跳＋run SUCCEEDED；external（Req: F357）delivery
 零 effect plan，绿后驻留 done+awaiting_external（version+1，handoff 入
 delivery，run SUCCEEDED），notify effect_id=<run_id>-notify-await-0
@@ -193,7 +196,8 @@ class CompletionEffectRunner:
         tid, head, base = self._pinned(effect)
         out = self._gate.verify_integration(tid, head, base,
                                             self._effect_id(effect))
-        return {"outcome": out.get("outcome")}
+        return {"outcome": out.get("outcome"),
+                "conflict_files": out.get("conflict_files")}
 
     def _do_deliver(self, effect) -> dict:
         p = effect.params
@@ -221,6 +225,9 @@ class CompletionEffectRunner:
                            "交付前无当前 head/base 的 passed review")
         out = self._gate.deliver(p["task_id"], head, base,
                                  self._effect_id(effect))
+        if out.get("outcome") == "head_changed":
+            # F430 主支在集成验证后又动了：零交付，head_changed 收口退 worker
+            raise _HeadChanged()
         return {"outcome": out.get("outcome"), "error": out.get("error")}
 
     def _do_review(self, effect) -> dict:
@@ -326,6 +333,13 @@ class CompletionEffectRunner:
                     "run": self._run_write(cur, "failed", now),
                     "outcome": {"outcome": "delivery_failed",
                                 "error": eff.get("error")}}
+        if step == "integration" and o == "conflict":
+            # F430 rebase 冲突＝head_changed 同收口：退回 worker 重做（冲突
+            # 清单已由宿主 post+inject 送达），零 blocked 判死
+            return {"task": task_to(TaskState.REOPENED),
+                    "run": self._run_write(cur, "succeeded", now),
+                    "outcome": {"outcome": "head_changed",
+                                "conflict_files": eff.get("conflict_files")}}
         if o == "passed" or (step == "review" and o == "review_ok"):
             return {"task": task_row,
                     "run": self._run_write(cur, "waiting", now, step=_STEPS[

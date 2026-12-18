@@ -66,6 +66,7 @@ class FakeSessions(_FailOnce):
     def __init__(self):
         self.calls = []
         self.alive_map = {}
+        self.terminate_fails = False  # F430「删除后仍查得到」未实证形态注入
 
     def create(self, env, boot, model, harness):
         self.calls.append(("create", env, boot, model, harness))
@@ -75,12 +76,20 @@ class FakeSessions(_FailOnce):
     def alive(self, sid):
         return self.alive_map.get(sid, True)
 
+    def terminate(self, sid):
+        # F430：删除即查不到（真 oc 语义）；terminate_fails＝删除病形态
+        self.calls.append(("terminate", sid))
+        if not self.terminate_fails:
+            self.alive_map[sid] = False
+        return not self.terminate_fails
+
 
 class FakeIdentity(_FailOnce):
     def __init__(self):
         self.created = []
         self.binds = []
         self.current = {}  # principal_id -> 旧 session
+        self.revoked = []  # F430 cleanup 撤牌记录
 
     class _View:
         def __init__(self, pointer):
@@ -98,6 +107,13 @@ class FakeIdentity(_FailOnce):
         self.binds.append((principal_id, session_id, pointer_file))
         self.current[principal_id] = session_id
         return {"bound": True}
+
+    def revoke_session(self, principal_id, session_id, actor_principal_id,
+                       actor_role, operation_id):  # F430 失败收口撤牌面
+        self.revoked.append((principal_id, session_id, operation_id))
+        if self.current.get(principal_id) == session_id:
+            self.current.pop(principal_id, None)
+        return {"revoked": True}
 
 
 class FakeNotify(_FailOnce):
@@ -399,31 +415,35 @@ class TestUnrecoverable(_Base):
         return wf
 
     def test_effect_unrecoverable_matrix_blocks(self):  # Req: F341
-        cases = (  # (label, arm(tid), broken_idx, 事后断言)
+        cases = (  # (label, arm(tid), broken_idx, 事后断言(tid))
             ("build_env", lambda tid: setattr(self.gitx, "fail",
                                               "unrecoverable"),
-             1, lambda: self.assertEqual(self.sessions.calls, [])),
+             1, lambda tid: self.assertEqual(self.sessions.calls, [])),
             ("create_session",
              lambda tid: setattr(self.sessions, "fail", "unrecoverable"),
-             2, lambda: self.assertEqual(len(self.gitx.calls), 1)),  # 不回退
+             2, lambda tid: self.assertEqual(len(self.gitx.calls), 1)),
             ("issue_identity",
              lambda tid: setattr(self.identity, "fail", "unrecoverable"),
-             3, lambda: self.assertEqual(len(self.sessions.calls), 1)),
-            # 换绑面：旧 session 仍 alive→禁永久 waiting 环
+             3, lambda tid: self.assertEqual(len(self.sessions.calls), 2)),
+            # F430 有意翻转（原「旧 session alive→blocked」，禁永久等待环
+            # 语义保留在复核位）：删除病形态（terminate 后仍查得到）才永久拒
             ("bind", lambda tid: (self.identity.current.__setitem__(
                 worker_principal_for_task(tid), "sess-old"),
-                self.sessions.alive_map.__setitem__("sess-old", True)),
-             4, lambda: None),
+                self.sessions.alive_map.__setitem__("sess-old", True),
+                setattr(self.sessions, "terminate_fails", True)),
+             4, lambda tid: self.assertEqual(
+                 [(p, s) for p, s, _op in self.identity.revoked],
+                 [(worker_principal_for_task(tid), "sess-1")])),
             ("wake", lambda tid: setattr(self.notify, "fail",
                                          "unrecoverable"),
-             5, lambda: self.assertEqual(len(self.identity.binds), 1)),
+             5, lambda tid: self.assertEqual(len(self.identity.binds), 1)),
         )
         for label, arm, idx, after in cases:
             self.gitx, self.sessions = FakeGitx(), FakeSessions()
             self.identity, self.notify = FakeIdentity(), FakeNotify()
-            self._fail_and_assert(label, lambda tid: arm(tid), idx,
-                                  tid=f"ag-{label}")
-            after()
+            tid = f"ag-{label}"
+            self._fail_and_assert(label, lambda tid: arm(tid), idx, tid=tid)
+            after(tid)
 
     def test_preflight_missing_project_dir_unrecoverable(self):  # Req: F341
         self.new_task(project_dir="/nonexistent-xyz-f341")
@@ -435,6 +455,24 @@ class TestUnrecoverable(_Base):
         self.assertEqual(
             self.tasks.get("pr-root", "root", "ag-t1").state.value, "blocked")
         self.assertEqual(self.gitx.calls, [])
+
+    def test_failed_run_cleans_session_and_credential(self):  # Req: F430
+        # create 成功后 issue_identity 永久败：run failed 收口清启动遗留——
+        # 会话 terminate＋bootstrap 牌 revoke（文件面 credential.json/token
+        # 由 identity._cleanup_dir 连目录清；防无身份会话带 shell 滞留）。
+        wf = self.make_workflow()
+        self.new_task()
+        self.identity.fail = "unrecoverable"
+        with self.assertRaises(UnrecoverableEffectError):
+            self.start(op="op-f430e", wf=wf)
+        run = self.store.workflow_runs_all()[0]
+        self.assertEqual(
+            self.sessions.calls,
+            [("create", "/envs/ag-t1-env", DISPATCH_BOOT, None, "opencode"),
+             ("terminate", "sess-1")])  # 遗留启动会话被删
+        self.assertEqual(
+            self.identity.revoked,
+            [(WORKER, "sess-1", f"{run['id']}-identity-cleanup")])
 
 
 class TestRedispatch(_Base):
@@ -464,6 +502,24 @@ class TestRedispatch(_Base):
                          [(WORKER, "sess-2",
                            "/ptr/ag-t1/sess-2.pointer")])  # 新 session＋新 pointer
         self.assertEqual(run2.state.value, "succeeded")
+
+    def test_redispatch_terminates_alive_old_session(self):  # Req: F430
+        # blocked 重派遇旧会话仍 alive：先尽力而为 terminate（删除即查不到
+        # 即接管成功——对跑回合会话删除后是否查得到未对真件实证，F430.md
+        # 如实标注）→复核通过→新绑定成立，至多新建一个会话。
+        self.new_task(state="blocked", assignee_principal_id=WORKER)
+        wf = self.make_workflow()
+        self.identity.current[WORKER] = "sess-old"  # blocked 前派发残留
+        self.sessions.alive_map["sess-old"] = True
+        out = self.start(ver=1, op="op-rd", wf=wf)
+        self.assertEqual(out["task"].state.value, "dispatched")
+        self.assertEqual(
+            self.sessions.calls,
+            [("create", "/envs/ag-t1-env", DISPATCH_BOOT, None, "opencode"),
+             ("terminate", "sess-old")])  # 旧会话接管删除，至多一个新会话
+        self.assertEqual(self.identity.current[WORKER], "sess-1")  # 新绑定
+        self.assertFalse(self.sessions.alive_map["sess-old"])
+        self.assertEqual(self.identity.revoked, [])  # 接管成功零撤牌
 
 
 class TestConcurrency(_Base):
@@ -651,23 +707,46 @@ class TestBindGateUnit(_Base):
                             "worker_principal_id": WORKER},
                    audit={"idx": 4}))
 
+    def _exec_raw(self, sessions, identity, run_id="wr-1"):
+        """sessions 显式传 None（runner_for 的 None＝用缺省替身）。"""
+        runner = DispatchEffectRunner(
+            self.gitx, sessions, identity, self.ops, self.store,
+            run_id=run_id, step="start", attempt=1, task_id="ag-t1",
+            clock=lambda: NOW)
+        runner._chain = {"create_session": {"sid": "sess-new"},
+                         "issue_identity": {"pointer_file": "/ptr/new"}}
+        return runner.execute(
+            Effect("bind", {"task_id": "ag-t1",
+                            "worker_principal_id": WORKER},
+                   audit={"idx": 4}))
+
     def test_sessions_none_rebind_rejected_state_conflict(self):  # Req: F341
         ident = FakeIdentity()
         ident.current[WORKER] = "sess-old"  # 换绑面
         with self.assertRaises(UnrecoverableEffectError) as cm:
-            self._exec(None, ident)
+            self._exec_raw(None, ident)  # 真 None 网关（runner_for None＝缺省）
         self.assertEqual(cm.exception.code, "state_conflict")
 
-    def test_old_alive_unrecoverable_old_dead_binds(self):  # Req: F341
+    def test_old_alive_takeover_then_reject_on_delete_disease(self):  # Req: F430
+        # 有意翻转（F341 原语义＝旧 alive 即拒）：删除即查不到→接管放行；
+        # 删除病（terminate 后仍查得到）才沿用永久拒（禁永久等待环保留）。
         sessions, ident = FakeSessions(), FakeIdentity()
         ident.current[WORKER] = "sess-old"
         sessions.alive_map["sess-old"] = True
-        with self.assertRaises(UnrecoverableEffectError) as cm:
-            self._exec(sessions, ident)
-        self.assertEqual(cm.exception.code, "state_conflict")
-        sessions.alive_map["sess-old"] = False  # 旧已死：换绑放行
-        out = self._exec(sessions, ident, run_id="wr-2")  # 新 run 位防 probe 撞
+        out = self._exec(sessions, ident)  # 接管成功：新绑定成立
         self.assertEqual(out["result"]["session_id"], "sess-new")
+        self.assertEqual(sessions.calls, [("terminate", "sess-old")])
+        self.assertFalse(sessions.alive_map["sess-old"])
+        sessions2, ident2 = FakeSessions(), FakeIdentity()
+        ident2.current[WORKER] = "sess-old"
+        sessions2.alive_map["sess-old"] = True
+        sessions2.terminate_fails = True
+        with self.assertRaises(UnrecoverableEffectError) as cm:
+            self._exec(sessions2, ident2, run_id="wr-2")
+        self.assertEqual(cm.exception.code, "state_conflict")
+        sessions2.alive_map["sess-old"] = False  # 旧已死：换绑放行
+        out2 = self._exec(sessions2, ident2, run_id="wr-3")  # 新 run 位防 probe 撞
+        self.assertEqual(out2["result"]["session_id"], "sess-new")
 
     def test_target_not_alive_recoverable(self):  # Req: F341
         # 换绑面才探活（首绑零探活，同 IdentityService._liveness_gate）

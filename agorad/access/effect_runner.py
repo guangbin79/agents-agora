@@ -11,13 +11,15 @@ sid→pointer 按记录结果解链），resume 只执行未完成效果。Recov
 
 网关鸭子面：gitx.build_env(project_dir, task_id)->env；
 sessions.create(env, boot, model, harness)->sid（boot 已含首条注入，
-wake 禁重复 prompt）／sessions.alive(sid)->bool（可 None＝禁换绑）；
-identity.create_worker_identity(task_id, session_id)->view(.pointer_file)
+wake 禁重复 prompt）／sessions.alive(sid)->bool（可 None＝禁换绑）／
+sessions.terminate(sid)->bool（F430 重派接管删除面，缺席/病＝接管
+闸复核兜底）；identity.create_worker_identity(task_id, session_id)->view(.pointer_file)
 ／current_session(principal_id)->str|None／bind_pointer(pid, sid,
 pointer)->dict；operations: OperationService 同形；store: get/put_
 workflow_run（finish 用）。F344 response 唤醒核 wake_session 另需
 sessions.inject(sid, text)（现网关面同形）。
 """
+import contextlib
 import os
 import time
 
@@ -229,12 +231,27 @@ class DispatchEffectRunner:
             if not self._sessions.alive(sid):  # 新建 session 或在启动：可等
                 raise RecoverableEffectError(
                     f"bind 目标 session 不 alive: {sid!r}")
-            if old != sid and self._sessions.alive(old):  # 禁永久 waiting 环
-                raise UnrecoverableEffectError(
-                    f"bind 旧 session 仍 alive: {old!r}",
-                    code="state_conflict")
+            if old != sid and self._sessions.alive(old):
+                # F430 重派接管：旧会话先尽力而为 terminate（网关现成删除）
+                # 再复核——查不到即接管成功；仍查得到才沿用永久拒绝（禁
+                # 永久 waiting 环语义保留）。对正在跑回合的旧会话，删除
+                # 之后是否查得到未对真件实证——如实标注于 F430.md。
+                self._terminate_best_effort(old)
+                if self._sessions.alive(old):
+                    raise UnrecoverableEffectError(
+                        f"bind 旧 session 仍 alive: {old!r}",
+                        code="state_conflict")
         self._identity.bind_pointer(pid, sid, pointer)
         return {"bound": True, "session_id": sid}
+
+    def _terminate_best_effort(self, sid) -> None:
+        """尽力而为会话删除：网关无 terminate 面/删除病一律放弃——接管
+        成败只认复核探活结果，不在本面猜测。"""
+        terminate = getattr(self._sessions, "terminate", None)
+        if not callable(terminate):
+            return
+        with contextlib.suppress(Exception):  # 删除病交复核判定
+            self._sessions.terminate(sid)
 
     def _do_wake(self, p) -> dict:
         # wake 只记录通知/完成——BOOT 已随 create_session 注入，禁重复 prompt

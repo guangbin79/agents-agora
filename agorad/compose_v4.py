@@ -127,6 +127,11 @@ class SessionAdapter:
     def alive(self, session_id):
         return self._face.alive(session_id)
 
+    def terminate(self, session_id):
+        # F430 重派接管/run failed 清理面：HarnessRouter.terminate 按 sid
+        # 路由（oc 现成删除；dsh/pi 后续留位）。
+        return self._face.terminate(session_id)
+
     def inject(self, session_id, text):
         return self._face.inject(session_id, text)
 
