@@ -22,11 +22,13 @@ notify 网关注入瞬断→RecoverableGateError（穿 UoW 回滚零记录，重
 行）；OOB 交付 head=None→跳 git 返 outcome=delivered。managed 集成相位
 （F430）：目标支 tip（local_branch_sha 权威定基）建 detached 集成检出
 ＋rebase_onto 重放 env 提交——冲突→outcome=conflict（清单 post+inject
-两步送达 worker）；干净→重放 tip 上跑验收（cwd=集成检出）。managed 交
-付：集成检出在盘即以其验证过的 tip ff_sha 快进（ok→delivered、non-ff
-→head_changed——主支在验证后又动了，退回 worker 不判死）、检出缺席
-（异常残留路径）回退 merge_ff env 直并；git 机械病→infra_error。宿主
-不建去重表——重放幂等靠 gate probe-first＋ff/merge already-up-to-date
+两步送达 worker）；干净→重放 tip 上跑验收（cwd=集成检出）。managed 交付（F430/终闸 C1）：交付源＝verify_integration 效果记录的重放
+tip（账面，worker 不可写）——经 workflow plan 线入宿主，ff_sha 快进
+（ok→delivered、non-ff→head_changed——主支在验证后又动了，退回 worker
+不判死）；集成记录缺失/非法→failed integration_missing fail-closed，
+绝不回退 env 直并（盘面 worker 同 uid 可写：检出可挪可删、env 分支可改
+写）；交付/退回后回收集成检出；git 机械病→infra_error。宿主
+不建去重表——重放幂等靠 gate probe-first＋ff already-up-to-date
 幂等＋ambient 消息 id 由 (task,to,body) 确定性派生。
 
 notifier＝ambient 适配器（AmbientNotifier）：store.put_message_v4 直写
@@ -39,12 +41,12 @@ import atexit
 import contextlib
 import hashlib
 import os
+import re
 import signal
 import subprocess
 import sys
 import threading
 import time
-from pathlib import Path
 
 from agorad.access.completion_gate import RecoverableGateError
 from agorad.access.effect_runner import recorded_env
@@ -57,6 +59,17 @@ _JOIN_SLACK = 10    # helper join 预算＝verify_timeout＋slack（子进程杀
 # ＋收尸宽限后仍须归位；逾时＝底层挂死——Recoverable 让位，防 t.join()
 # 无界楔死 store 单写者锁（B 册 R1）；僵尸 helper 持 repo flock 待进程
 # 重启由内核回收，恢复需重启）
+_SHA40 = re.compile(r"[0-9a-f]{40}\Z")  # F430 交付源形状闸
+_BODY_CAP = 500     # F430/C2 冲突清单进消息 body 的长度帽
+
+
+def _conflict_body(files):
+    """F430/C2：冲突清单进消息 body 前消毒——控制符/换行以 repr 形转义
+    （防经 system 署名消息注入 worker 回合/伪造任务通道），整体截断；
+    账面记录保持原值（取证面不动）。"""
+    parts = [p if p.isprintable() and not any(c in p for c in "\n\r\t")
+             else repr(p) for p in files]
+    return (", ".join(parts) or "（取证缺席）")[:_BODY_CAP]
 # 与 v3 gateverify.GATE_ENV_STRIP 同口径的历史副本（Req: F420 原件已删，
 # 本地副本即唯一口径——两处同步改的纪律不再适用，改动即本文件自审）
 _ENV_STRIP = frozenset({"AGORA_HOME", "AGORAD_URL", "AGORA_OC_URL",
@@ -247,7 +260,7 @@ class ProductionCompletionHost:
         integ = out["integration_dir"]
         if out["outcome"] == "conflict":
             files = out.get("conflict_files") or []
-            shown = ", ".join(files) or "（取证缺席）"
+            shown = _conflict_body(files)
             self._record(task_id, "verify_integration", integ, cmd, None,
                          "", started, effect_id,
                          error=f"rebase_conflict: {shown}")
@@ -334,7 +347,8 @@ class ProductionCompletionHost:
 
     # ---- deliver ----
 
-    def deliver(self, task_id, *, head, base, effect_id):
+    def deliver(self, task_id, *, head, base, effect_id,
+                integration_sha=None):
         if head is None:  # OOB：workflow 侧决定，宿主跳 git 直达
             return {"outcome": "delivered"}
         row = self.store.get_task_v4(task_id)
@@ -349,31 +363,31 @@ class ProductionCompletionHost:
             return {"outcome": "infra_error",
                     "error": f"task {task_id} project_dir 缺失"}
         branch = row.get("target_branch")
+        if not isinstance(integration_sha, str) \
+                or not _SHA40.fullmatch(integration_sha):
+            # F430/终闸C1：managed 交付源＝验证记录的重放 tip（账面，
+            # worker 不可写）——集成记录缺失 fail-closed，绝不回退 env
+            # 直并（盘面 worker 同 uid 可写：检出可挪可删、env 分支可被
+            # 改写，均不可作交付源）
+            return {"outcome": "failed", "error": "integration_missing"}
 
         def merge():
-            integ = f"{env}__gate"
-            if not Path(integ).is_dir():
-                # 集成检出缺席（异常残留路径）＝env 直并保底（F430 前语义）
-                return {"via": "env",
-                        "ff": self.gitx.merge_ff(env, target, branch)}
-            r = self.gitx.head(integ)  # detached 在验证过的重放 tip 上
-            ff = self.gitx.ff_sha(target, r, branch)
-            with contextlib.suppress(Exception):  # 交付/退回后均回收（尽力而为；复跑重建收敛）
-                self.gitx.remove_integration(integ, target)
-            return {"via": "integ", "ff": ff, "sha": r}
+            ff = self.gitx.ff_sha(target, integration_sha, branch)
+            with contextlib.suppress(Exception):  # 交付/退回后回收（尽力而为；复跑重建收敛）
+                self.gitx.remove_integration(f"{env}__gate", target)
+            return ff
 
         try:
-            out = self._repo_effect(row, merge)
+            ff = self._repo_effect(row, merge)
         except (OSError, RuntimeError) as e:
             return {"outcome": "infra_error", "error": str(e)}
-        ff = out["ff"]
         if ff == "ok":
             return {"outcome": "delivered"}
         if ff == "non-ff":
             # F430 主支在集成验证后又动了：head_changed 收口退回 worker，
             # 不判死不门内重走（workflow 映射 _settle_head_changed reopened）
             return {"outcome": "head_changed", "error": "non_ff"}
-        return {"outcome": "failed", "error": f"merge: {ff}"}
+        return {"outcome": "failed", "error": f"ff_sha: {ff}"}
 
     # ---- notify ----
 

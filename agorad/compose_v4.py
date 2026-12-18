@@ -128,8 +128,9 @@ class SessionAdapter:
         return self._face.alive(session_id)
 
     def terminate(self, session_id):
-        # F430 重派接管/run failed 清理面：HarnessRouter.terminate 按 sid
-        # 路由（oc 现成删除；dsh/pi 后续留位）。
+        # F430 会话终止直通：HarnessRouter 按 sid 路由——dsh/pi 注册命中
+        # 即 AttributeError（容器收割面未建，F223 v1＝oc 宿主），调用方
+        # 留痕降级；oc 宿主为现成删除面。
         return self._face.terminate(session_id)
 
     def inject(self, session_id, text):

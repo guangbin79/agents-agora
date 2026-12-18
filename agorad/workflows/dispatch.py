@@ -32,6 +32,7 @@ state_conflict；CancelGuard 每 effect 前复核 task 未 cancelled——cancel
 token。
 """
 import contextlib
+import sys
 import time
 
 from agorad.api import ApiError
@@ -389,8 +390,11 @@ class DispatchWorkflow:
             return
         terminate = getattr(self._sessions, "terminate", None)
         if callable(terminate):
-            with contextlib.suppress(Exception):
+            try:
                 terminate(sid)
+            except Exception as e:  # noqa: BLE001 ——删除病/面缺失留痕降级
+                print(f"agorad-v4 session terminate failed on {sid!r}: {e}",
+                      file=sys.stderr, flush=True)
         revoke = getattr(self._identity, "revoke_session", None)
         if callable(revoke):
             pid = worker_principal_for_task(task_id)

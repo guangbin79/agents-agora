@@ -50,6 +50,7 @@ import time
 
 from agorad.api import ApiError
 from agorad.access.completion_gate import (COMPLETION_EFFECT,
+                                           EFFECT_PRINCIPAL,
                                            GateUnavailable,
                                            RecoverableGateError)
 from agorad.application.task import (data_to_resource, resolve_waiters,
@@ -224,7 +225,8 @@ class CompletionEffectRunner:
                 raise _err("state_conflict",
                            "交付前无当前 head/base 的 passed review")
         out = self._gate.deliver(p["task_id"], head, base,
-                                 self._effect_id(effect))
+                                 self._effect_id(effect),
+                                 integration_sha=p.get("integration_sha"))
         if out.get("outcome") == "head_changed":
             # F430 主支在集成验证后又动了：零交付，head_changed 收口退 worker
             raise _HeadChanged()
@@ -921,7 +923,18 @@ class CompletionWorkflow:
         if run.step == "delivery" and (task.delivery or {}) \
                 .get("deliverable", "managed") == "external_branch":
             return EffectPlan((), next_state, next_step)
+        integ_sha = None
+        if run.step == "delivery":
+            # F430/终闸C1：交付源＝验证记录里的重放 tip（账面 worker 不可
+            # 写）——集成效果记录确定性位 start 恒单 finish 步进，delivery
+            # attempt-1 即 integration 位；缺记录由宿主 fail-closed。
+            rec = self._store.get_operation(
+                EFFECT_PRINCIPAL, COMPLETION_EFFECT,
+                f"{run.id}-integration-{run.attempt - 1}-0")
+            integ_sha = ((rec.result or {}).get("result") or {}) \
+                .get("integration_sha")
         return EffectPlan(
             (Effect(action, {"task_id": run.task_id, "head": head,
-                             "base": base}, audit={"idx": 0}),),
+                             "base": base, "integration_sha": integ_sha},
+                    audit={"idx": 0}),),
             next_state, next_step)

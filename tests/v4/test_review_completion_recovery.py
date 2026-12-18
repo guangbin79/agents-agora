@@ -123,7 +123,7 @@ class FakeHost:
         self._maybe_fail("verify_integration")
         return {"outcome": "passed"}
 
-    def deliver(self, task_id, *, head, base, effect_id):
+    def deliver(self, task_id, *, head, base, effect_id, integration_sha=None):
         self.calls.append(("deliver", head, base, effect_id))
         self._maybe_fail("deliver")
         return {"outcome": "delivered"}

@@ -107,7 +107,7 @@ class FakeHost:
     def verify_integration(self, task_id, *, head, base, effect_id):
         return {"outcome": self.integration_outcome}
 
-    def deliver(self, task_id, *, head, base, effect_id):
+    def deliver(self, task_id, *, head, base, effect_id, integration_sha=None):
         return {"outcome": self.deliver_outcome}
 
     def notify(self, task_id, *, effect_id):
@@ -117,7 +117,7 @@ class FakeHost:
 class _NonFfHost(FakeHost):
     """deliver 按 completion_host 真形回 non_ff（completion_host.py:284）。"""
 
-    def deliver(self, task_id, *, head, base, effect_id):
+    def deliver(self, task_id, *, head, base, effect_id, integration_sha=None):
         return {"outcome": "failed", "error": "non_ff"}
 
 
@@ -248,6 +248,25 @@ class TestReclaimClosed(_Base):
                                   f"{tid}-env-reclaim-"
                                   f"{pathlib.Path(env).name}"))
 
+    def test_reclaim_removes_integration_checkout(self):  # Req: F430 A册
+        # cancel 窗留盘的 <env>__gate 集成检出随终态回收摘除（目录＋
+        # worktree 注册）；缺席幂等（回收不炸）。
+        tid = "ag-gate"
+        self.put_task(tid)
+        env, base = self.seed_dispatch(tid)
+        integ = f"{env}__gate"
+        self.gitx.build_integration_at(str(self.repo), integ, base)
+        self.assertTrue(pathlib.Path(integ).exists())
+        self.assertEqual(self.reclaimer(tid, "gate_cancel"), env)
+        self.assertFalse(pathlib.Path(integ).exists())  # 检出摘除
+        listing = _git("worktree", "list", "--porcelain",
+                       cwd=self.repo).stdout
+        self.assertNotIn(integ, listing)  # 注册摘除
+        # 残留检出（重建收敛失效形态）随行幂等：第二次回收零炸
+        self.gitx.build_integration_at(str(self.repo), integ, base)
+        self.assertIsNone(self.reclaimer(tid, "gate_cancel"))  # 重放零重执行
+        self.gitx.remove_integration(integ, str(self.repo))
+
 
 class TestReuse(_Base):
     def test_recovery_twice_single_env_same_path(self):  # Req: F410
@@ -290,7 +309,8 @@ class TestReuse(_Base):
         self.assertEqual(resolved, env2)  # 解析到新路径
         _git("commit", "--allow-empty", "-q", "-m", "wip", cwd=env2)
         head2 = self.gitx.head(env2)
-        out = host.deliver(tid, head=head2, base="a" * 40, effect_id="e")
+        out = host.deliver(tid, head=head2, base="a" * 40, effect_id="e",
+                           integration_sha=head2)
         self.assertEqual(out, {"outcome": "delivered"})  # 快进新分支
         self.assertEqual(self.gitx.head(str(self.repo)), head2)
         self.assertFalse(pathlib.Path(env).exists())
@@ -384,7 +404,7 @@ class TestRetain(_Base):
                                         store=self.store)
         self.assertEqual(
             host.deliver(tid, head=self.gitx.head(env), base=base,
-                         effect_id="e"),
+                         effect_id="e", integration_sha=head),
             {"outcome": "head_changed",
              "error": "non_ff"})  # F430 有意翻转：non-ff＝主支前移→head_changed
         wf, registry = self.drive_wf(_NonFfHost())

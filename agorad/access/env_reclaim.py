@@ -84,6 +84,14 @@ class EnvReclaimer:
                           file=sys.stderr, flush=True)
 
                 self._gitx.remove_env(env)  # UoW 外（挂点契约）
+                with contextlib.suppress(Exception):
+                    # F430/A册：集成检出随行回收（cancel 窗留盘残面；
+                    # 失败不置换终态，重建收敛兜底）
+                    row = self._store.get_task_v4(task_id) or {}
+                    main = row.get("project_dir")
+                    if main:
+                        self._gitx.remove_integration(
+                            f"{env}__gate", main)
                 self._record("env_removed", oid, payload, None)  # 先落账后清扫
                 if self._home is not None:
                     with contextlib.suppress(Exception):

@@ -19,8 +19,8 @@ pointer)->dict；operations: OperationService 同形；store: get/put_
 workflow_run（finish 用）。F344 response 唤醒核 wake_session 另需
 sessions.inject(sid, text)（现网关面同形）。
 """
-import contextlib
 import os
+import sys
 import time
 
 __all__ = ["RecoverableEffectError", "UnrecoverableEffectError",
@@ -245,13 +245,17 @@ class DispatchEffectRunner:
         return {"bound": True, "session_id": sid}
 
     def _terminate_best_effort(self, sid) -> None:
-        """尽力而为会话删除：网关无 terminate 面/删除病一律放弃——接管
-        成败只认复核探活结果，不在本面猜测。"""
+        """尽力而为会话删除：网关无 terminate 面/删除病一律留痕放弃——
+        接管成败只认复核探活结果，不在本面猜测。dsh/pi 容器收割面未建
+        （F223 v1＝oc 宿主）→AttributeError 确定性留痕降级。"""
         terminate = getattr(self._sessions, "terminate", None)
         if not callable(terminate):
             return
-        with contextlib.suppress(Exception):  # 删除病交复核判定
+        try:
             self._sessions.terminate(sid)
+        except Exception as e:  # noqa: BLE001 ——留痕降级，不在本面猜测
+            print(f"agorad-v4 session terminate failed on {sid!r}: {e}",
+                  file=sys.stderr, flush=True)
 
     def _do_wake(self, p) -> dict:
         # wake 只记录通知/完成——BOOT 已随 create_session 注入，禁重复 prompt

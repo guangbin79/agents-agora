@@ -121,9 +121,11 @@ class CompletionGate:
         return self._effect("verify_integration", task_id, effect_id,
                             head=head, base=base)
 
-    def deliver(self, task_id, head, base, effect_id):
-        return self._effect("deliver", task_id, effect_id,
-                            head=head, base=base)
+    def deliver(self, task_id, head, base, effect_id, integration_sha=None):
+        # F430：integration_sha＝verify_integration 效果记录的重放 tip
+        # （账面权威）——managed 交付唯一源。
+        return self._effect("deliver", task_id, effect_id, head=head,
+                            base=base, integration_sha=integration_sha)
 
     def notify(self, task_id, effect_id):
         return self._effect("notify", task_id, effect_id)

@@ -49,15 +49,15 @@ def _init_repo(path):
 
 
 class FakeMergeGitx:
-    """deliver 效果映射探针：merge_ff 全调用记录，canned 返回/异常。"""
+    """deliver 效果映射探针：ff_sha 全调用记录，canned 返回/异常。"""
 
     def __init__(self, outcome="ok", error=None):
         self.calls = []
         self.outcome = outcome
         self.error = error
 
-    def merge_ff(self, env_dir, target, branch=None):
-        self.calls.append((env_dir, target, branch))
+    def ff_sha(self, target, sha, branch=None):
+        self.calls.append((target, sha, branch))
         if self.error is not None:
             raise self.error
         return self.outcome
@@ -277,25 +277,42 @@ class TestDeliverMatrix(_Base):
         self.assertEqual(out, {"outcome": "delivered"})
         self.assertEqual(merge.calls, [])  # OOB 零 git 面
 
-    def test_managed_merge_ok_delivered(self):  # Req: F380
+    def test_managed_ff_ok_delivered(self):  # Req: F380/F430
         merge = FakeMergeGitx(outcome="ok")
         self.host.gitx = merge
         self.seed_task(delivery={"deliverable": "managed"},
                        target_branch="main")
-        env, _ = self.seed_dispatch("ag-h1")
+        self.seed_dispatch("ag-h1")
         out = self.host.deliver("ag-h1", head="a" * 40, base="b" * 40,
-                                effect_id="run-1-delivery-4-0")
+                                effect_id="run-1-delivery-4-0",
+                                integration_sha="f" * 40)
         self.assertEqual(out, {"outcome": "delivered"})
-        self.assertEqual(merge.calls, [(env, str(self.repo), "main")])
+        # 交付源＝账面重放 tip（worker 不可写），ff 到目标支
+        self.assertEqual(merge.calls, [(str(self.repo), "f" * 40, "main")])
 
-    def test_managed_merge_non_ff_head_changed(self):  # Req: F430 有意翻转
+    def test_managed_missing_integration_record_fail_closed(self):  # 终闸C1
+        # 交付源只能来自验证记录——缺失/非法 fail-closed，绝不回退 env
+        # 直并（盘面 worker 同 uid 可写：检出可挪可删、env 分支可改写）
+        self.host.gitx = FakeMergeGitx(outcome="ok")
+        self.seed_task(delivery={"deliverable": "managed"})
+        self.seed_dispatch("ag-h1")
+        for sha in (None, "short", "g" * 40):
+            out = self.host.deliver("ag-h1", head="a" * 40, base="b" * 40,
+                                    effect_id="run-1-delivery-4-0",
+                                    integration_sha=sha)
+            self.assertEqual(out, {"outcome": "failed",
+                                   "error": "integration_missing"})
+        self.assertEqual(self.host.gitx.calls, [])  # 零 git 面
+
+    def test_managed_ff_non_ff_head_changed(self):  # Req: F430 有意翻转
         # F380 原钉 non-ff→failed；F430 起 non-ff＝主支前移，改回可判别
         # head_changed（workflow 映射 reopened 退 worker，零 blocked 判死）
         self.host.gitx = FakeMergeGitx(outcome="non-ff")
         self.seed_task()
         self.seed_dispatch("ag-h1")
         out = self.host.deliver("ag-h1", head="a" * 40, base="b" * 40,
-                                effect_id="run-1-delivery-4-0")
+                                effect_id="run-1-delivery-4-0",
+                                integration_sha="f" * 40)
         self.assertEqual(out, {"outcome": "head_changed", "error": "non_ff"})
 
     def test_managed_git_sickness_infra_error(self):  # Req: F380
@@ -303,29 +320,32 @@ class TestDeliverMatrix(_Base):
         self.seed_task()
         self.seed_dispatch("ag-h1")
         out = self.host.deliver("ag-h1", head="a" * 40, base="b" * 40,
-                                effect_id="run-1-delivery-4-0")
+                                effect_id="run-1-delivery-4-0",
+                                integration_sha="f" * 40)
         self.assertEqual(out["outcome"], "infra_error")
         self.assertIn("git boom", out["error"])
 
-    def test_managed_merge_ff_idempotent_real_git(self):  # Req: F380
-        # 真 git：deliver 推进 target 支后重放 deliver＝already-up-to-date
-        # 幂等零状态漂移（merge_ff 第二次仍 ok）
+    def test_managed_delivered_replay_idempotent_real_git(self):  # Req: F380
+        # 真 git：ff_sha 推进后重放＝already-up-to-date 幂等零状态漂移
         self.seed_task(delivery={"deliverable": "managed"},
                        target_branch="main")
-        env, _ = self.seed_dispatch("ag-h1")
+        self.seed_dispatch("ag-h1")
         _git("-c", "user.email=t@t", "-c", "user.name=t",
-             "commit", "--allow-empty", "-q", "-m", "feat", cwd=env)
-        head = self.gitx.head(env)
-        out1 = self.host.deliver("ag-h1", head=head, base="b" * 40,
-                                 effect_id="run-1-delivery-4-0")
+             "commit", "--allow-empty", "-q", "-m", "feat", cwd=self.repo)
+        r = _git("rev-parse", "refs/heads/main", cwd=self.repo) \
+            .stdout.strip()  # 账面重放 tip（此处以 main 自身提交代形）
+        out1 = self.host.deliver("ag-h1", head="a" * 40, base="b" * 40,
+                                 effect_id="run-1-delivery-4-0",
+                                 integration_sha=r)
         self.assertEqual(out1, {"outcome": "delivered"})
         self.assertEqual(_git("rev-parse", "refs/heads/main",
-                              cwd=self.repo).stdout.strip(), head)
-        out2 = self.host.deliver("ag-h1", head=head, base="b" * 40,
-                                 effect_id="run-1-delivery-4-1")
+                              cwd=self.repo).stdout.strip(), r)
+        out2 = self.host.deliver("ag-h1", head="a" * 40, base="b" * 40,
+                                 effect_id="run-1-delivery-4-1",
+                                 integration_sha=r)
         self.assertEqual(out2, {"outcome": "delivered"})  # 幂等复推
         self.assertEqual(_git("rev-parse", "refs/heads/main",
-                              cwd=self.repo).stdout.strip(), head)
+                              cwd=self.repo).stdout.strip(), r)
 
 
 class TestIntegrationDelivery(_Base):

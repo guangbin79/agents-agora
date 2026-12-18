@@ -101,7 +101,7 @@ class FakeHost:
         return {"outcome": self.integration_outcome,
                 "conflict_files": self.integration_files}
 
-    def deliver(self, task_id, *, head, base, effect_id):
+    def deliver(self, task_id, *, head, base, effect_id, integration_sha=None):
         self.calls.append(("deliver", head, base, effect_id))
         self._maybe_fail("deliver")
         return {"outcome": self.deliver_outcome}
@@ -854,7 +854,8 @@ class TestCancelInterlock(_Base):
         self.make_wf()
         entered, release = threading.Event(), threading.Event()
 
-        def slow_deliver(task_id, *, head, base, effect_id):
+        def slow_deliver(task_id, *, head, base, effect_id,
+                         integration_sha=None):
             entered.set()  # 外发中（drive 持 task_lock）
             release.wait(timeout=10)
             return {"outcome": "delivered"}
