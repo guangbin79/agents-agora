@@ -1,0 +1,58 @@
+# v4 抢救清单——哪些值得引入 v3（2026-12-18）
+
+v5 定位：**持续优化态，不订目标**。本文只做一件事：把 v4 分支（f428cb2，F379–F440）逐条判定「引入 v3 / 不引入」，作为后续逐单落 main 的候选池。依据＝各条目 `docs/reqs/entries/` 原文＋对 main（v3）工作树的实核。
+
+## 一、值得引入（按优先级）
+
+### P0 安全——F409+F417：容器挂载收窄＋root 牌拒绝闸
+- **v3 实洞**：`agorad/access/dsh.py:5` 明写「AGORA_HOME 只读挂载」——容器以 daemon 同 uid 运行，只读挡得住写挡不住读：容器内 shell 可读出生产 root 牌、其他 worker 的牌与账本。F409 在 v4 修的就是这个洞（暂存 worker home、整 home 零挂载）；F417 补 root 凭据进容器即拒启。
+- **落点**：v3 的 access/dsh.py＋pi.py（两者 `_DEFAULT_MODEL` 均在案，容器面同构）。按 v3 挂载结构裁剪，不搬 v4 代码原形。
+
+### P0 可靠性——F425：派任 worker 首笔写自动开工
+- **v3 缺口**：main 全树无 autostart 钩（grep 零命中）——dispatched→running 依赖模型记得调 task.start；v4 2026-12-18 实测卡 45 分钟，v3 同型风险。此即「干活记账分家」根因族的开工面。
+- **落点**：v3 传输层（serverv3.py 的 /v3 面挂白名单动作钩）或 tasksvc；显式 start 保留。v4 白名单口径（task.update/message.create/timer.create/approval.create 六闸）可裁剪沿用。
+
+### P1 已裁定——F432：模型规则可改可查
+- 2026-12-18 操作者已裁定平移。规则文件 `$AGORA_HOME/.agora/model-rule.json`（selection 按 host 分档＋providers 名片），daemon 只读启动装载。
+- v3 落点：宿主半新建（v3 无落点）；容器半接 access/dsh.py、pi.py 的 `_DEFAULT_MODEL` 消费位。
+
+### P1 零代码——F434+F437：技能清单五条
+- main 的 skills/agora-ops、agora-dispatch 均无这些条目（grep 零命中）。直接搬 v4 文本：①切换前盘点常驻调用方；②写请求超时是未知不是失败；③串行关系收紧（同文件异处不算串行＋门内自愈缺席须写明缺席项与作废时点）。
+
+### P2 低成本
+- **F423 枚举报错带可选值**：v3 报错无「可选: a|b|c」（grep 零命中）。调用方是模型，句末带合法值集省试错轮次。落 v3 各校验点。
+- **F414 无复活卸载器**：main 无 uninstall.sh。v3 部署面缺对称卸载；顺序防复活设计（先 disable path）可整体平移，指向改 v3 单元/载荷名。
+- **F433 pi-shim 预置败前置夭折**：main 有 pi-shim/，`mk_pi_home` 败即夭折（缺件挂载源不流入 docker）需核对是否适用，适用则摘 53b2342 对应 hunk。
+
+### P3 防御性核对（先证伪再动）
+- **F405 keep-alive 早错误断连**：v3 serverv3.py `close_connection` 零命中；先证 v3 客户端是否 keep-alive 复用，是则补读体前早错误断连。
+- **F418 OffGuard 预算收杀**：v3 门体有看门狗（run_guarded P0-1）但容器 create 链无预算收杀概念；核对 dsh/pi create 失败路径是否留孤儿进程/目录。
+- **F404 rotate_root 后发现断**：v3 root 面是 legacy root.token 形态，轮换后客户端发现是否断需实测。
+- **F413 残留拒装**：v3 install.sh 已有残留清理（2 处），「非本版形状拒装」语义是否齐需核对。
+
+## 二、不需要引入（v3 架构上已成立）
+
+| 条目 | 判据 |
+|---|---|
+| F429 verify 卫生闸复原 | v3 从未丢——tasksvc/adapter 集成在案，F429 修的是 v4 cutover 自伤 |
+| F431 命令相位挪出写事务 | v3 门闩 UoW 在 verify 命令前已关（gateverify._run:777 结构实证），锁内只记账 |
+| F430 门 recovery（主支前移 rebase 重放） | v3 F224 已有 rebase_onto＋regen 解冲突弹回 worker，不判死 |
+| F440 简报截断 | v3 briefing 走 fetch_full_board（F48 全量面），非 task.list 首页——实现时复核一次 |
+
+## 三、明确不引入（大爆炸架构件——回滚根因载体）
+
+git-only journal 单一权威、/api/v4 action-only 面、纯 stdlib client_v4、nested task body、V4Stack/compose_v4 组合根、F420 删公共面。v5 持续优化态不搬这些；v4 分支保留不切不删。
+
+## 四、五条未合并线处置
+
+| 线 | 内容 | 建议 |
+|---|---|---|
+| F442（1cc5fd4） | root 凭据边界设计说明（245 行 docs） | 摘 docs 入 main——与 P0 安全项直接配套 |
+| F426（50f577d） | knowledge ingest（身份决策＋operation_id CAS 死锁坑位） | 纯知识，摘入 main |
+| F438（acb36d3） | liveness 心跳/可见性（v4 task.py 面） | 代码不搬；概念（活性投影＋worker_sid 可见性闸）留待后续 v3 化评估 |
+| F427（a30e981） | clean_env 归档测试 records | 留 v4 分支，不搬 |
+| F433（53b2342） | model_rule 形状闸＋pi-shim 夭折 | 前者随 F432 平移一并考虑；后者入 P2 核对 |
+
+## 五、排序原则（不订目标，只定相对顺序）
+
+安全（P0 挂载）＞ 根因族对治（P0 自动开工）＞ 已裁定（P1 模型规则）＞ 零代码（P1 技能）＞ 体验/卫生（P2）＞ 防御性（P3）。每单走既有纪律：Req id＋测试先行＋评审环，差分面保持严格。
