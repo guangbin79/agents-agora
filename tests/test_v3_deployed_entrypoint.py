@@ -259,7 +259,7 @@ class TestInstallGitV3Deployment(unittest.TestCase):
             ["git", "-C", str(ROOT), "rev-parse", "HEAD"],
             capture_output=True, text=True).stdout.strip())
         self.assertTrue(
-            (self.home / ".config/opencode/agora-plugin/index.ts").is_file())
+            (self.home / ".config/opencode/plugins/agora/index.ts").is_file())
         self.assertTrue((self.home / ".local/bin/agora").exists())
         # v3 ready 行＋牌行取牌即抹
         log = (self.plaza / ".agora" / "install-agorad.log").read_text()

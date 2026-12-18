@@ -167,21 +167,21 @@ class E2E:
     def boot_oc(self):
         cfg, prov, pv = self.probe_creds()
         ocdir = self.oc_cfg / "opencode"
-        (ocdir / "agora-plugin/core").mkdir(parents=True, exist_ok=True)
+        (ocdir / "plugins/agora/core").mkdir(parents=True, exist_ok=True)
         for f in sorted((REPO_ROOT / "agora-plugin").glob("*.ts")):
             if f.name.endswith(".test.ts"):
                 continue
-            shutil.copy2(f, ocdir / "agora-plugin" / f.name)
+            shutil.copy2(f, ocdir / "plugins/agora" / f.name)
         for f in sorted((REPO_ROOT / "agora-plugin" / "core").glob("*.ts")):
             if f.name.endswith(".test.ts"):
                 continue
-            shutil.copy2(f, ocdir / "agora-plugin/core" / f.name)
+            shutil.copy2(f, ocdir / "plugins/agora/core" / f.name)
         (ocdir / "opencode.json").write_text(json.dumps({
             "$schema": "https://opencode.ai/config.json",
             "model": cfg.get("model"),
             "permissions": [{"action": "*", "resource": "*",
                              "effect": "allow"}],
-            "plugins": [{"package": str(ocdir / "agora-plugin")}],
+            "plugins": [{"package": str(ocdir / "plugins/agora")}],
             "providers": {prov: {"settings": {
                 "baseURL": pv["settings"]["baseURL"]}}},
             "mcp": {"agora": {

@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # agora 三部件装配＋root 牌接管（F1，T4）。幂等：连跑两遍落盘结果不变。
-# 流程：依赖检查→骨架（含 F12 名册）→MCP 注册（合并不覆盖）→插件复制＋plugins 注册
-# （Req: F423 先落文件后写 entry 防双载窗）→skills 复制→root 牌接管→持牌冒烟→停。
-# 更新路径：git pull 后重跑本脚本——插件（~/.config/opencode/agora-plugin）与 agorad
+# 流程：依赖检查→骨架（含 F12 名册）→MCP 注册（合并不覆盖）→插件复制（Req: F426
+# 回摆发现目录 plugins/agora）＋plugins 注册（F425 options 载体＋F423 旧目录一次性
+# 迁移）→skills 复制→root 牌接管→持牌冒烟→停。
+# 更新路径：git pull 后重跑本脚本——插件（~/.config/opencode/plugins/agora）与 agorad
 # 载荷（$AGORA_HOME/.agora/agorad）是拷贝不是引用，拉新代码不重跑不生效。
 set -euo pipefail
 
@@ -29,7 +30,7 @@ if [ -z "$OC_URL" ] && [ -r "$STATE_OC" ]; then  # T5 服务发现回填；读�
 fi
 OC_URL="${OC_URL:-http://127.0.0.1:4096}"        # 占位：仅当 service.json 缺失
 OC_DIR="$HOME/.config/opencode"
-PLUGIN_DIR="$OC_DIR/agora-plugin"  # Req: F423 迁出 plugins/ 自动发现目录——显式注册防双载
+PLUGIN_DIR="$OC_DIR/plugins/agora"  # Req: F426 回摆发现目录——v2.6.3 对象形态 entry 装载无效（三次 hook 零触发实测），发现目录装载实证有效
 SERVICE_JSON="$AGORA_HOME/.agora/service.json"
 ROOT_TOKEN="$AGORA_HOME/.agora/root.token"
 AD_LOG="$AGORA_HOME/.agora/install-agorad.log"  # 拉起稳定日志唯一权威路径（step6 与 cleanup 扫尾同源，防单侧改名漂移）
@@ -117,8 +118,8 @@ if p.exists():
         sys.exit(f"install: {p} 非法 JSON——拒改，请手修后重试")
 if not isinstance(cfg, dict):
     sys.exit(f"install: {p} 顶层须为 JSON 对象——拒改")
-# Req: F423 评审轮：plugins 形校验前置到任何插件路径变更之前——4p 段在 rm -rf
-# 旧目录后，畸形 plugins 若拖到彼时才拒，旧插件已被删而新 entry 未写＝门静默失能窗
+# Req: F423 评审轮：plugins 形校验前置到任何插件路径变更之前——畸形 plugins 在
+# 4p 迁移/合并前即拒，entry 与旧目录不被半改（门静默失能窗防复发）
 if not isinstance(cfg.get("plugins", []), list):
     sys.exit(f"install: {p} plugins 段须为数组——拒改，请手修后重试")
 cfg.setdefault("mcp", {})["agora"] = {  # 重跑同值覆写＝幂等；他 server 原样保留
@@ -129,7 +130,7 @@ cfg.setdefault("mcp", {})["agora"] = {  # 重跑同值覆写＝幂等；他 serv
 p.write_text(json.dumps(cfg, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 PY
 
-# ---- 4) 插件复制（Req: F423 迁出自动发现目录；整目录复制保相对导入；测试件不随装）----
+# ---- 4) 插件复制（Req: F426 部署回发现目录 plugins/agora；整目录复制保相对导入；测试件不随装）----
 mkdir -p "$PLUGIN_DIR" "$PLUGIN_DIR/core"
 for f in "$SRC"/agora-plugin/*.ts; do
   case "$f" in *.test.ts) continue ;; esac
@@ -140,13 +141,20 @@ for f in "$SRC"/agora-plugin/core/*.ts; do
   case "$f" in *.test.ts) continue ;; esac
   cp -f "$f" "$PLUGIN_DIR/core/"/
 done
-# Req: F423/F176 布局迁移收敛：旧自动发现目录整体抹除（含 F176 平铺五件滞留）——
-# 先复制后删，任意时刻至少一份完整插件在位；随后才写 plugins entry（防 reload 双载窗）
-rm -rf "$OC_DIR/plugins/agora"
+# Req: F176/F426 平铺滞留收敛：目标 *.ts 凡源内无同名件即抹（cp 不删旧件）——
+# 推导自源清单，顶层与 core/ 双层收敛（F176 平铺五件、F423 代 core 残留、未来改名/
+# 删除残留）；发现目录是活装载面，碎片滞留即被装载
+for f in "$PLUGIN_DIR"/*.ts; do
+  [ -e "$SRC/agora-plugin/$(basename "$f")" ] || rm -f "$f"
+done
+for f in "$PLUGIN_DIR/core"/*.ts; do
+  [ -e "$SRC/agora-plugin/core/$(basename "$f")" ] || rm -f "$f"
+done
 
-# ---- 4p) plugins 数组幂等合并（Req: F423：显式注册＋两档模型 options 回填）。
-#      按 package 值匹配：已存在→零改动（用户定制不被 stomp）；字符串项容忍
-#      （isinstance(p,dict) 判存在，不识别不触碰）。write_text 原地写——文件是
+# ---- 4p) plugins 数组幂等合并＋一次性布局迁移（Req: F423/F426：entry 兼 options
+#      载体——v2.6.3 对象形态 entry 不装载无双载，F423 显式目录 package 迁移改写回
+#      发现目录）。按 package 值匹配：已存在→零改动（用户定制不被 stomp）；字符串项
+#      容忍（isinstance(p,dict) 判存在，不识别不触碰）。write_text 原地写——文件是
 #      dotfiles 软链，禁 tempfile+os.replace 换链。argv 驱动，可抽她对 /tmp fixture 干跑。
 python3 - "$OC_DIR/opencode.json" "$PLUGIN_DIR" <<'PY'
 import json, sys
@@ -163,6 +171,17 @@ if not isinstance(cfg, dict):
 plugins = cfg.setdefault("plugins", [])
 if not isinstance(plugins, list):
     sys.exit(f"install: {p} plugins 段须为数组——拒改，请手修后重试")
+# Req: F426 一次性布局迁移：仅 F423 install 写入的精确旧路径改写回发现目录
+# （无关 /agora-plugin 后缀 entry 不劫持；options 用户定制不动——非 stomping）
+old_dir = str(p.parent / "agora-plugin")
+for e in plugins:
+    if isinstance(e, dict) and e.get("package") == old_dir:
+        e["package"] = plugin_dir
+# Req: F426 评审轮：迁移后同 package 去重保首个（F426→F423→F426 ping-pong 防双 entry
+# 与 options 解析顺序漂移；首 wins 与 readConfigModelOptions 首匹配同序）
+dupes = [e for e in plugins if isinstance(e, dict) and e.get("package") == plugin_dir]
+for e in dupes[1:]:
+    plugins.remove(e)
 if not any(isinstance(e, dict) and e.get("package") == plugin_dir for e in plugins):
     plugins.append({
         "package": plugin_dir,
@@ -173,6 +192,9 @@ if not any(isinstance(e, dict) and e.get("package") == plugin_dir for e in plugi
     })
 p.write_text(json.dumps(cfg, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 PY
+# Req: F426 布局迁移收敛：F423 显式目录整体抹除——先复制新目录、entry 迁移改写后再删，
+# 任意时刻至少一份完整插件在位（含 F423 平铺/完整两代残留收敛）
+rm -rf "$OC_DIR/agora-plugin"
 
 # ---- 4a) skills 复制（主会话编排剧本；纯 md 整目录拷，同值覆写＝幂等）----
 mkdir -p "$OC_DIR/skills"

@@ -45,7 +45,7 @@ export function readConfigModelOptions(
   readFile: (path: string) => string = (p) => readFileSync(p, "utf8"),
   cwd: string = process.cwd(),
 ): ModelTiers | null {
-  // <部署>/core/model.ts 经两次 dirname→部署目录（install.sh 的 package 值同款无尾斜杠）
+  // <部署>/core/model.ts 经两次 dirname→部署目录 plugins/agora（install.sh 的 package 值同款无尾斜杠；Req: F426 发现目录装载，无 symlink 体操）
   const own = dirname(dirname(fileURLToPath(import.meta.url)));
   // Req: F425 评审轮：opencode 按 XDG_CONFIG_HOME 解析全局配置（HOME 不够，e2e 实证）
   const base = process.env.XDG_CONFIG_HOME || join(homedir(), ".config");

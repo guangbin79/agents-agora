@@ -279,12 +279,12 @@ mkdir -p .review-loop && printf '%s\n' "$sha" > .review-loop/.last-reviewed
 PyPI 路线先 `pipx uninstall agents-agora`；下面的残留清理对两条安装路线通用。
 
 ```bash
-rm -rf ~/.config/opencode/agora-plugin ~/.config/opencode/skills/agora-dispatch \
+rm -rf ~/.config/opencode/plugins/agora ~/.config/opencode/skills/agora-dispatch \
        ~/.config/opencode/skills/agora-dispatch-gate \
        ~/.config/opencode/skills/agora-ops ~/.local/bin/agora ~/.local/bin/agora-board \
        ~/.agents-agora-plaza ~/.agora-home
 # 再把 ~/.config/opencode/opencode.json 里 mcp 段的 "agora" 条目与 plugins 数组的
-# agora-plugin 条目删掉
+# agora（plugins/agora）条目删掉
 ```
 
 （`~/.agents-agora-plaza` 是缺省 `AGORA_HOME`——若你配置了自定义路径，请删那个目录而非 `~/.agents-agora-plaza`。）

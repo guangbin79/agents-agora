@@ -101,6 +101,11 @@ mkdir -p "$H1/.config/opencode/plugins/agora"
 for f in cred envPath hook inject lift; do
   : > "$H1/.config/opencode/plugins/agora/$f.ts"
 done
+# Req: F426 F423 显式目录残留 seed（复用轮前投毒——重跑 install 后整体抹除）
+mkdir -p "$H1/.config/opencode/agora-plugin"
+for f in cred envPath hook inject lift; do
+  : > "$H1/.config/opencode/agora-plugin/$f.ts"
+done
 
 # ---- 复用实例轮（agorad_alive→LOG 空）：cleanup 残牌扫尾实路径（task-bb4ad2）----
 # AD1 仍活着：此轮走复用分支不拉起，seed 的残 .bak 只能由 AGORA_HOME 键扫尾收敛
@@ -131,26 +136,26 @@ a = cfg["mcp"]["agora"]
 assert a["type"] == "local", a
 assert a["command"][1] == sys.argv[2], a' "$OCJ" "$REPO/agora_mcp.py"
 
-chk "插件复制 index.ts (Req: F1)" cmp -s "$REPO/agora-plugin/index.ts" "$H1/.config/opencode/agora-plugin/index.ts"
-chk "插件复制 core/lift.ts (Req: F176)"  cmp -s "$REPO/agora-plugin/core/lift.ts"  "$H1/.config/opencode/agora-plugin/core/lift.ts"
+chk "插件复制 index.ts (Req: F1)" cmp -s "$REPO/agora-plugin/index.ts" "$H1/.config/opencode/plugins/agora/index.ts"
+chk "插件复制 core/lift.ts (Req: F176)"  cmp -s "$REPO/agora-plugin/core/lift.ts"  "$H1/.config/opencode/plugins/agora/core/lift.ts"
 chk "插件复制 core/hook/cred/inject/envPath/audit/danger/model (Req: F176/F423)" bash -c '
 for f in hook cred danger inject envPath audit model; do
-  cmp -s "$1/agora-plugin/core/$f.ts" "$2/agora-plugin/core/$f.ts" || exit 1
+  cmp -s "$1/agora-plugin/core/$f.ts" "$2/plugins/agora/core/$f.ts" || exit 1
 done' _ "$REPO" "$H1/.config/opencode"
-chk "plugins 数组注册本插件＋两档 model options (Req: F423)" python3 -c '
+chk "plugins 数组注册本插件＋两档 model options (Req: F423/F426)" python3 -c '
 import json, sys
 cfg = json.load(open(sys.argv[1]))
 es = [e for e in cfg.get("plugins", []) if isinstance(e, dict) and e.get("package") == sys.argv[2]]
 assert len(es) == 1, cfg.get("plugins")
 assert es[0]["options"]["model"]["default"] == "zai-coding-plan/glm-5.3-flash", es[0]
-assert es[0]["options"]["model"]["complex"] == "zai-coding-plan/glm-5.3", es[0]' "$OCJ" "$H1/.config/opencode/agora-plugin"
-chk "旧自动发现目录已迁出（Req: F423）" bash -c '[ ! -e "$1/plugins/agora" ]' _ "$H1/.config/opencode"
+assert es[0]["options"]["model"]["complex"] == "zai-coding-plan/glm-5.3", es[0]' "$OCJ" "$H1/.config/opencode/plugins/agora"
+chk "旧 F423 显式目录已整体抹除（Req: F426）" bash -c '[ ! -e "$1/agora-plugin" ]' _ "$H1/.config/opencode"
 chk "旧平铺件随重装收敛（Req: F176/F423 旧目录整体抹除）" bash -c '
 for f in cred envPath hook inject lift; do
   [ ! -e "$1/plugins/agora/$f.ts" ] || exit 1
 done' _ "$H1/.config/opencode"
 chk "测试件不随装（无 *.test.ts）(Req: F1)" bash -c '
-[[ -z "$(find "$1/agora-plugin" -name "*.test.ts")" ]]' _ "$H1/.config/opencode"
+[[ -z "$(find "$1/plugins/agora" -name "*.test.ts")" ]]' _ "$H1/.config/opencode"
 
 chk "skills 复制 dispatch＋ops (Req: F12)" bash -c '
 for s in agora-dispatch agora-ops; do
@@ -202,13 +207,16 @@ mkdir -p "$H2/.local/state/opencode"; printf '{"url":"http://127.0.0.1:4096"}\n'
 cat > "$OCJ2" <<'EOF'
 {"theme": "dark", "mcp": {"other": {"type": "local", "command": ["echo", "hi"]}}}
 EOF
-python3 - "$OCJ2" "$H2/.config/opencode/agora-plugin" <<'PY'  # Req: F423 no-stomp seed：字符串项＋定制 entry（二装不覆写）
+python3 - "$OCJ2" "$H2/.config/opencode/agora-plugin" "$H2/.config/opencode/plugins/agora" <<'PY'  # Req: F426 迁移 seed：字符串项＋F423 旧路径定制 entry（迁移改写 package、options 不动）＋已迁移同径 entry（去重保首）＋无关后缀负控
 import json, sys
-p, pkg = sys.argv[1], sys.argv[2]
+p, pkg, newpkg = sys.argv[1], sys.argv[2], sys.argv[3]
 cfg = json.load(open(p, encoding="utf-8"))
 cfg["plugins"] = ["user-string-entry",
                   {"package": pkg, "options": {"model": {"default": "custom/model",
-                                                         "complex": "custom/big"}}}]
+                                                         "complex": "custom/big"}}},
+                  {"package": newpkg, "options": {"model": {"default": "other/model",
+                                                            "complex": "other/big"}}},
+                  {"package": "/opt/vendor/agora-plugin"}]
 json.dump(cfg, open(p, "w", encoding="utf-8"), ensure_ascii=False)
 PY
 
@@ -235,14 +243,16 @@ for f in "$1/.agora/install-agorad.log.bak" "$1/.agora/install-agorad.log.1.bak"
   [ -e "$f" ] && exit 1
 done; exit 0' _ "$A2"
 
-chk "二装已有定制 entry 不 stomp＋字符串项容忍 (Req: F423)" python3 -c '
+chk "二装 F423 旧路径 entry 迁移至新目录且不 stomp＋去重保首＋负控容忍 (Req: F426)" python3 -c '
 import json, sys
 cfg = json.load(open(sys.argv[1]))
 es = [e for e in cfg["plugins"] if isinstance(e, dict) and e.get("package") == sys.argv[2]]
 assert len(es) == 1, cfg["plugins"]
 assert es[0]["options"]["model"]["default"] == "custom/model", es[0]
 assert es[0]["options"]["model"]["complex"] == "custom/big", es[0]
-assert "user-string-entry" in cfg["plugins"]' "$OCJ2" "$H2/.config/opencode/agora-plugin"
+assert "user-string-entry" in cfg["plugins"]
+assert any(isinstance(e, dict) and e.get("package") == "/opt/vendor/agora-plugin"
+           for e in cfg["plugins"]), cfg["plugins"]' "$OCJ2" "$H2/.config/opencode/plugins/agora"
 chk "二装 opencode.json 逐字节不变 (Req: F1)" cmp -s "$FIX/oc-run1.json" "$OCJ2"
 chk "他 server other 保留 (Req: F1)" python3 -c '
 import json, sys
@@ -317,7 +327,7 @@ out5=$(env -u AGORA_PORT -u AGORA_OC_URL -u AGORA_OC_PASSWORD HOME="$H5" AGORA_H
 rc5=$?
 chk "pkg 模式 install 退出 0 (Req: F31)" [ "$rc5" -eq 0 ]
 chk "pkg: 10 个非测试 ts 落插件目录且无测试件 (Req: F176/F423)" bash -c '
-[ "$(find "$1/agora-plugin" -name "*.ts" | wc -l)" -eq 10 ] && [[ -z "$(find "$1/agora-plugin" -name "*.test.ts")" ]]' _ "$H5/.config/opencode"
+[ "$(find "$1/plugins/agora" -name "*.ts" | wc -l)" -eq 10 ] && [[ -z "$(find "$1/plugins/agora" -name "*.test.ts")" ]]' _ "$H5/.config/opencode"
 chk "pkg: skills 两剧本在位 (Req: F31)" bash -c '
 for s in agora-dispatch agora-ops; do
   cmp -s "$1/skills/$s/SKILL.md" "$2/skills/$s/SKILL.md" || exit 1
@@ -335,6 +345,22 @@ ln -sf "$A5/.agora/board_tui.py" "$H5/.local/bin/agora-board"  # repo 残留形�
 env -u AGORA_PORT -u AGORA_OC_URL -u AGORA_OC_PASSWORD HOME="$H5" AGORA_HOME="$A5" AGORA_PKG_ROOT="$PKGROOT" AGORA_AGORAD_SRC="$REPO/agorad" \
   PATH="$SHIM:$BIN5:$PATH" bash "$PKGROOT/install.sh" >/dev/null 2>&1 || bad "pkg 二装退出 0 (Req: F31)"
 chk "pkg: repo 残留形态链接被收敛（round-2 B 册回归锚）" bash -c '[ ! -L "$1" ]' _ "$H5/.local/bin/agora-board"
+
+# Req: F426 评审轮 r2：纯 F423 旧路径 entry（主导升级形态，无新径 entry 共存）——
+# 迁移自身须满足 exists-check 防缺省 entry 二次追加；回归形（exists-check 前置/
+# 迁移条件化）在此红
+python3 - "$OCJ2" "$H2/.config/opencode/agora-plugin" <<'PY'
+import json, sys
+cfg = {"plugins": [{"package": sys.argv[2]}]}
+json.dump(cfg, open(sys.argv[1], "w", encoding="utf-8"), ensure_ascii=False)
+PY
+run_install "$H2" "$A2" >/dev/null 2>&1 || bad "纯旧路径迁移装退出 0 (Req: F426)"
+chk "纯旧路径 entry 迁移后单件且零缺省追加 (Req: F426)" python3 -c '
+import json, sys
+cfg = json.load(open(sys.argv[1]))
+es = [e for e in cfg["plugins"] if isinstance(e, dict) and e.get("package") == sys.argv[2]]
+assert len(es) == 1, cfg["plugins"]
+assert "options" not in es[0], es[0]' "$OCJ2" "$H2/.config/opencode/plugins/agora"
 
 newfix && run_install "$FIX/home" "$FIX/plaza" >/dev/null 2>&1 && ok "serve 不起 install 退出 0 (ag-3ee03d)" || bad "serve 不起 install 退出 0 (ag-3ee03d)"
 chk "serve 不起：daemon 未拉起（无 token）＋path 单元仍 enabled (ag-3ee03d)" bash -c '[ ! -e "$1/.agora/root.token" ] && [ -L "$2/.config/systemd/user/default.target.wants/agorad.path" ]' _ "$FIX/plaza" "$FIX/home"
