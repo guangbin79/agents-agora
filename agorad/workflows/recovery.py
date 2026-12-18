@@ -40,6 +40,7 @@ import time
 from agorad.access.effect_runner import (RecoverableEffectError,
                                          UnrecoverableEffectError,
                                          resolve_build_env)
+from agorad.access.model_rule import resolve as resolve_model
 from agorad.api import ApiError
 from agorad.application.task import (data_to_resource, resource_to_data,
                                      task_lock)
@@ -233,7 +234,7 @@ class RecoveryWorkflow:
     """死亡会话恢复入口（F340 registry/executor 复用，零网关直调）。"""
 
     def __init__(self, registry, tasks, operations, *, gitx, sessions,
-                 identity, notify=None, clock=None):
+                 identity, notify=None, model_rule=None, clock=None):
         self._registry = registry
         self._tasks = tasks
         self._store = registry.store
@@ -242,6 +243,7 @@ class RecoveryWorkflow:
         self._sessions = sessions
         self._identity = identity
         self._notify = notify
+        self._model_rule = model_rule  # Req: F432 落定规则（None＝未装配）
         self._clock = clock or (lambda: int(time.time() * 1000))
         self._executor = WorkflowExecutor(registry, operations,
                                           clock=self._clock)
@@ -359,7 +361,9 @@ class RecoveryWorkflow:
         task = data_to_resource(self._store.get_task_v4(run.task_id))
         params = {"task_id": run.task_id,
                   "worker_principal_id": worker_principal_for_task(run.task_id),
-                  "project_dir": task.project_dir, "model": task.model,
+                  "project_dir": task.project_dir,
+                  "model": resolve_model(task.model, task.harness,
+                                         self._model_rule),
                   "harness": task.harness or "opencode",
                   "boot": DISPATCH_BOOT}
         return EffectPlan(

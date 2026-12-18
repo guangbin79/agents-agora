@@ -101,6 +101,16 @@ AGORA_VERIFY_TIMEOUT=3600
 EOF
 )
 chmod 600 "$AGORA_HOME/.agora/agorad.env"  # 存量收权：只动权限不动内容（前版 0644/手创升级路径，评审环 R2）
+# 模型规则种子（Req: F432）：已有不覆盖（操作者规则文件不可破坏）——内容单源
+# agorad.access.model_rule.DEFAULT_RULE（与代码缺省同源，禁双写漂移）；
+# daemon 只读，改后重启 daemon 生效
+if [ ! -e "$AGORA_HOME/.agora/model-rule.json" ]; then
+  (umask 022; PYTHONPATH="$([ -n "$PKG" ] && dirname "${AGORA_AGORAD_SRC:-}" || echo "$REPO")" \
+    python3 -c 'import json,sys
+from agorad.access.model_rule import DEFAULT_RULE
+json.dump(DEFAULT_RULE, open(sys.argv[1], "w", encoding="utf-8"), ensure_ascii=False, indent=2)' \
+    "$AGORA_HOME/.agora/model-rule.json")
+fi
 # 缺陷账本种子（ag-a0812b）：已有不覆盖（账目/裁决行不可破坏）；「自动捕获」节由 bin/agora-checkup.py 追加
 [ -e "$AGORA_HOME/ops/defects.md" ] || (umask 022; mkdir -p "$AGORA_HOME/ops"; cat > "$AGORA_HOME/ops/defects.md" <<'EOF'
 # agora 机制缺陷账本

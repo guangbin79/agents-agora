@@ -72,11 +72,18 @@ class SystemService:
     """系统状态读面＋root enforce 写入口（公开写经 OperationService）。"""
 
     def __init__(self, store: SystemStore, operations: OperationService,
-                 status_provider, clock=None):
+                 status_provider, clock=None, *, model_rule=None,
+                 models_provider=None):
         self._store = store
         self._operations = operations
         self._status_provider = status_provider
         self._clock = clock or (lambda: int(time.time() * 1000))
+        # Req: F432 —— model_rule＝模型规则视图（组装根从
+        # $AGORA_HOME/.agora/model-rule.json 装载）；models_provider＝可用
+        # 名单回调（oc.models()，不可达回 None）。两者只填 provider 缺供位
+        # ——provider 在供时原值优先，禁覆盖。
+        self._model_rule = model_rule
+        self._models_provider = models_provider
 
     # ---- 共用小闸（同 repo 服务款）----
 
@@ -132,6 +139,19 @@ class SystemService:
                     "restart_required": False} if raw.get(k) is not None
                    else None)  # 折三键；显式 None＝缺供禁伪造
                for k in _PROVIDER_KEYS}
+        # Req: F432 —— 规则与可用名单只填 provider 缺供位（不新增顶层键）：
+        # effective_config 带出规则（source=model_rule、改文件须重启）；
+        # models 带出 oc 可用名单（取不到＝缺供 None 禁伪造）。
+        eff = out["effective_config"]
+        if eff is None and self._model_rule is not None:
+            eff = {"value": {"model_rule": self._model_rule},
+                   "source": "model_rule", "restart_required": True}
+        models = out["models"]
+        if models is None and self._models_provider is not None:
+            avail = self._models_provider()
+            if avail is not None:
+                models = {"value": avail, "source": "provider",
+                          "restart_required": False}
         return {"health": out["health"],
                 "api_version": API_VERSION,
                 "catalog_version": raw.get("catalog_version"),
@@ -143,14 +163,14 @@ class SystemService:
                     "restart_required": False,
                     "version": cfg_version},  # 同计数器；不合成时间戳
                 "quota": out["quota"],
-                "effective_config": out["effective_config"],
+                "effective_config": eff,
                 "verify_profiles": out["verify_profiles"],
                 "verify_hygiene_findings": out["verify_hygiene_findings"],
                 "view_lag": view_lag if type(view_lag) is dict else None,
                 "dormant_repos": sorted(r["path"] for r in
                                         self._store.repos_v4_all()
                                         if r["dormant"]),
-                "models": out["models"],
+                "models": models,
                 "storage": out["storage"],
                 "env_orphans": out["env_orphans"],
                 "env_activity": out["env_activity"],

@@ -55,6 +55,8 @@ from agorad.access.effect_runner import (
 )
 from agorad.access.env_reclaim import EnvReclaimer  # Req: F410 终态回收
 from agorad.access.gate_resources import GateResources
+from agorad.access.model_rule import load as load_model_rule  # Req: F432
+from agorad.access.oc import OcUnavailable  # Req: F432 可用名单缺供面
 from agorad.access.pi import Pi, PiUnavailable  # Req: F411 容器宿主面
 from agorad.application.approval import ApprovalService
 from agorad.application.artifact import ArtifactService
@@ -405,6 +407,9 @@ class V4Stack:
         self.clock = clock or (lambda: int(time.time() * 1000))
         self.host = host
         self.oc, self.gitx = oc, gitx
+        # Req: F432 模型规则：启动装载一次（操作者文件 daemon 只读，改后
+        # 重启生效）；缺文件＝代码现值，坏文件装载即拒（fail-fast 旋钮口径）。
+        self.model_rule = load_model_rule(self.home)
         # Req: F411 未注入即构造（home=栈 home，v3 先例）；显式 None＝面缺席。
         self.dsh = Dsh(home=self.home) if dsh is _UNSET else dsh
         self.pi = Pi(home=self.home) if pi is _UNSET else pi
@@ -492,6 +497,7 @@ class V4Stack:
             sessions=self.sessions,
             identity=_WorkerHomeIdentityFace(self.identity, self.home,
                                              self.sessions, self.store),
+            model_rule=self.model_rule,  # Req: F432 落定规则
             clock=self.clock,
         )
         self.recovery = RecoveryWorkflow(
@@ -502,6 +508,7 @@ class V4Stack:
             sessions=self.sessions,
             identity=_WorkerHomeIdentityFace(self.identity, self.home,
                                              self.sessions, self.store),
+            model_rule=self.model_rule,  # Req: F432 落定规则
             clock=self.clock,
         )
         self.timer_workflow = TimerWorkflow(
@@ -537,8 +544,12 @@ class V4Stack:
             self.store, self.home, self.operations, clock=self.clock
         )
         # runtime status provider 缺供 None 禁伪造（stack provider 只透传 http 面）
+        # Req: F432 —— 规则视图进 effective_config、可用名单经 oc 取进
+        # models（只填 provider 缺供位；oc 缺席/不可达＝缺供 None 禁伪造）。
         self.system_service = SystemService(
-            self.store, self.operations, None, clock=self.clock
+            self.store, self.operations, None, clock=self.clock,
+            model_rule=self.model_rule,
+            models_provider=self._models_available,
         )
         self.workflow_service = WorkflowService(self.store)
         self.http_app = P3OpsHttpV4(
@@ -572,6 +583,18 @@ class V4Stack:
         view = self.identity.bootstrap_root()
         self.started = True
         return view
+
+    def _models_available(self):
+        """Req: F432 可用名单（system.status models 缺供位）：oc 缺席、
+        无 models 面、不可达（OcUnavailable）＝None 缺供禁伪造，不合成
+        空表——桩 face 缺面同款缺供（鸭子面能力缺位＝取不到）。"""
+        fn = getattr(self.oc, "models", None) if self.oc is not None else None
+        if not callable(fn):
+            return None
+        try:
+            return fn()
+        except OcUnavailable:
+            return None
 
     def health_tick(self) -> dict:
         """扫 tasks_v4_all 中 running 行：绑定 session 缺席（未 bind）或

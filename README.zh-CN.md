@@ -115,7 +115,6 @@ agora-task-create-example
   "group": "release-train",
   "execution": {
     "project_dir": "/home/me/repos/opencode-agora",
-    "model": "zai-coding-plan/glm-5.3-flash",
     "req_id": "F261"
   },
   "verify": {
@@ -127,6 +126,8 @@ agora-task-create-example
   }
 }
 ```
+
+**模型规则（F432）**——worker 用哪个模型是一条可改的规则，不是写死的缺省。`execution.model` 省略时任务落定到规则里对应宿主的缺省档；长程复杂的任务显式传规则里的复杂档。规则落在 `$AGORA_HOME/.agora/model-rule.json`（首装生成、操作者所有、daemon 启动只读一次——改后重启 daemon 生效）；文件还带供应商名片（协议、地址、钥匙取自哪个环境变量、型号参数——只记键名，密钥零落盘）。生效规则与可用模型名单经 `system.status` 查看（`effective_config.model_rule` / `models.value`）。
 
 **评审门**——开放标准，评审器自带。契约只有一个锚文件：
 

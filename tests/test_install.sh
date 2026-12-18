@@ -134,6 +134,13 @@ hits=$(find "$1/.agora/worker-share" \( -name "*.test.ts" -o -name "verify-out" 
 chk "零调度面源级锁：install.sh 无 crontab/AGORA_CHECKUP 触点（ag-a0812b）" bash -c '! grep -qE "crontab|AGORA_CHECKUP" "$1"' _ "$REPO/install.sh"
 chk "体检脚本随装且与仓内一致、可执行（ag-a0812b）" bash -c 'cmp -s "$1/scripts/agora-checkup.py" "$2/bin/agora-checkup.py" && [ -x "$2/bin/agora-checkup.py" ]' _ "$REPO" "$A1"
 chk "缺陷账本种子在位：账目表＋自动捕获节（ag-a0812b）" bash -c 'grep -q "^## 账目" "$1" && grep -q "^## 自动捕获（体检脚本追加" "$1" && grep -q "^|------|" "$1"' _ "$A1/ops/defects.md"
+chk "model-rule.json 种子在位含 opencode 缺省档 (Req: F432)" python3 -c '
+import json,sys
+d = json.load(open(sys.argv[1] + "/.agora/model-rule.json"))
+assert d["selection"]["opencode"]["default"] == "zai-coding-plan/glm-5.3-flash", d
+assert d["selection"]["opencode"]["complex"] == "zai-coding-plan/glm-5.3", d
+assert d["providers"]["glm-gptload"]["key_env"] == "GLM_API_KEY", d' "$A1"
+chk "model-rule.json 0644 (Req: F432)" [ "$(stat -c %a "$A1/.agora/model-rule.json")" = 644 ]
 chk "零 crontab 触碰：本轮未调 crontab（shim 调用记录空，ag-a0812b 断言 b）" bash -c '[ ! -e "$1/.crontab-calls.log" ]' _ "$A1"
 mkdir -p "$FIX/snap1"  # 断言 a 快照：二装后 bin/种子/crontab store 逐字节比对
 cp "$A1/bin/agora-checkup.py" "$A1/ops/defects.md" "$FIX/snap1/"
@@ -149,6 +156,13 @@ done
 # AD1 仍活着：此轮走复用分支不拉起，seed 的残 .bak 只能由 AGORA_HOME 键扫尾收敛
 printf 'AGORA_ROOT_TOKEN: seeded-reuse-bak\n' > "$A1/.agora/install-agorad.log.bak"
 printf 'AGORA_ROOT_TOKEN: seeded-reuse-1\n留档行 keep me\n' > "$A1/.agora/install-agorad.log.1"
+# Req: F432 已有不覆盖投毒：操作者规则文件改值后二装须原样保留
+python3 -c '
+import json,sys
+p = sys.argv[1] + "/.agora/model-rule.json"
+d = json.load(open(p))
+d["selection"]["opencode"]["default"] = "custom/prov"
+json.dump(d, open(p, "w"), ensure_ascii=False, indent=2)' "$A1"
 run_install "$H1" "$A1" >/dev/null 2>&1 || bad "复用轮退出 0 (Req: F1)"
 chk "复用轮 .bak 残牌扫尾净（AGORA_HOME 键实路径，task-bb4ad2）" bash -c '[ ! -e "$1/.agora/install-agorad.log.bak" ]' _ "$A1"
 chk "复用轮 .1 牌行抹净且留档行保留（AD_LOG.1 sed 实路径——删行即红，task-bb4ad2）" bash -c '
@@ -157,6 +171,7 @@ f="$1/.agora/install-agorad.log.1"
 chk "复用轮 .1.bak 消失（sed 换 inode 残壳扫净，task-bb4ad2）" bash -c '[ ! -e "$1/.agora/install-agorad.log.1.bak" ]' _ "$A1"
 chk "复用轮存活实例不受累（AD1 仍可连）" bash -c 'exec 3<>/dev/tcp/127.0.0.1/$1' _ "$adport"
 chk "二装幂等：bin 脚本/账本种子逐字节不变（ag-a0812b 断言 a）" bash -c 'cmp -s "$1/agora-checkup.py" "$2/bin/agora-checkup.py" && cmp -s "$1/defects.md" "$2/ops/defects.md"' _ "$FIX/snap1" "$A1"
+chk "二装不覆盖操作者模型规则：投毒值原样保留 (Req: F432)" grep -qF '"default": "custom/prov"' "$A1/.agora/model-rule.json"
 chk "二装零 crontab 触碰且 store 逐字节不变（ag-a0812b 断言 b）" bash -c '[ ! -e "$2/.crontab-calls.log" ] && cmp -s "$1/crontab-store" "$2/.crontab-store"' _ "$FIX/snap1" "$A1"
 
 chk "骨架 state/messages (Req: F1)" [ -d "$A1/state/messages" ]

@@ -116,7 +116,6 @@ agora-task-create-example
   "group": "release-train",
   "execution": {
     "project_dir": "/home/me/repos/opencode-agora",
-    "model": "zai-coding-plan/glm-5.3-flash",
     "req_id": "F261"
   },
   "verify": {
@@ -128,6 +127,8 @@ agora-task-create-example
   }
 }
 ```
+
+**Model rule (F432)** — which model a worker uses is an editable rule, not a hardcoded default. Omitting `execution.model` resolves the task to the rule's default tier for its harness; long-running/complex work passes the rule's complex tier explicitly. The rule lives in `$AGORA_HOME/.agora/model-rule.json` (seeded at install, operator-owned, daemon reads it once at startup — restart the daemon after editing); it also carries provider cards (protocol, address, key env var name, model params — keys only, never secrets). Inspect the effective rule and the available-model list via `system.status` (`effective_config.model_rule` / `models.value`).
 
 **Review gate** — an open standard, bring your own reviewer. The contract is one anchor file:
 

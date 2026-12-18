@@ -39,7 +39,7 @@ description: |
 
 **goal 写什么（2026-12-11 裁定）**：指挥官只写目标、裁定、断言清单与边界；实现细节（成段文案、行号、内部符号名）不逐字代写，除非交付物本身就是那段文本。逐字代写的账面代价见 §6。
 
-**worker 模型路由（派发参数）**：长程复杂任务、复杂 bug 首次定位、错误产物会进 CI/PR/主分支（约 L2 或高传播 L1）→ 显式传 `execution.model: zai-coding-plan/glm-5.3`；其余 L0/L1 机械修改、补漏、回归守护 → 显式传 `execution.model: zai-coding-plan/glm-5.3-flash`。一律显式传勿依赖缺省——缺省回落 opencode 服务默认会漂移；主聊天 build 已切 flash（2026-11-30），漏带兜底＝flash。
+**worker 模型路由（派发参数）**：用哪个模型是一条可改的规则——`$AGORA_HOME/.agora/model-rule.json`（daemon 只读，改后重启生效；`system.status` 的 `effective_config.model_rule` 可查现值）。长程复杂任务、复杂 bug 首次定位、错误产物会进 CI/PR/主分支（约 L2 或高传播 L1）→ 显式传 `execution.model`＝规则**复杂档**；其余 L0/L1 机械修改、补漏、回归守护 → 显式传规则**缺省档**。一律显式传勿依赖省略——省略会落定到规则缺省档，复杂单漏传即错档。
 
 ## 4. 派发前四步
 
