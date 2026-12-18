@@ -41,7 +41,7 @@ v5 定位：**持续优化态，不订目标**。本文只做一件事：把 v4 
 
 ## 三、明确不引入（大爆炸架构件——回滚根因载体）
 
-git-only journal 单一权威、/api/v4 action-only 面、纯 stdlib client_v4、nested task body、V4Stack/compose_v4 组合根、F420 删公共面。v5 持续优化态不搬这些；v4 分支保留不切不删。
+git-only journal 单一权威、/api/v4 action-only 面、纯 stdlib client_v4、nested task body、V4Stack/compose_v4 组合根、F420 删公共面。v5 持续优化态不搬这些；v4 分支保留不切不删。架构级优点经 §六 评估渐进引入——不搬的是大爆炸切换形态，不是思想本身。
 
 ## 四、五条未合并线处置
 
@@ -55,4 +55,24 @@ git-only journal 单一权威、/api/v4 action-only 面、纯 stdlib client_v4�
 
 ## 五、排序原则（不订目标，只定相对顺序）
 
-安全（P0 挂载）＞ 根因族对治（P0 自动开工）＞ 已裁定（P1 模型规则）＞ 零代码（P1 技能）＞ 体验/卫生（P2）＞ 防御性（P3）。每单走既有纪律：Req id＋测试先行＋评审环，差分面保持严格。
+安全（P0 挂载）＞ 根因族对治（P0 自动开工）＞ 已裁定（P1 模型规则）＞ 零代码（P1 技能）＞ 体验/卫生（P2）＞ 防御性（P3）。每单走既有纪律：Req id＋测试先行＋评审环，差分面保持严格。架构级两条（action 单源、事务层）排在 P0 行为单之后启动，按服务逐个收口＋差分面零扰动为硬闸，防二次大爆炸。
+
+## 六、架构级优点三条——渐进引入评估（2026-12-18 补，操作者点名）
+
+### P1——基于资源的 action API 单源
+- **v4 形态**：resource.action 一套 registry 生成 schema/HTTP/MCP/CLI/docs，全正交。
+- **v3 现状（实核）**：contracts.py CATALOG（460 行）已是动作 schema 单源，但同源不彻底——MCP 描述靠 serverv3.py `_TOOL_DESC` 手抄表（71 行起）、/v3 HTTP 路由靠 do_POST 手写分发（207 行起）＋adapter.LEGACY_ROUTES 适配、CLI 动词各自维护；F423（报错可选值与 request_schema enum 同源）正是这类缺口。
+- **渐进路径**：①`_TOOL_DESC` 并入 CATALOG（描述随 spec 走）②/v3 路由声明化（名字→spec 驱动，LEGACY_ROUTES 适配层保持）③CLI 动词消费同源 enum/文案；每步独立可验、差分面零扰动。
+- **不搬**：删 legacy 面切 /api/v4（§三维持）。
+
+### P1～P2——分层＋事务逻辑层
+- **v4 形态**：application 层持 UoW 边界。
+- **v3 现状（实核）**：扁平服务（tasksvc/gateverify/timersvc 等）各自 `with self._store.uow()` 开事务，边界散在调用点；F431 类（外动作入写事务）与记账旁路类缺陷靠评审环把守；main 的 agorad/application/ 目录空壳只剩 v4 时代 pycache 残留。
+- **渐进路径**：立 agorad/application/ 收口 UoW，按服务逐个收口（谁被实现单 touch 到谁收口），禁一次性大迁移；收口完成判据＝「外动作在写事务内」结构上不可能。
+- **不搬**：v4 application 层整层照搬的一次性迁移。
+
+### P2 包——开源部署简化
+- **v4 形态**：去 bun（F413）＋wheel/pipx 生命周期（F416）＋无复活卸载（F414）＋残留拒装（F413）＋模型配置收敛（F432）。
+- **v3 现状（实核）**：install.sh 仍断言 bun（59 行）、无卸载器、模型散在 access/dsh.py 与 pi.py 的 `_DEFAULT_MODEL` 硬编码。
+- **渐进路径**：池内 F413/F414/F416/F432 四条＋「install.sh 去 bun 盘点」打包成「部署简化」主题逐单落。
+- **不搬**：v4 打包形态一次切换；逐单落不动整体结构。
