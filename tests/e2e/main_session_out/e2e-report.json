@@ -1,25 +1,58 @@
 {
  "meta": {
-  "started": "2026-12-19T12:37:21",
-  "root": "/tmp/opencode/f443-m-pvntztc8",
+  "started": "2026-12-19T13:19:34",
+  "root": "/tmp/opencode/f443-m-yplqmsgf",
   "repo": "/home/guangbin/agents-agora__wt-ag-d60438-guangbin-Feng7000-833330af__12191118w4op",
   "scenarios": [
-   "m3_approval"
+   "m1_single_repo",
+   "m2_cross_repo",
+   "m3_approval",
+   "m4_self_cancel"
   ],
   "opencode_model": "zai-coding-plan/glm-5.3-flash",
   "scenarios_pending": true,
-  "finished": "2026-12-19T12:38:24",
+  "finished": "2026-12-19T13:22:36",
   "all_ok": true
  },
  "stages": [
   {
-   "stage": "m3_approval",
-   "started": "12:37:22",
+   "stage": "m1_single_repo",
+   "started": "13:19:35",
    "ok": true,
-   "task": "ag-de96e7",
-   "approval": "ap-9832f0c4b741c789",
+   "task": "ag-98ec4d",
+   "commit": "4991c1a047be6fc8237fae65dae22ca36f182586",
+   "sid": "ses_d73423fc2ffezQiVGszaA9cclc",
+   "idle_cycles": 4
+  },
+  {
+   "stage": "m2_cross_repo",
+   "started": "13:20:11",
+   "ok": true,
+   "task_a": "ag-0737c2",
+   "sha_a": "9398024354d0b98cd7f9196cb29233d5903fb0b5",
+   "task_b": "ag-f17c62",
+   "sha_b": "e94e6cc4aca0ce4914037b0baac458b1df3c989b",
+   "sid": "ses_d7341b2c0ffe9KblXTLzRKTTLa",
+   "idle_cycles": 3
+  },
+  {
+   "stage": "m3_approval",
+   "started": "13:20:59",
+   "ok": true,
+   "task": "ag-7e4989",
+   "approval": "ap-14b41ab33161752d",
    "ancestor_409": true,
-   "sid": "ses_d7368e689ffe8Et9ZIUzY0gArl",
+   "sid": "ses_d7340f62dffefX5h6IxlvBt7Qq",
+   "idle_cycles": 0
+  },
+  {
+   "stage": "m4_self_cancel",
+   "started": "13:22:02",
+   "ok": true,
+   "task": "ag-bf6372",
+   "actor": "ses_d73400267ffe2R1c0y0DVsJU2F",
+   "worker": "ses_d733fb56cffe4iUzXuJe7aHjul",
+   "sid": "ses_d73400267ffe2R1c0y0DVsJU2F",
    "idle_cycles": 0
   }
  ]
