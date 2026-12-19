@@ -66,6 +66,7 @@ _GATE_DENY_CTRL = str.maketrans({c: "\\u%04x" % c
                                            *range(0xd800, 0xe000))})
 _GATE_DENY_WINDOW_S = 30.0  # 服务端节流窗（内存态——gt-a18ef6：追加禁 O(调用数) 无界）
 _GATE_DENY_LOCK = threading.Lock()  # ThreadingHTTPServer 并发下节流内存态互斥
+_LEGACY_HIT_LOCK = threading.Lock()  # ⑧ 观察窗路由计数内存态互斥（同款并发面）
 
 _TASK_TOOLS = frozenset(("task_dispatch", "task_cancel", "task_update",
                          "task_wait", "task_reverify", "task_deliver"))
@@ -213,6 +214,9 @@ class _V3Handler(BaseHTTPRequestHandler):
                     params["task"])  # Req: F266 读模型投影（同位同风格）
             elif name == "doctor":
                 result["timers_overdue"] = stack.timers.overdue_rows()
+                hits = self._legacy_hits_snapshot()  # ⑧ 观察窗投影（/v3 专挂）
+                if hits:  # 有计数才投影（条件键，adapter.doctor 同模式）
+                    result["legacy_route_hits"] = hits
             return self._json(200, result)
         except ContractError as e:
             return self._json(http_status(e.code), {"error": e.to_dict()})
@@ -241,6 +245,7 @@ class _V3Handler(BaseHTTPRequestHandler):
             return self._json(404, {"error": "not found"})
         try:
             sid, role = self._identify()
+            self._count_legacy_hit(name, role)  # ⑧ 观察窗埋点（响应零扰动）
             if name == "task_nudge":
                 return self._json(200, self._task_nudge(sid, role, body))
             if name == "task_alarm":
@@ -260,6 +265,22 @@ class _V3Handler(BaseHTTPRequestHandler):
             return self._json(400, {"error": str(e)})
         except Exception as e:
             return self._json(500, {"error": str(e)})
+
+    def _count_legacy_hit(self, name, role):
+        """Req: ⑧ HTTP 观察窗——legacy 路由命中计数（stack 内存态，重启清零
+        重计）＋lifecycle_log 结构化行（角色匿名形态，sid 不落盘）；文件 I/O
+        在锁外（_gate_deny 同款），响应路径零扰动。"""
+        with _LEGACY_HIT_LOCK:
+            hits = getattr(self.stack, "_legacy_route_hits", None)
+            if hits is None:
+                hits = self.stack._legacy_route_hits = {}
+            hits[name] = hits.get(name, 0) + 1
+        lifecycle_log(self.stack.home, f"legacy_hit route={name} role={role}")
+
+    def _legacy_hits_snapshot(self):
+        with _LEGACY_HIT_LOCK:  # 快照防投影途中并发突变
+            hits = getattr(self.stack, "_legacy_route_hits", None)
+            return dict(hits) if hits else None
 
     # ---- 公共芯（两面共用的工具分派） ----
 
