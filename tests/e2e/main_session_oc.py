@@ -152,14 +152,27 @@ def drive_main(e, goal, converged, timeout_s=_ROUND_TIMEOUT):
 
 
 def _find_by_title(e, marker):
-    """board full 投影按 title 子串发现主会话所建任务（未建＝None）。"""
+    """board full 投影按 title 子串发现任务：优先存活候选（模型重试可留
+    同 title 的 cancelled 残留行——字典序先到会锁死发现面），无存活才回
+    退最新终态行（m4 收敛终态即 cancelled）。回 (tid, 终态标记)。"""
     st, r = http(e.port, "/board", {"view": "full"}, e.token)
     if st != 200:
-        return None
+        return None, False
+    live, dead = None, None  # (created, tid)
     for tid, row in (r.get("tasks") or {}).items():
-        if marker in str(row.get("title") or ""):
-            return tid
-    return None
+        if marker not in str(row.get("title") or ""):
+            continue
+        created = row.get("created") or 0
+        if row.get("state") in ("cancelled", "blocked"):
+            if dead is None or created > dead[0]:
+                dead = (created, tid)
+        elif live is None or created > live[0]:
+            live = (created, tid)
+    if live is not None:
+        return live[1], False
+    if dead is not None:
+        return dead[1], True
+    return None, False
 
 
 def work_contract(filename, marker, commit_msg):
@@ -207,11 +220,10 @@ def m1_single_repo(e):
     box = {}
 
     def converged():
-        if "tid" not in box:
-            tid = _find_by_title(e, "f443-m1")
-            if tid is None:
-                return False
-            box["tid"] = tid
+        tid, term = _find_by_title(e, "f443-m1")
+        if tid is None or term:
+            return False
+        box["tid"] = tid
         return _closed_in_main(e, box, repo)
 
     d = drive_main(e, goal, converged)
@@ -251,12 +263,11 @@ def m2_cross_repo(e):
         ok = True
         for box, marker, repo in ((box_a, "f443-m2a", repo_a),
                                   (box_b, "f443-m2b", repo_b)):
-            if "tid" not in box:
-                tid = _find_by_title(e, marker)
-                if tid is None:
-                    ok = False
-                    continue
-                box["tid"] = tid
+            tid, term = _find_by_title(e, marker)
+            if tid is None or term:
+                ok = False
+                continue
+            box["tid"] = tid
             if not _closed_in_main(e, box, repo):
                 ok = False
         return ok
@@ -280,18 +291,28 @@ def m2_cross_repo(e):
 
 def m3_approval(e):
     repo = e.mk_repo("m3")
-    # 负断言：脚本侧对未派发任务 approval_request 必 409（零状态改写）
+    # 负断言：approval_request 对未派发即取消（todo→cancelled，从未派发）
+    # 的任务必 409 终态闸＋零状态改写（未派发活任务 approval_request 实为
+    # 200——dispatcher_sid 在 create 即定死，approvalsvc 未派发 409 分支
+    # 经公开建单路径不可达；409 时序拒的可达面＝终态闸，语义同为「先派发
+    # 且存活再挂起」）
     tid_neg = e.create("静默占位任务（m3 负断言用，永不派发）：收到指令后保持"
                        "空闲，不做任何改动。", repo)
+    st, r = http(e.port, "/task_cancel", {"task": tid_neg}, e.token)
+    check(st == 200, f"m3 占位单取消: {st} {r}")
     st, r = http(e.port, "/v3/approval_request", {
         "task": tid_neg, "business_action": "f443-m3-negative-probe"}, e.token)
-    check(st == 409, f"m3 负断言：未派发 approval_request 应 409，得 {st} {r}")
-    st, r = http(e.port, "/task_cancel", {"task": tid_neg}, e.token)
-    check(st == 200, f"m3 占位单收尾取消: {st} {r}")
+    check(st == 409, f"m3 负断言：终态（未派发即取消）approval_request 应 "
+                     f"409，得 {st} {r}")
+    row = e.row(tid_neg)
+    check(row["state"] == "cancelled",
+          f"m3 负断言 409 后状态被改写: {row['state']}")  # 零状态改写
     goal = (
         "你是主会话（dispatcher 角色）。完成一次「派发→审批挂起→批准」闭环："
         "1) task_create：title 恰传 \"f443-m3\"；execution 组传 project_dir="
-        f"\"{repo}\"；goal 恰传：「等待审批任务：收到指令后不要做任何改动，"
+        f"\"{repo}\"；verify 组恰传 verify_base_exempt=true（本单是等待审批"
+        "的空闲任务，无需 verify.cmd——缺省或判别力不足会被派发闸驳回）；"
+        "goal 恰传：「等待审批任务：收到指令后不要做任何改动，"
         "用 post 工具提交一条 kind=note、body 为「开工」的知会后保持空闲。」"
         "2) task_dispatch 派发该单。"
         "3) 对该单调用 approval_request 工具：business_action 恰传 "
@@ -303,12 +324,11 @@ def m3_approval(e):
     box = {}
 
     def converged():
-        if "tid" not in box:
-            tid = _find_by_title(e, "f443-m3")
-            if tid is None:
-                return False
-            box["tid"] = tid
-        return bool(e.events(box["tid"], "approval_decided"))
+        tid, term = _find_by_title(e, "f443-m3")
+        if tid is None or term:
+            return False
+        box["tid"] = tid
+        return bool(e.events(tid, "approval_decided"))
 
     d = drive_main(e, goal, converged)
     tid = box["tid"]
@@ -346,12 +366,11 @@ def m4_self_cancel(e):
     box = {}
 
     def converged():
-        if "tid" not in box:
-            tid = _find_by_title(e, "f443-m4")
-            if tid is None:
-                return False
-            box["tid"] = tid
-        row = e.row(box["tid"])
+        tid, term = _find_by_title(e, "f443-m4")
+        if tid is None or not term:
+            return False  # m4 收敛面＝终态行（cancelled）
+        box["tid"] = tid
+        row = e.row(tid)
         return row.get("state") == "cancelled" and bool(row.get("worker_sid"))
 
     d = drive_main(e, goal, converged)

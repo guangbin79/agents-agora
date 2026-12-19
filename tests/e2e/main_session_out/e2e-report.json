@@ -1,25 +1,26 @@
 {
  "meta": {
-  "started": "2026-12-19T12:05:32",
-  "root": "/tmp/opencode/f443-m-zysd5p1x",
+  "started": "2026-12-19T12:37:21",
+  "root": "/tmp/opencode/f443-m-pvntztc8",
   "repo": "/home/guangbin/agents-agora__wt-ag-d60438-guangbin-Feng7000-833330af__12191118w4op",
   "scenarios": [
-   "m1_single_repo"
+   "m3_approval"
   ],
   "opencode_model": "zai-coding-plan/glm-5.3-flash",
   "scenarios_pending": true,
-  "finished": "2026-12-19T12:06:23",
+  "finished": "2026-12-19T12:38:24",
   "all_ok": true
  },
  "stages": [
   {
-   "stage": "m1_single_repo",
-   "started": "12:05:33",
+   "stage": "m3_approval",
+   "started": "12:37:22",
    "ok": true,
-   "task": "ag-bdf8d3",
-   "commit": "aef134a4791aff9963c8ea05d31f0c8903f02c0b",
-   "sid": "ses_d73860820ffek5bOC437UAPm3t",
-   "idle_cycles": 5
+   "task": "ag-de96e7",
+   "approval": "ap-9832f0c4b741c789",
+   "ancestor_409": true,
+   "sid": "ses_d7368e689ffe8Et9ZIUzY0gArl",
+   "idle_cycles": 0
   }
  ]
 }
