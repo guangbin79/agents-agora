@@ -1,0 +1,25 @@
+{
+ "meta": {
+  "started": "2026-12-19T12:05:32",
+  "root": "/tmp/opencode/f443-m-zysd5p1x",
+  "repo": "/home/guangbin/agents-agora__wt-ag-d60438-guangbin-Feng7000-833330af__12191118w4op",
+  "scenarios": [
+   "m1_single_repo"
+  ],
+  "opencode_model": "zai-coding-plan/glm-5.3-flash",
+  "scenarios_pending": true,
+  "finished": "2026-12-19T12:06:23",
+  "all_ok": true
+ },
+ "stages": [
+  {
+   "stage": "m1_single_repo",
+   "started": "12:05:33",
+   "ok": true,
+   "task": "ag-bdf8d3",
+   "commit": "aef134a4791aff9963c8ea05d31f0c8903f02c0b",
+   "sid": "ses_d73860820ffek5bOC437UAPm3t",
+   "idle_cycles": 5
+  }
+ ]
+}
