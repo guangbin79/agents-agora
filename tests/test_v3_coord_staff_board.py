@@ -12,7 +12,7 @@
 7 非 staff_note kind 带 repo→invalid_argument。
 8 DeliveryPolicy.KINDS 含 coord/staff_note；decision("coord") 模式=WAKE。
 9 契约同步：POST_KINDS／golden enum／message_post repo 字段／staff_board
-  ToolSpec（roles=_STAFF）／_TOOL_DESC／MCP tools/list 同面。
+  ToolSpec（roles=_STAFF）／MCP tools/list 同面。
 10 legacy post 路由同面生效（coord/staff_note 经 v2 adapter 汇入同函数）；
   staff_board 为 v3-only 无 legacy 路由。
 """
@@ -173,7 +173,8 @@ class TestDomainAndContracts(unittest.TestCase):
                          list(contracts.POST_KINDS))
         # MCP tools/list 广告面（描述＋schema 单源生成）
         self.assertIn("staff_board", tools)
-        self.assertIn("staff_board", serverv3._TOOL_DESC)
+        self.assertEqual(tools["staff_board"]["description"],
+                         contracts.CATALOG["staff_board"].desc)
         self.assertIn("repo", tools["staff_board"]["inputSchema"]["properties"])
         self.assertEqual(tools["staff_board"]["inputSchema"]["required"], [])
 
