@@ -10,7 +10,7 @@ v5 定位：**持续优化态，不订目标**。本文把 v4 分支（f428cb2�
 | ② action API 单源三步 | P1 | 待派 | contracts.py CATALOG＋serverv3＋CLI | §六① |
 | ③ 分层＋事务逻辑层逐服务收口 | P1～P2 | 待派 | agorad/application/ | §六② |
 | ④ 模型规则 | — | 已退役（宿主半＝插件 options 面已落地 F423/F425；daemon 端判冗余；残段兜底常量见 P2 备注） | — | v4 F432 |
-| ⑤ 技能清单五条 | P1 | 待派（搬 v4 原文） | skills/agora-ops＋agora-dispatch | v4 F434/F437 |
+| ⑤ 技能清单（缩围） | P1 | 已落地（#3 串行定义修正＋#1 盘点节＋client_key 注脚；#2 已由 reconcile/F64/client_key 覆盖不搬；#4 前提不成立并入 #3 半句） | skills/agora-ops＋agora-dispatch | v4 F434/F437 |
 | ⑥ 部署简化包 | P2 | 待派 | install.sh＋卸载器＋wheel/pipx | v4 F413/F414/F416 |
 | ⑦ 枚举报错带可选值 | P2 | 待派（依赖②第三步同源） | 各校验点 | v4 F423 |
 | ⑧ v2 legacy 路由面退役 | P2 | 待派（前置常驻调用方盘点） | adapter.LEGACY_ROUTES＋旧 MCP 名三件 | — |
@@ -52,6 +52,7 @@ v5 定位：**持续优化态，不订目标**。本文把 v4 分支（f428cb2�
 - v3 落点：宿主半新建（v3 无落点）；容器半接 access/dsh.py、pi.py 的 `_DEFAULT_MODEL` 消费位。
 
 #### P1 零代码——F434+F437：技能清单五条
+- **缩围注（2026-12-19）**：逐条实核结论——#2 换载体判据（reconcile 纪律＋F64＋client_key 幂等，原文 operation_id 在 v3 对应 client_key）、#4 前提不成立判据（门内 rebase 自愈在位 SKILL.md:27）；本节属原文存档只增不改。
 - main 的 skills/agora-ops、agora-dispatch 均无这些条目（grep 零命中）。直接搬 v4 文本：①切换前盘点常驻调用方；②写请求超时是未知不是失败；③串行关系收紧（同文件异处不算串行＋门内自愈缺席须写明缺席项与作废时点）。
 
 #### P2 低成本
@@ -119,3 +120,4 @@ git-only journal 单一权威、/api/v4 action-only 面、纯 stdlib client_v4�
 
 - 2026-12-19 重排：总表导航＋排序原则定稿＋判定记录六章原文存档（一行不丢），判定语义零改动。
 - 2026-12-19 ④模型规则改判退役（宿主半 F423/F425 插件面已落地、daemon 端冗余、残段入 P2 备注）。
+- 2026-12-19 ⑤技能清单缩围落地（#3 修正＋#1 新增＋client_key 注脚；#2/#4 不搬，判定见零代码节缩围注）。

@@ -75,3 +75,9 @@ MCP 路径的 `task_cancel` 无确认门（无 board-tui 式 y/n），确认纪�
 权限：均仅 root 牌可用——dispatcher/worker 牌 403 并落 auth_denied 审计；吊销与空撤均落 cred_revoked 审计行，轮换落 root_rotated 事件行（有账可查）。
 
 > 来源：Req: F268／agorad/authsvc.py（rotate_root/revoke_session 唯一生产调用点）／agorad/serverv3.py（/root_rotate、/cred_revoke legacy 根路由）／F260（root CLI 通道先例）
+
+## 7. 切换生产服务前的常驻调用方盘点
+
+切换（重启/迁移/换接口版本）前列出常驻调用方——用户级服务、带定时器的进程、配置或环境指向——逐个判活，不能活的点名后再动；在飞为零不等于无人依赖。触发事故：4.0.0 维护窗切换只查了看板在飞，本机 hxnativeapp 只会说 v3 接口，切换起每 15 秒失败直到被停。
+
+> 来源：v4 F434
