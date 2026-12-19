@@ -24,7 +24,6 @@ v3_git_real_oc 复用 E2E scaffolding；本入口覆写报告目录防互踩）�
 用法：python3 tests/e2e/main_session_oc.py [--scenarios m1,m2,m3,m4]
 """
 import argparse
-import json
 import os
 import re
 import shutil
@@ -60,24 +59,10 @@ def _transcript(e, sid, limit=6, cap=400):
         return []
 
 
-def host_model_key(prov):
-    """宿主 credential DB 取该 provider 的模型 key（值仅回传 env/沙箱，
-    禁打印禁落报告）。t3_chain 同源：value 为 JSON 含 key 字段。"""
-    data_home = os.environ.get("XDG_DATA_HOME", str(Path.home() / ".local/share"))
-    src = sqlite3.connect(f"file:{data_home}/opencode/opencode.db?mode=ro",
-                          uri=True, timeout=5)
-    (value,) = src.execute(
-        "SELECT value FROM credential WHERE integration_id=?", (prov,)).fetchone()
-    src.close()
-    v = json.loads(value) if isinstance(value, str) and value.startswith("{") else value
-    return v["key"] if isinstance(v, dict) else str(value)
-
-
 def seed_model_credentials(e, prov):
     """模型凭据入沙箱（t3_chain seed_credential 同法）：宿主 credential 行
-    全列拷入沙箱 DB——opencode auth 已迁 credential DB，不播种则本文件
-    直建的会话 provider.auth 拒（worker 经 daemon 401 自愈滑宿主故独活）。
-    凭据仅入沙箱面（serve 进程内消费），禁打印禁落报告。"""
+    全列拷入沙箱 DB——carrier boot env 的 ZAI key 之外双保险（DB 面
+    独立生效）。凭据仅入沙箱面，禁打印禁落报告。"""
     data_home = os.environ.get("XDG_DATA_HOME", str(Path.home() / ".local/share"))
     src = sqlite3.connect(f"file:{data_home}/opencode/opencode.db?mode=ro",
                           uri=True, timeout=5)
@@ -396,6 +381,9 @@ def main():
     ap.add_argument("--scenarios", default="m1,m2,m3,m4")
     args = ap.parse_args()
     wanted = {s.strip() for s in args.scenarios.split(",") if s.strip()}
+    known = {"m1", "m2", "m3", "m4"}
+    if not wanted or wanted - known:  # 防 typo/全名误匹配零场景假绿
+        ap.error(f"--scenarios 仅支持 {sorted(known)}，得到: {sorted(wanted)}")
     base.OUT = OUT  # Q3：入口覆写模块级报告目录（report_write 消费）
     if not Path(OC_BIN).exists():
         log(f"SKIP：opencode 二进制缺席（{OC_BIN}）")
@@ -409,14 +397,10 @@ def main():
         except Exception as ex:  # noqa: BLE001
             log(f"SKIP：宿主 opencode 凭据不可用（{ex}）——真机 e2e 依赖真模型")
             return 3
-        # 模型凭据播种（t3 先例）：serve env 带 ZAI_API_KEY（子进程继承）
-        os.environ["ZAI_API_KEY"] = host_model_key(prov)
+        # carrier boot env 已带 ZAI_API_KEY/AGORA_OC_PASSWORD（724897e）——
+        # 此处仅补沙箱 DB 凭据行双保险（DB 面 serve env 之外独立生效）
         e.boot_oc()
         seed_model_credentials(e, prov)
-        # daemon 面钉沙箱 serve：漏传密码会让 agorad 401 自愈滑宿主 serve
-        #（worker 会话全落宿主、主会话 WAKE 注入错投——boot_agorad 在
-        # v3_git_real_oc 内受 diff 帽不补，此处经 env 继承面补齐）
-        os.environ["AGORA_OC_PASSWORD"] = e.svc.get("password") or ""
         e.boot_agorad()
         try:
             probe_session_api(e)  # Step 0：形态不符即停上报，不烧场景预算
@@ -437,6 +421,7 @@ def main():
             ok = e.stage(name, fn, e) and ok
         e.rep["meta"]["finished"] = time.strftime("%Y-%m-%dT%H:%M:%S")
         e.rep["meta"]["all_ok"] = ok
+        e.rep["meta"].pop("scenarios_pending", None)  # 终局清 pending（崩溃窗留存＝留档语义）
         base.report_write(e.rep)
         log(f"{'ALL GREEN' if ok else '有段失败'} 报告: {OUT}/e2e-report.json")
         return 0 if ok else 1

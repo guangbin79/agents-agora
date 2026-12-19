@@ -25,7 +25,6 @@ x4_cancel cancel 族——worker 首条 note（开工证据）后立即无 force
 [--scenarios x1,x2,x3,x4]
 """
 import argparse
-import json
 import os
 import re
 import shutil
@@ -39,19 +38,6 @@ import v3_git_real_oc as base
 from v3_git_real_oc import E2E, OC_BIN, check, git, http
 
 OUT = Path(__file__).resolve().parent / "matrix_v3_out"  # Q3 防互踩
-
-
-def host_model_key(prov):
-    """宿主 credential DB 取该 provider 的模型 key（值仅回传 env/沙箱，
-    禁打印禁落报告）。t3_chain 同源：value 为 JSON 含 key 字段。"""
-    data_home = os.environ.get("XDG_DATA_HOME", str(Path.home() / ".local/share"))
-    src = sqlite3.connect(f"file:{data_home}/opencode/opencode.db?mode=ro",
-                          uri=True, timeout=5)
-    (value,) = src.execute(
-        "SELECT value FROM credential WHERE integration_id=?", (prov,)).fetchone()
-    src.close()
-    v = json.loads(value) if isinstance(value, str) and value.startswith("{") else value
-    return v["key"] if isinstance(v, dict) else str(value)
 
 
 def seed_model_credentials(e, prov):
@@ -114,11 +100,12 @@ def _ancestor(sha, repo):
 
 
 def _closed_commit(e, tid, repo, tag):
-    """closed＋40 位 commit＋main 祖先（git 事实）三闸齐才认收敛。"""
+    """closed＋40 位 commit＋main 祖先（git 事实）三闸齐才认收敛——
+    任一闸不满足即硬失败（收敛断言不得静默降级）。"""
     row = e.row(tid)
     sha = row.get("commit")
-    if row.get("state") != "closed" or not _is_sha(sha):
-        return None
+    check(row.get("state") == "closed", f"{tag} 终态非 closed: {row.get('state')}")
+    check(_is_sha(sha), f"{tag} commit 形不符（须 40 位 sha）: {sha!r}")
     check(_ancestor(sha, repo),
           f"{tag} main 未含交付 commit（merge 事实缺）: {sha}")
     return sha
@@ -295,6 +282,9 @@ def main():
     ap.add_argument("--scenarios", default="x1,x2,x3,x4")
     args = ap.parse_args()
     wanted = {s.strip() for s in args.scenarios.split(",") if s.strip()}
+    known = {"x1", "x2", "x3", "x4"}
+    if not wanted or wanted - known:  # 防 typo/全名误匹配零场景假绿
+        ap.error(f"--scenarios 仅支持 {sorted(known)}，得到: {sorted(wanted)}")
     base.OUT = OUT  # Q3：入口覆写模块级报告目录（report_write 消费）
     if not Path(OC_BIN).exists():
         log(f"SKIP：opencode 二进制缺席（{OC_BIN}）")
@@ -308,12 +298,10 @@ def main():
         except Exception as ex:  # noqa: BLE001
             log(f"SKIP：宿主 opencode 凭据不可用（{ex}）——真机 e2e 依赖真模型")
             return 3
-        # 模型凭据播种＋daemon 面钉沙箱 serve（理由同 main_session_oc.py：
-        # 漏传密码时 agorad 401 自愈滑宿主 serve，破坏隔离面）
-        os.environ["ZAI_API_KEY"] = host_model_key(prov)
+        # carrier boot env 已带 ZAI_API_KEY/AGORA_OC_PASSWORD（724897e）——
+        # 此处仅补沙箱 DB 凭据行双保险（DB 面 serve env 之外独立生效）
         e.boot_oc()
         seed_model_credentials(e, prov)
-        os.environ["AGORA_OC_PASSWORD"] = e.svc.get("password") or ""
         e.boot_agorad()
         e.rep["meta"]["scenarios_pending"] = True
         base.report_write(e.rep)  # 开弓即写：boot 面已留档
@@ -328,6 +316,7 @@ def main():
             ok = e.stage(name, fn, e) and ok
         e.rep["meta"]["finished"] = time.strftime("%Y-%m-%dT%H:%M:%S")
         e.rep["meta"]["all_ok"] = ok
+        e.rep["meta"].pop("scenarios_pending", None)  # 终局清 pending（崩溃窗留存＝留档语义）
         base.report_write(e.rep)
         log(f"{'ALL GREEN' if ok else '有段失败'} 报告: {OUT}/e2e-report.json")
         return 0 if ok else 1
