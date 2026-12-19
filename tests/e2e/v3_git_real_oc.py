@@ -194,8 +194,8 @@ class E2E:
                "XDG_DATA_HOME": str(self.oc_data),
                "XDG_STATE_HOME": str(self.oc_state),
                "XDG_CACHE_HOME": str(self.root / "occache"),
-               # serve 进程内插件 agoraHome 仅信 env（hook.ts 禁指针回退）——缺它主会话换牌 -32001
-               "AGORA_HOME": str(self.plaza),
+               # serve env 完整性：agoraHome 仅信 env（hook 禁回退，缺→主会话换牌 -32001）；模型凭据已迁 credential DB（缺→provider.auth 拒）
+               "AGORA_HOME": str(self.plaza), "ZAI_API_KEY": json.loads(__import__("sqlite3").connect(f"file:{os.environ.get('XDG_DATA_HOME', str(Path.home() / '.local/share'))}/opencode/opencode.db?mode=ro", uri=True, timeout=5).execute("SELECT value FROM credential WHERE integration_id=?", (prov,)).fetchone()[0])["key"],
                "AGORA_PROBE_LOG": str(self.root / "plugin.log")}
         Path(env["HOME"]).mkdir(exist_ok=True)
         Path(env["XDG_CACHE_HOME"]).mkdir(exist_ok=True)
@@ -228,6 +228,7 @@ class E2E:
     def boot_agorad(self):
         env = {**os.environ, "AGORA_HOME": str(self.plaza),
                "AGORA_OC_URL": self.svc["url"], "AGORA_PORT": "0",
+               "AGORA_OC_PASSWORD": self.svc.get("password") or "",
                "AGORA_HEALTH_INTERVAL": "5",
                "PYTHONPATH": str(REPO_ROOT),
                "PYTHONDONTWRITEBYTECODE": "1"}
