@@ -187,9 +187,12 @@ def _external_task(e, repo, branch, fn, marker, cmsg):
                  verify=f"test -f {fn} && grep -q {marker} {fn}",
                  deliverable="external_branch", target_branch=branch)
     e.dispatch(tid)
-    e.wait_state(tid, {"done"}, "门绿驻留 done（external 不合不推不回收）")
+    # state=done 只代表 worker 交付——门绿 handoff 异步推进，以门侧
+    # awaiting_external 事件为收敛信号（状态驱动，不与门竞速）
+    e.wait_event(tid, "awaiting_external", "门绿 handoff 投影")
     row = e.row(tid)
     d = row.get("delivery") or {}
+    check(row.get("state") == "done", f"x3 驻留面: {row.get('state')}")
     check(d.get("status") == "awaiting_external" and _is_sha(d.get("commit"))
           and _is_sha(d.get("base")),
           f"awaiting_external 投影: {d}")
