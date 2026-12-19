@@ -36,7 +36,8 @@
   provider.use policies 过滤（deny 剔除、allow 白名单、同 provider deny 优先），
   去重排序 "providerID/modelID"；任一端点不可达照抛（吞的决心归 doctor 调用方）。
 401（凭据失效：opencode serve 重启轮换密码）＝凭据自愈触发面（ag-dfc5f6）：重读 service.json，
-与失败请求所用 url+password 对有变即换认证面并原调用重试恰一次；二次 401/发现不到新凭据照抛。
+与失败请求所用 url+password 对有变即换认证面并原调用重试恰一次；二次 401/发现不到新凭据照抛；
+发现面 URL ≠ 本实例绑定点＝显式配置部署不换面照抛 401（Req: F446 滑面守卫——不滑宿主 serve）。
 网络故障（连接拒绝/超时/网络类 URLError）→OcUnavailable；非 2xx→OcUnavailable（.status 带码）；
 死会话 inject 返回 False 不抛。
 """
@@ -126,11 +127,20 @@ class Oc:
     def _refresh(self, stale_face) -> bool:
         """401 自愈：重读 service.json；与失败请求所用凭据对有变才换面回 True。
 
-        判据取失败请求的面（非实例当前面）：他线程已先换面时仍判可重试（再换幂等）。"""
+        判据取失败请求的面（非实例当前面）：他线程已先换面时仍判可重试（再换幂等）。
+        Req: F446 滑面守卫（Oc.generation 同款判据）：发现面 URL ≠ 本实例绑定
+        点＝发现源不是本实例的服务（显式 AGORA_OC_URL 部署遇宿主 serve 的
+        service.json），换面即整体滑宿主——不换面，抛 OcUnavailable(401)
+        点名 AGORA_OC_URL/AGORA_OC_PASSWORD。"""
         with self._lock:
             url, password = discover()
             if not url or (url, password or "") == stale_face:
                 return False
+            if url.rstrip("/") != self._url.rstrip("/"):
+                raise OcUnavailable(
+                    f"oc 401 自愈拒换面：发现面 {url} ≠ 绑定点 {self._url}"
+                    "——核对 AGORA_OC_URL/AGORA_OC_PASSWORD（显式配置不滑宿主 serve）",
+                    status=401)
             self._swap(url, password)
             return True
 
