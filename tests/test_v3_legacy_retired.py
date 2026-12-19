@@ -32,6 +32,10 @@ class TestLegacyMcpRetired(_ChainBase):
             self.assertEqual(b["error"]["code"], "unknown_action")
             self.assertIn("已退役", b["error"]["message"])
             self.assertIn(canon, b["error"]["message"])  # 正名提示
+            # ag-dba48c 补锚：⑧ 报错形状全息（details 二键＋不可重试）
+            self.assertEqual(b["error"]["details"],
+                             {"retired": old, "canonical": canon})
+            self.assertFalse(b["error"]["retryable"])
 
     def test_legacy_http_routes_still_serve(self):  # 钉「HTTP 面未退役」
         tid = self.mk()

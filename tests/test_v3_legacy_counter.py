@@ -3,6 +3,9 @@
 行；legacy 响应形状钉死零变化（F145 同款，/v3 专挂）。夹具复用
 test_v3_server._Base（test_doctor_faces 同款 import）。
 """
+import threading
+
+from agorad import serverv3
 from tests.test_v3_server import GOLDEN, _Base
 
 
@@ -30,3 +33,24 @@ class TestLegacyCounter(_Base):
         self.assertEqual((s, set(b)), (200, {"buckets", "chain", "forest"}))
         log = (self.home.path / ".agora" / "lifecycle.log").read_text("utf-8")
         self.assertIn("legacy_hit route=board role=root", log)
+
+    def test_retired_old_name_counts_on_legacy_face(self):  # ag-dba48c 补锚：
+        s, _ = self.call("reverify", {"task": "ag-nope"},  # ⑧ 旧名裸路径仍
+                         self.root)  # 属 legacy 面——任务未知拒但计数已埋
+        self.assertEqual(s, 404)
+        _, vb = self.call("v3/doctor", {}, self.root)
+        self.assertEqual(vb["legacy_route_hits"], {"reverify": 1})
+
+    def test_restart_clears_counts(self):  # ag-dba48c 补锚：计数＝stack 内存态
+        self.call("board", {}, self.root)  # 旧 stack 计一次
+        self.server.shutdown()
+        self.server.server_close()
+        self.stack.close()
+        self.stack = self._stack()  # 同 home 重开＝新观察窗
+        self.server = serverv3.make_server_v3(self.stack)
+        self.port = self.server.server_address[1]
+        threading.Thread(target=self.server.serve_forever,
+                         daemon=True).start()
+        self.root = self.stack.root_token
+        _, vb = self.call("v3/doctor", {}, self.root)
+        self.assertNotIn("legacy_route_hits", vb)  # 重启清零
