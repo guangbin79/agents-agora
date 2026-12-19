@@ -4,6 +4,8 @@ v2 边缘（16 个根路由扁平参数/旧名/响应形状）↔ v3 服务面�
 形/domain 实体/epoch 毫秒）纯翻译：零 I/O、不 import storage/access——盘面/
 活性/探测经参数注入（T13a 装配），SQL 圈禁与分层由 test_architecture 锁定。
 保真锚＝tests/fixtures/v3_contract_golden.json＋tests/test_v3_characterization.py。
+计数注（ag-8015ce ⑧）：16 根路由＝13 同名＋3 旧名，旧名仅 HTTP 裸路径
+兼容面保留（MCP/tools-list 已退役零广告；LEGACY_TO_V3 零改动）。
 
 口径（F163×F135 张力→F222 合流）：缺席 deliverable 保持 None 交
 服务层派生 managed（v2「absent＝普通合并任务」保真、tasksvc None/
@@ -22,6 +24,7 @@ from agorad.domain import (FROZEN_TASK_STATES, STALE_AFTER_MS,
 
 # ＝v2 httpd._TOOLS 16 根路由（F128 golden http_tool_routes；Req: F190 marks）；
 # sleep 壳层本地休眠不经服务端（v2 同款）；timer/approval/task_* 正名无 v2 路由。
+# ⑧ 注：3 旧名仅此 HTTP 兼容面存活（MCP 面已退役，ag-8015ce）。
 LEGACY_ROUTES = frozenset(LEGACY_TO_V3) | {
     "board", "marks", "doctor", "enforce", "repo_board", "task_cancel",
     "task_create", "task_deliver", "task_dispatch", "task_update",

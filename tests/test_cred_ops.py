@@ -172,7 +172,7 @@ class TestToolFaceStable(_Base):
         self.assertEqual(s, 200)
         names = [t["name"] for t in b["tools"]]
         self.assertEqual(len(names),
-                         len(contracts.CATALOG) + len(contracts.LEGACY_TO_V3))
+                         len(contracts.CATALOG))  # ⑧ 旧名退役零广告（ag-8015ce）
         self.assertEqual(len(names), len(set(names)))
         self.assertNotIn("root_rotate", names)
         self.assertNotIn("cred_revoke", names)

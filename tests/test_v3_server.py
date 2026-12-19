@@ -7,7 +7,7 @@
 路由（16 旧工具（含 marks，Req: F190）＋cred_for_sid/task_nudge/task_alarm
 ＋GET /view、/health
 经 adapter→v3；golden 抽样锚 board 键集/doctor 键/messages dict 形状）；
-4 MCP 壳对接（tools/list 服务端 contracts 单源生成 20＋sleep＋旧别名/
+4 MCP 壳对接（tools/list 服务端 contracts 单源生成 22 件＝21＋sleep/
 tools/call 路由 /v3/错误码与 ERROR_CODES golden 一致）；5 service.json
 （api_version=3/storage_version=3＋旧字段；/health 三键）；6 done 全链
 （accept→后台队列→stub git 沙箱 merged→closed＋artifact 落盘）；7 消息面
@@ -41,7 +41,6 @@ from tests import v3_harness as harness
 DISPATCHER, WORKER = "ses-d1", "ses-w1"
 BRANCH, TIP, C = "main", "b" * 40, "c" * 40
 CANON = frozenset(contracts.CATALOG) - {"sleep"}
-ALIASES = frozenset(contracts.LEGACY_TO_V3)
 GOLDEN = json.loads((Path(__file__).parent / "fixtures" /
                      "v3_contract_golden.json").read_text(encoding="utf-8"))
 
@@ -462,11 +461,6 @@ class TestV3Routes(_Base):  # 断言2
         s, b = self.call("v3/sleep", {"seconds": 1}, self.root)
         self.assertEqual(s, 400)
         self.assertEqual(b["error"]["code"], "invalid_argument")
-
-    def test_legacy_alias_accepted_on_v3(self):
-        s, b = self.call("v3/check_mail", {}, self.root)
-        self.assertEqual(s, 200)
-        self.assertIn("messages", b)
 
     def test_auth_and_error_surface(self):
         s, b = self.call("v3/board", {}, "bad-token")
@@ -1367,8 +1361,8 @@ class TestMcpShell(_ChainBase):  # 断言4
                 f"http://127.0.0.1:{self.port}/v3/tools", timeout=10) as r:
             tools = json.loads(r.read())["tools"]
         names = {t["name"] for t in tools}
-        self.assertEqual(names, CANON | {"sleep"} | ALIASES)
-        self.assertEqual(len(names), 25)  # 21 服务端＋sleep＋3 旧别名（Req: F190 marks＋F275 staff_board）
+        self.assertEqual(names, CANON | {"sleep"})
+        self.assertEqual(len(names), 22)  # 21 服务端＋sleep（⑧ 旧名退役，ag-8015ce）
         schema = next(t for t in tools if t["name"] == "task_create")[
             "inputSchema"]
         self.assertIn("goal", schema["properties"])
@@ -1380,7 +1374,7 @@ class TestMcpShell(_ChainBase):  # 断言4
             resp = agora_mcp.handle({"jsonrpc": "2.0", "id": 1,
                                      "method": "tools/list"})
             names = {t["name"] for t in resp["result"]["tools"]}
-            self.assertEqual(names, CANON | {"sleep"} | ALIASES)
+            self.assertEqual(names, CANON | {"sleep"})
             resp = agora_mcp.handle({
                 "jsonrpc": "2.0", "id": 2, "method": "tools/call",
                 "params": {"name": "board",

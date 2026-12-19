@@ -46,8 +46,7 @@ class TestSchemaSelfDescribing(unittest.TestCase):  # Req: F272
     def test_a_every_param_has_description(self):  # 断言 a
         schemas = _schemas()
         self.assertEqual(
-            len(schemas),
-            len(contracts.CATALOG) + len(contracts.LEGACY_TO_V3))
+            len(schemas), len(contracts.CATALOG))  # ⑧ 旧名退役零广告（ag-8015ce）
         bare = [f"{name}.{key}"
                 for name, schema in schemas.items()
                 for key, p in _flatten(schema["properties"]).items()
@@ -141,8 +140,7 @@ class TestSchemaSelfDescribing(unittest.TestCase):  # Req: F272
 
     def test_g_tools_count_stable(self):  # 断言 g
         names = {t["name"] for t in serverv3.v3_mcp_tools()}
-        self.assertEqual(names,
-                         set(contracts.CATALOG) | set(contracts.LEGACY_TO_V3))
+        self.assertEqual(names, set(contracts.CATALOG))  # ⑧ 旧名退役零广告
 
 
 if __name__ == "__main__":

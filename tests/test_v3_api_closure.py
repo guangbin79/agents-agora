@@ -6,7 +6,8 @@
     正交性：一动作一处理器）；
 (b) LEGACY_ROUTES 恰＝LEGACY_TO_V3∪既有固定补集（集合字面从现网实取——
     adapter.py 字面漂移即红）；
-(c) tools/list 面恰＝21 服务端正名＋sleep＋3 旧名（25 件口径）。
+(c) tools/list 面恰＝21 服务端正名＋sleep（22 件口径；⑧ 旧名退役零广告
+    ——legacy HTTP 裸路径不受影响）。
 """
 import unittest
 
@@ -34,13 +35,12 @@ class TestApiClosure(unittest.TestCase):
     def test_b_legacy_routes_union_pinned(self):
         self.assertEqual(set(LEGACY_ROUTES), set(LEGACY_TO_V3) | _LEGACY_FIXED)
 
-    def test_c_tools_list_surface_25(self):
+    def test_c_tools_list_surface_22(self):
         names = [t["name"] for t in v3_mcp_tools()]
-        self.assertEqual(len(names), 25)  # 恰 25 件
-        self.assertEqual(set(names), set(CATALOG) | set(LEGACY_TO_V3))
-        self.assertEqual(  # 服务端正名恰 21（sleep＋3 旧名为壳/兼容口径）
-            len([n for n in names if n not in LEGACY_TO_V3 and n != "sleep"]),
-            21)
+        self.assertEqual(len(names), 22)  # 恰 22 件
+        self.assertEqual(set(names), set(CATALOG))
+        self.assertEqual(  # 服务端正名恰 21（sleep 壳层本地；⑧ 旧名零广告）
+            len([n for n in names if n != "sleep"]), 21)
 
 
 if __name__ == "__main__":

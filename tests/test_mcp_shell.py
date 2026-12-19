@@ -151,10 +151,10 @@ class V3StackShellTest(unittest.TestCase):
     def test_tools_list_catalog_and_schemas(self):  # Req: F213/F218
         tools = self.rpc("tools/list")["result"]["tools"]
         names = [t["name"] for t in tools]
-        want = set(contracts.CATALOG) | set(contracts.LEGACY_TO_V3)
-        self.assertEqual(set(names), want)  # 服务端 contracts 单源（v2 静态面已删）
+        want = set(contracts.CATALOG)
+        self.assertEqual(set(names), want)  # 服务端 contracts 单源（⑧ 旧名退役）
         schema = {t["name"]: t for t in tools}
-        self.assertEqual(schema["post"]["inputSchema"]["required"],
+        self.assertEqual(schema["message_post"]["inputSchema"]["required"],
                          ["kind", "body"])
         self.assertEqual(schema["task_wait"]["inputSchema"]["required"],
                          ["task"])
@@ -258,8 +258,8 @@ class V3StackShellTest(unittest.TestCase):
         cred = self.stack.storage.get_credential(self.row(tid).worker_sid)
         self.assertIsNotNone(cred)  # dispatch 已签发（authsvc 缓存须 reload
         wtok = cred.token  # ——测试直读 storage 免序依赖）
-        self.call_tool("post", {"_token": wtok, "task": tid,
-                                "kind": "note", "body": "开工"})
+        self.call_tool("message_post", {"_token": wtok, "task": tid,
+                                        "kind": "note", "body": "开工"})
         self.assertEqual(self.row(tid).state, "running")
 
     def test_sid_argument_binds_dispatcher(self):  # Req: F4（R25-A v3 面）

@@ -14,7 +14,7 @@ import unittest
 from agorad import contracts
 from agorad.serverv3 import v3_mcp_tools
 
-# base 实测快照（_TOOL_DESC 尚在时的 v3_mcp_tools() 输出，25 条）
+# base 实测快照（ag-8015ce ⑧ 改后实跑 v3_mcp_tools() 输出，22 条＝21＋sleep）
 _SNAPSHOT = {
  "approval_reply": "审批裁决（approve/reject；任务归属 dispatcher 或 root——worker 永拒；reject 连带同 session 其余 pending 显式记 rejected_sibling）",
  "approval_request": "请审批（business_action 必填、timeout 缺省 30min 上限 24h；worker 限本任务请、dispatcher 归属、root 放行——审批消息 WAKE 唤醒派发方）",
@@ -38,9 +38,6 @@ _SNAPSHOT = {
  "timer_create": "建定时器（after_seconds/due_at 恰传其一、30 天上限；worker 限本任务、dispatcher 归属终审、root 放行）",
  "wiki_read": "读 wiki 页（响应含 hash＝页文本 sha256，CAS 基准）",
  "wiki_write": "写 wiki 页（wiki/tasks/ 前缀服务独占；mode=append 服务端存储锁内追加，expected_hash 不匹配 409 拒写）",
- "check_mail": "（v2 旧名→message_pull）拉取本会话收件（v2 旧名 check_mail）",
- "post": "（v2 旧名→message_post）链边发消息（v2 旧名 post；kind=done 完成回填）",
- "reverify": "（v2 旧名→task_reverify）done 驻留重排回验证门（v2 旧名 reverify）"
 }
 
 class TestToolDescSingleSource(unittest.TestCase):

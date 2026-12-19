@@ -1,10 +1,12 @@
 """Req: F142 — v3 HTTP 传输＋MCP 壳对接面（opencode-agora v3 P4-T13a）。
 
 /v3/<tool>：contracts catalog 21 服务端工具（sleep 壳层本地不经服务端；
-旧名 reverify/post/check_mail 亦收——壳路由零翻译；Req: F190 marks）；鉴权两段＝
+旧名 reverify/post/check_mail 拒收——⑧ RETIRED 面 unknown_action 附正名提示，
+Req: F190 marks）；鉴权两段＝
 X-Agora-Token→authsvc.identify→may 矩阵（归属细判在服务层）；结构化
 错误 error{code,message,details,retryable}＋HTTP 码一处映射（contracts.
-ERROR_TABLE）；timer 两端点真接线（Req: F145）；approval 两端点真接线
+ERROR_TABLE；⑧ 例外：RETIRED 拒面 unknown_action 直构同形 error——加档会撞
+golden error_codes 单射与 6 档互异双钉）；timer 两端点真接线（Req: F145）；approval 两端点真接线
 （Req: F210——501 占位清零）。
 
 legacy 根路由（v2 兼容面，经 F141 适配层→v3 服务）：16 旧工具（含 marks，Req: F190）＋
@@ -17,7 +19,7 @@ messages dict 形状）；错误＝v2 平面 {"error": msg}（error_response）�
 读者连接，不被后台 gate 长 verify 阻塞（断言10）。worker 调用即开工
 （dispatched/verify_failed/reopened→running，v2 同款）；X-Agora-Sid 换号
 自愈（worker 改绑/root 归属）。GET /v3/tools＝MCP tools/list 单源生成
-（21＋sleep＋旧别名，壳 v3 模式拉取；Req: F190 marks）；service.json 增 api_version=3/
+（21＋sleep＝22 件，壳 v3 模式拉取；Req: F190 marks）；service.json 增 api_version=3/
 storage_version=3（旧字段保留）。
 
 边界：不做 v2/v3 差分执行器（T13b）；不接真实 OpenCode（T17）；board
@@ -113,10 +115,10 @@ def _nested_task_create_schema():
 
 
 def v3_mcp_tools():
-    """MCP tools/list 单源生成（断言4）：21 服务端工具＋sleep＋3 旧别名
-    （名称面＝canonical∪aliases；schema/描述自 contracts ToolSpec 生成
-    ——描述单源＝ToolSpec.desc；task_create 为 nested DTO 形，
-    与 /v3 受理面一致；Req: F190 marks）。"""
+    """MCP tools/list 单源生成（断言4）：21 服务端工具＋sleep（22 件口径；
+    ⑧ 旧名三件退役零广告——/v3 调旧名走 _face_v3 RETIRED 拒面）。
+    schema/描述自 contracts ToolSpec 生成——描述单源＝ToolSpec.desc；
+    task_create 为 nested DTO 形，与 /v3 受理面一致；Req: F190 marks。"""
     tools = []
     for name in sorted(CATALOG):
         spec = CATALOG[name]
@@ -130,12 +132,6 @@ def v3_mcp_tools():
             schema = _input_schema(spec)
         tools.append({"name": name, "description": spec.desc,
                       "inputSchema": schema})
-    for legacy in sorted(LEGACY_TO_V3):
-        spec = CATALOG[LEGACY_TO_V3[legacy]]
-        tools.append({
-            "name": legacy,
-            "description": f"（v2 旧名→{LEGACY_TO_V3[legacy]}）" + spec.desc,
-            "inputSchema": _input_schema(spec)})
     return tools
 
 
@@ -191,11 +187,17 @@ class _V3Handler(BaseHTTPRequestHandler):
 
     def _face_v3(self, name, body):
         stack = self.stack
-        name = LEGACY_TO_V3.get(name, name)  # /v3 亦收旧名（壳路由零翻译）
         try:
             if not name:
                 raise ContractError("invalid_argument", "缺工具名")
             sid, role = self._identify()
+            if name in LEGACY_TO_V3:  # Req: ⑧ 旧名 /v3 面退役（MCP/tools-list
+                canon = LEGACY_TO_V3[name]  # 同撤；legacy HTTP 裸路径照常——
+                return self._json(400, {"error": {  # LEGACY_TO_V3 零改动）
+                    "code": "unknown_action",
+                    "message": f"{name!r} 已退役，正名 {canon}",
+                    "details": {"retired": name, "canonical": canon},
+                    "retryable": False}})
             if name not in CATALOG or name == "sleep":
                 raise ContractError(
                     "invalid_argument",

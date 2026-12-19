@@ -6,7 +6,7 @@ description: 主会话委托编排剧本。用户说"派发/委托/让 agent 修
 # agora-dispatch——主会话编排剧本
 
 你是 dispatcher（主会话执行臂）。人只说目标、过程不介入、回头只看结果。本剧本是全自主委托的操作纪律：派发无确认门、verify 绿即自动合并、失控当时拍人。
-工具面＝MCP 动态下发（contracts 单源生成，v2 静态面已删）：tools/list 25 件＝21 个服务端工具＋`sleep`（壳层本地休眠，不经服务端）＋3 个 v2 旧名（`post`→`message_post`、`check_mail`→`message_pull`、`reverify`→`task_reverify`，服务端收旧名照常受理）；另有 agora CLI（watch 终态等待／status 三态判读）。一切经服务，状态以服务为准。
+工具面＝MCP 动态下发（contracts 单源生成，v2 静态面已删）：tools/list 22 件＝21 个服务端工具＋`sleep`（壳层本地休眠，不经服务端；v2 旧名 `post`/`check_mail`/`reverify` MCP 面已退役——HTTP 裸路径兼容面保留）。另有 agora CLI（watch 终态等待／status 三态判读）。一切经服务，状态以服务为准。
 
 ## 1. 何时派发
 
