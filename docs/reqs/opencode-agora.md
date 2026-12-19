@@ -346,6 +346,8 @@ v2 全新开发，无数据迁移：任务状态从零开始。`~/plaza` wiki �
 - F427 锚族拒收文案可诊断化（实测锚值附言）（2026-12-18） → entries/F427.md
 - F428 dsh/pi 适配器产品执行路径弃 docker——原生化（2026-12-18） → entries/F428.md
 - F442 → entries/F442.md
+- F443 主会话驱动 e2e——真 LLM 主会话全链 M1-M4（2026-12-19，ag-d60438） → entries/F443.md
+- F444 脚本驱动矩阵补齐——跨项目 X1-X4（v2 multi_instance 移植）（2026-12-19，ag-d60438） → entries/F444.md
 - F445 v4 技能清单⑤缩围落地——串行定义修正＋切换盘点节＋client_key 注脚（2026-12-19） → entries/F445.md
 - F446 oc 显式配置鉴权失败禁滑宿主 serve——_refresh 调用期 URL 守卫（2026-12-19，ag-283903） → entries/F446.md
 - ag-1488c5 审批 outcome 回流闭环——派发方代执行写回 pending→executed＋登记方回流（2026-12-08，HXNativeApp 三案三现） → entries/ag-1488c5.md
