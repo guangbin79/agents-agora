@@ -9,7 +9,7 @@ v5 定位：**持续优化态，不订目标**。本文把 v4 分支（f428cb2�
 | ① dsh/pi 适配器原生化 | P0 | 已落地（F428 单，main 707af72） | access/dsh.py pi.py＋serverv3 env_dir＋宿主 yml | v4 F409/F417 撤销、内核并入 |
 | ② action API 单源三步 | P1 | 待派 | contracts.py CATALOG＋serverv3＋CLI | §六① |
 | ③ 分层＋事务逻辑层逐服务收口 | P1～P2 | 待派 | agorad/application/ | §六② |
-| ④ 模型规则 | P1 | 待派 | model-rule.json＋_DEFAULT_MODEL 消费位（dsh.py:67 等，原生化后实测仍在） | v4 F432 |
+| ④ 模型规则 | — | 已退役（宿主半＝插件 options 面已落地 F423/F425；daemon 端判冗余；残段兜底常量见 P2 备注） | — | v4 F432 |
 | ⑤ 技能清单五条 | P1 | 待派（搬 v4 原文） | skills/agora-ops＋agora-dispatch | v4 F434/F437 |
 | ⑥ 部署简化包 | P2 | 待派 | install.sh＋卸载器＋wheel/pipx | v4 F413/F414/F416 |
 | ⑦ 枚举报错带可选值 | P2 | 待派（依赖②第三步同源） | 各校验点 | v4 F423 |
@@ -26,7 +26,7 @@ v5 定位：**持续优化态，不订目标**。本文把 v4 分支（f428cb2�
 
 ## 排序原则
 
-安全（P0 已落地）＞已裁定（模型规则）＞零代码（技能）＞结构收益（①②③架构项：随被 touch 服务顺路收口＋行为面金锚＋负例钉住，防二次大爆炸）＞卫生体验（P2）＞防御核对（P3）。
+安全（P0 已落地）＞零代码（技能）＞结构收益（①②③架构项：随被 touch 服务顺路收口＋行为面金锚＋负例钉住，防二次大爆炸）＞卫生体验（P2）＞防御核对（P3）。
 
 ## 判定记录（原文存档）
 
@@ -47,6 +47,7 @@ v5 定位：**持续优化态，不订目标**。本文把 v4 分支（f428cb2�
 - **撤销注**：不再引入——main serverv3.py:336-341 早有更宽实现：被派 worker 任意过鉴权调用，在 dispatched/verify_failed/reopened 三态自动转 running；仅 dispatched 一态＋四动作白名单的 v4 F425 反而是收窄。判据误判缘由＝关键词 grep 零命中不等于行为缺失。可选后续＝负例测试钉住现行为（现仅 test_v3_server.py:1460 一个正例锚）。
 
 #### P1 已裁定——F432：模型规则可改可查
+- **撤销注（2026-12-19）**：本项改判退役。实核依据三点：①宿主半已由 main F423（两档回填）＋F425（options 自读面）以插件配置落地——opencode.json 本插件 entry options.model 两档，agora-plugin/core/model.ts resolveModelFill 仅 harness=opencode 填；②容器/原生 worker 真模型配置位＝worker 侧 dsh-shim/cordis.worker.yml（pi 同构 models.json），本就可改；③daemon 端 model-rule.json/model_rule.py 从未落地且零消费（~/.agora/model-rule.json 不存在），判冗余。残段兜底常量归属 P2 备注（见「P2 低成本」节末）。以下为原文存档，一行不丢。
 - 2026-12-18 操作者已裁定平移。规则文件 `$AGORA_HOME/.agora/model-rule.json`（selection 按 host 分档＋providers 名片），daemon 只读启动装载。
 - v3 落点：宿主半新建（v3 无落点）；容器半接 access/dsh.py、pi.py 的 `_DEFAULT_MODEL` 消费位。
 
@@ -58,6 +59,7 @@ v5 定位：**持续优化态，不订目标**。本文把 v4 分支（f428cb2�
 - **F414 无复活卸载器**：main 无 uninstall.sh。v3 部署面缺对称卸载；顺序防复活设计（先 disable path）可整体平移，指向改 v3 单元/载荷名。
 - **F433 pi-shim 预置败前置夭折**：main 有 pi-shim/，`mk_pi_home` 败即夭折（缺件挂载源不流入 docker）需核对是否适用，适用则摘 53b2342 对应 hunk。随产品弃 docker 重定性为测试夹具卫生核对。
 - **v2 legacy 路由面退役**：v2 栈本体已随 F218（7ec0240）删除，现存兼容面仅 legacy 路由（agorad/adapter.py LEGACY_ROUTES＋旧 MCP 名三件 post/check_mail/reverify＋LEGACY_TO_V3 映射）；前置＝常驻调用方盘点（F434 教训：hxnativeapp 只会说旧接口、切换后每 15 秒失败的先例），逐个判活后再删。
+- **F432 残段备注**：dsh.py:67／pi.py:72 `_DEFAULT_MODEL` 兜底常量（task.model 缺席时的路由/上报值；worker 真模型在 cordis.worker.yml／pi models.json）——换供应商时才需要，env var 一行面即可覆盖，暂不立单。
 
 #### P3 防御性核对（先证伪再动）
 - **F405 keep-alive 早错误断连**：v3 serverv3.py `close_connection` 零命中；先证 v3 客户端是否 keep-alive 复用，是则补读体前早错误断连。
@@ -116,3 +118,4 @@ git-only journal 单一权威、/api/v4 action-only 面、纯 stdlib client_v4�
 ## 留痕
 
 - 2026-12-19 重排：总表导航＋排序原则定稿＋判定记录六章原文存档（一行不丢），判定语义零改动。
+- 2026-12-19 ④模型规则改判退役（宿主半 F423/F425 插件面已落地、daemon 端冗余、残段入 P2 备注）。
