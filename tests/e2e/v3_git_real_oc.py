@@ -194,6 +194,8 @@ class E2E:
                "XDG_DATA_HOME": str(self.oc_data),
                "XDG_STATE_HOME": str(self.oc_state),
                "XDG_CACHE_HOME": str(self.root / "occache"),
+               # serve 进程内插件 agoraHome 仅信 env（hook.ts 禁指针回退）——缺它主会话换牌 -32001
+               "AGORA_HOME": str(self.plaza),
                "AGORA_PROBE_LOG": str(self.root / "plugin.log")}
         Path(env["HOME"]).mkdir(exist_ok=True)
         Path(env["XDG_CACHE_HOME"]).mkdir(exist_ok=True)
