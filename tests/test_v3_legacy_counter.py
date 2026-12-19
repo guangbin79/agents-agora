@@ -51,6 +51,9 @@ class TestLegacyCounter(_Base):
         self.port = self.server.server_address[1]
         threading.Thread(target=self.server.serve_forever,
                          daemon=True).start()
-        self.root = self.stack.root_token
-        _, vb = self.call("v3/doctor", {}, self.root)
+        # 根牌已持久化不重签（compose.start 只在缺席时签发）——token_for
+        # 取回旧牌；root_token 属性恒 None，误用即 401 空真（评审 B-1 修）
+        self.root = self.stack.auth.token_for("root")
+        s, vb = self.call("v3/doctor", {}, self.root)
+        self.assertEqual(s, 200, vb)  # 先钉到达——防对错误体空真（同上）
         self.assertNotIn("legacy_route_hits", vb)  # 重启清零

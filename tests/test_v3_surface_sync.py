@@ -21,8 +21,8 @@ agora = importlib.util.module_from_spec(
     importlib.util.spec_from_loader("agora_cli_sync", _loader))
 _loader.exec_module(agora)  # extensionless CLI 直载（test_agora_wait 先例）
 
-# legacy POST 面无 v3 正名的特批四件（_face_legacy 成员检查元组字面实取，
-# 漂移即红——api_closure._LEGACY_FIXED 同款先例）
+# legacy POST 面无 v3 正名的特批四件（本集为测试侧复述，锁是单侧 assertIn
+# ——生产侧元组漂移由 nudge/alarm/cred 功能测试兜底，非双侧全等先例）
 _LEGACY_EXTRA = {"task_nudge", "task_alarm", "root_rotate", "cred_revoke"}
 
 # CLI 动词→路由名对应（锁本体：动词名消费 _parser() 真实输出对账，路由名
