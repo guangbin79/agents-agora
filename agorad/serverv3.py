@@ -285,170 +285,213 @@ class _V3Handler(BaseHTTPRequestHandler):
 
     def _dispatch(self, name, sid, role, params):
         stack = self.stack
-        if name == "task_create":
-            return {"task": stack.tasks.create(sid, role, params)}
-        row, tid = None, params.get("task")
-        if tid is not None:
-            row = stack.storage.get_task(tid)
-            if row is None:
-                raise ContractError("not_found", f"task {tid} 不存在",
-                                    {"task": tid})
-        if name in _TASK_TOOLS:  # Req: F260 换号愈合公共前置（六任务工具）
-            row = self._heal_dispatcher(sid, role, row)
-        if not stack.auth.may(role, name, task_exists=row is not None):
-            self._deny(sid, role, name, tid)
-        stack.health.touch(sid)
-        if (row is not None and row.worker_sid == sid
-                and row.state in ("dispatched", "verify_failed", "reopened")):
-            # actor 缺省 "agorad"（v3 transition 口径；调用者 sid 已在
-            # message_posted/cred_pull 审计行留痕）
-            stack.tasks.transition(tid, "running")
-            row = stack.storage.get_task(tid)  # worker 调用即开工（v2 同款）
-        if name == "task_dispatch":
-            # 公共响应不带 worker 牌：凭据只经文件指针/拉取面（F43/F85）
-            # ag-9a680b 派发前只读脏仓预警：spawn 前 porcelain 非空即随响应
-            # 附警行——warn-only 绝不拦派发（终局拦截归交付门 local_target_dirty）
-            warn = ""
-            try:
-                records = stack.gitx.status_records(row.project_dir)
-                if records:
-                    warn = dirty_face_warning(records)
-            except Exception:
-                pass  # 探针病零影响派发（warn-only 契约）
-            stack.tasks.dispatch(tid, sid, role)
-            r = {"task": tid}
-            if warn:
-                r["warning"] = warn
-            return r
-        if name == "task_update":
-            stack.tasks.update_verify(tid, sid, role, params["verify_cmd"],
-                                      timeout=params.get("timeout"))
-            return {"ok": True}
-        if name == "task_cancel":
-            # Req: F212 (F28) 忙碌闸接线：force 经 contracts 声明直透服务面
-            # （busy 拒＋force 强杀口径——v2 同源）
-            return stack.tasks.cancel(tid, sid, role,
-                                      force=bool(params.get("force")))
-        if name == "task_deliver":
-            r = stack.tasks.deliver(tid, sid, role, params["outcome"],
-                                    params["commit"],
-                                    base=params.get("base"),
-                                    reason=params.get("reason") or "")
-            if r.get("requeued"):
-                stack.enqueue(tid)
-            return r
-        if name == "task_reverify":
-            r = stack.tasks.reverify(tid, sid, role)
-            if r.get("requeued"):
-                stack.enqueue(tid)
-            return r
-        if name == "task_wait":
-            return stack.tasks.wait(tid, sid, role,
-                                    params.get("wait_on") or "")
-        if name == "timer_create":  # Req: F145 真接线（替换 T13a 占位）
-            return stack.timers.create(sid, role, params)
-        if name == "timer_cancel":
-            return stack.timers.cancel(sid, role, params["timer_id"])
-        if name == "approval_request":  # Req: F210 真接线（替换占位）
-            return stack.approvals.request(sid, role, params)
-        if name == "approval_reply":
-            return stack.approvals.reply(
-                sid, role, params["approval_id"], params["decision"],
-                params.get("reason"))
-        if name == "message_post":
-            return self._message_post(sid, role, params, row)
-        if name == "message_pull":
-            return check_mail(stack.messaging.pull(sid))
+        entry = _TOOL_HANDLERS.get(name)
+        if entry is None:  # 两面入口各自预筛（v3 面＝CATALOG−{sleep}、legacy
+            # 面＝LEGACY_ROUTES＋adapt_request），此处防御兜底
+            raise ContractError("invalid_argument", f"未知工具: {name}")
+        pre_row, handler = entry
+        row, tid = None, None
+        if not pre_row:  # 公共前置：取行→愈合→鉴权→活性→worker 调用即开工
+            tid = params.get("task")
+            if tid is not None:
+                row = stack.storage.get_task(tid)
+                if row is None:
+                    raise ContractError("not_found", f"task {tid} 不存在",
+                                        {"task": tid})
+            if name in _TASK_TOOLS:  # Req: F260 换号愈合公共前置（六任务工具）
+                row = self._heal_dispatcher(sid, role, row)
+            if not stack.auth.may(role, name, task_exists=row is not None):
+                self._deny(sid, role, name, tid)
+            stack.health.touch(sid)
+            if (row is not None and row.worker_sid == sid
+                    and row.state in ("dispatched", "verify_failed",
+                                      "reopened")):
+                # actor 缺省 "agorad"（v3 transition 口径；调用者 sid 已在
+                # message_posted/cred_pull 审计行留痕）
+                stack.tasks.transition(tid, "running")
+                row = stack.storage.get_task(tid)  # worker 调用即开工（v2 同款）
+        return handler(self, sid, role, params, row, tid)
+
+    # ---- 工具处理器（路由表 _TOOL_HANDLERS 的分派目标；签名统一
+    # (sid, role, params, row, tid)，行为逐字平移自原 if/elif 分发链） ----
+
+    def _do_task_create(self, sid, role, params, row, tid):
+        # pre_row 特例：建任务先于公共前置（服务层自鉴权，不取行不触活性）
+        return {"task": self.stack.tasks.create(sid, role, params)}
+
+    def _do_task_dispatch(self, sid, role, params, row, tid):
+        stack = self.stack
+        # 公共响应不带 worker 牌：凭据只经文件指针/拉取面（F43/F85）
+        # ag-9a680b 派发前只读脏仓预警：spawn 前 porcelain 非空即随响应
+        # 附警行——warn-only 绝不拦派发（终局拦截归交付门 local_target_dirty）
+        warn = ""
+        try:
+            records = stack.gitx.status_records(row.project_dir)
+            if records:
+                warn = dirty_face_warning(records)
+        except Exception:
+            pass  # 探针病零影响派发（warn-only 契约）
+        stack.tasks.dispatch(tid, sid, role)
+        r = {"task": tid}
+        if warn:
+            r["warning"] = warn
+        return r
+
+    def _do_task_update(self, sid, role, params, row, tid):
+        self.stack.tasks.update_verify(tid, sid, role, params["verify_cmd"],
+                                       timeout=params.get("timeout"))
+        return {"ok": True}
+
+    def _do_task_cancel(self, sid, role, params, row, tid):
+        # Req: F212 (F28) 忙碌闸接线：force 经 contracts 声明直透服务面
+        # （busy 拒＋force 强杀口径——v2 同源）
+        return self.stack.tasks.cancel(tid, sid, role,
+                                       force=bool(params.get("force")))
+
+    def _do_task_deliver(self, sid, role, params, row, tid):
+        r = self.stack.tasks.deliver(tid, sid, role, params["outcome"],
+                                     params["commit"],
+                                     base=params.get("base"),
+                                     reason=params.get("reason") or "")
+        if r.get("requeued"):
+            self.stack.enqueue(tid)
+        return r
+
+    def _do_task_reverify(self, sid, role, params, row, tid):
+        r = self.stack.tasks.reverify(tid, sid, role)
+        if r.get("requeued"):
+            self.stack.enqueue(tid)
+        return r
+
+    def _do_task_wait(self, sid, role, params, row, tid):
+        return self.stack.tasks.wait(tid, sid, role,
+                                     params.get("wait_on") or "")
+
+    # Req: F145 真接线（替换 T13a 占位）
+    def _do_timer_create(self, sid, role, params, row, tid):
+        return self.stack.timers.create(sid, role, params)
+
+    def _do_timer_cancel(self, sid, role, params, row, tid):
+        return self.stack.timers.cancel(sid, role, params["timer_id"])
+
+    # Req: F210 真接线（替换占位）
+    def _do_approval_request(self, sid, role, params, row, tid):
+        return self.stack.approvals.request(sid, role, params)
+
+    def _do_approval_reply(self, sid, role, params, row, tid):
+        return self.stack.approvals.reply(
+            sid, role, params["approval_id"], params["decision"],
+            params.get("reason"))
+
+    def _do_message_post(self, sid, role, params, row, tid):
+        return self._message_post(sid, role, params, row)
+
+    def _do_message_pull(self, sid, role, params, row, tid):
+        return check_mail(self.stack.messaging.pull(sid))
+
+    def _do_board(self, sid, role, params, row, tid):
+        stack = self.stack
         tasks_map = {t.id: t for t in stack.storage.tasks_all()}
-        if name == "board":
-            if "task" in params:
-                return self._board_detail(params["task"], row, tasks_map)
-            if params.get("view") == "full":
-                return board_full(_with_lane(stack, tasks_map),
-                                  stack.storage.events_all())
-            return board_default(tasks_map, sid)
-        if name == "marks":  # Req: F190 轻量 marks 面（鉴权同 board；无参数）
-            return marks(tasks_map)
-        if name == "doctor":
-            return doctor_view(
-                tasks_map, now_ms=stack.clock(),
-                env_activity=stack.env_activity,
-                on_disk=lambda d: Path(d).is_dir(),
-                models=stack.models(),
-                verify_hygiene=stack.verify_hygiene,  # Req: F287 恒空修复（两面如实 findings）
-                verify_profiles=stack.verify_profiles or None,
-                home=stack.home,
-                view_lag=(stack.ledger_view.lag()  # Req: F215 陈旧度注入
-                          if stack.ledger_view is not None else None))
-        if name == "staff_board":  # Req: F275 staff 板读面（roles=_STAFF）
-            return stack.staff_board.board(params.get("repo"),
-                                           params.get("tag"))
-        if name == "repo_board":
-            repo = (stack.peer.partition(sid) if role == "worker"
-                    else params.get("repo"))
-            # Req: F173：tag 过滤透传（值域 contracts ToolSpec enum 已校验）
-            return stack.peer.board(stack.storage.tasks_all(), repo,
-                                    params.get("tag"))
-        if name == "wiki_read":
-            p, _ = self._wiki_rel(params["path"])
-            text = p.read_text(
-                encoding="utf-8", errors="replace")  # 坏字节降级不 500
-            # Req: F180 hash＝页文本 sha256（与 CAS 校验同口径）
-            return {"text": text,
-                    "hash": hashlib.sha256(
-                        text.encode("utf-8")).hexdigest()}
-        if name == "wiki_write":
-            # Req: F219 前缀守卫：调用方带 wiki/ 前缀即双层嵌套落
-            # wiki/wiki/…，机械拒之。词法快径（先于 resolve 与任何落盘）
-            # ＋resolve 后落点同判（./wiki、x/../wiki 归一化绕过形——
-            # 与下方 tasks 守卫按落点判同法）
-            if params["path"] == "wiki" or params["path"].startswith("wiki/"):
-                raise ContractError("forbidden", _WIKI_PREFIX_DENY)
-            p, inner = self._wiki_rel(params["path"])
-            if inner.parts and inner.parts[0] == "wiki":
-                raise ContractError("forbidden", _WIKI_PREFIX_DENY)
-            if inner.parts and inner.parts[0] == "tasks":
-                # 独占守卫按 resolve 后落点判（词法 parts 可被 x/../tasks 绕过）
-                raise ContractError("forbidden",
-                                    "wiki/tasks/ 前缀拒写（服务独占）")
-            # Req: F264 worker 写面收窄：按 resolve 后落点首段判（与上守卫
-            # 同法，防 x/../orch 绕过），仅交接命名空间 handoff/ 放行
-            if role == "worker" and (
-                    not inner.parts or inner.parts[0] != "handoff"):
-                raise ContractError("forbidden", "worker 仅可写 handoff/")
-            p.parent.mkdir(parents=True, exist_ok=True)
-            # Req: F180 全 wiki 写（含缺省覆写）统一走 compose §4 全局写锁：
-            # 锁内 append 的读-写窗不得吞掉锁外盲覆写（round1 终闸 OCR/B 册
-            # 同拍 finding）；RLock 单笔输出与旧行为一致（A5 锚）
-            mode, eh = params.get("mode", "overwrite"), params.get(
-                "expected_hash")
-            with self.stack.write_lock:
-                if mode == "overwrite" and eh is None:
-                    p.write_text(params["text"], encoding="utf-8")
+        if "task" in params:
+            return self._board_detail(params["task"], row, tasks_map)
+        if params.get("view") == "full":
+            return board_full(_with_lane(stack, tasks_map),
+                              stack.storage.events_all())
+        return board_default(tasks_map, sid)
+
+    # Req: F190 轻量 marks 面（鉴权同 board；无参数）
+    def _do_marks(self, sid, role, params, row, tid):
+        tasks_map = {t.id: t for t in self.stack.storage.tasks_all()}
+        return marks(tasks_map)
+
+    def _do_doctor(self, sid, role, params, row, tid):
+        stack = self.stack
+        tasks_map = {t.id: t for t in stack.storage.tasks_all()}
+        return doctor_view(
+            tasks_map, now_ms=stack.clock(),
+            env_activity=stack.env_activity,
+            on_disk=lambda d: Path(d).is_dir(),
+            models=stack.models(),
+            verify_hygiene=stack.verify_hygiene,  # Req: F287 恒空修复（两面如实 findings）
+            verify_profiles=stack.verify_profiles or None,
+            home=stack.home,
+            view_lag=(stack.ledger_view.lag()  # Req: F215 陈旧度注入
+                      if stack.ledger_view is not None else None))
+
+    # Req: F275 staff 板读面（roles=_STAFF）
+    def _do_staff_board(self, sid, role, params, row, tid):
+        return self.stack.staff_board.board(params.get("repo"),
+                                            params.get("tag"))
+
+    def _do_repo_board(self, sid, role, params, row, tid):
+        stack = self.stack
+        repo = (stack.peer.partition(sid) if role == "worker"
+                else params.get("repo"))
+        # Req: F173：tag 过滤透传（值域 contracts ToolSpec enum 已校验）
+        return stack.peer.board(stack.storage.tasks_all(), repo,
+                                params.get("tag"))
+
+    def _do_wiki_read(self, sid, role, params, row, tid):
+        p, _ = self._wiki_rel(params["path"])
+        text = p.read_text(
+            encoding="utf-8", errors="replace")  # 坏字节降级不 500
+        # Req: F180 hash＝页文本 sha256（与 CAS 校验同口径）
+        return {"text": text,
+                "hash": hashlib.sha256(
+                    text.encode("utf-8")).hexdigest()}
+
+    def _do_wiki_write(self, sid, role, params, row, tid):
+        # Req: F219 前缀守卫：调用方带 wiki/ 前缀即双层嵌套落
+        # wiki/wiki/…，机械拒之。词法快径（先于 resolve 与任何落盘）
+        # ＋resolve 后落点同判（./wiki、x/../wiki 归一化绕过形——
+        # 与下方 tasks 守卫按落点判同法）
+        if params["path"] == "wiki" or params["path"].startswith("wiki/"):
+            raise ContractError("forbidden", _WIKI_PREFIX_DENY)
+        p, inner = self._wiki_rel(params["path"])
+        if inner.parts and inner.parts[0] == "wiki":
+            raise ContractError("forbidden", _WIKI_PREFIX_DENY)
+        if inner.parts and inner.parts[0] == "tasks":
+            # 独占守卫按 resolve 后落点判（词法 parts 可被 x/../tasks 绕过）
+            raise ContractError("forbidden",
+                                "wiki/tasks/ 前缀拒写（服务独占）")
+        # Req: F264 worker 写面收窄：按 resolve 后落点首段判（与上守卫
+        # 同法，防 x/../orch 绕过），仅交接命名空间 handoff/ 放行
+        if role == "worker" and (
+                not inner.parts or inner.parts[0] != "handoff"):
+            raise ContractError("forbidden", "worker 仅可写 handoff/")
+        p.parent.mkdir(parents=True, exist_ok=True)
+        # Req: F180 全 wiki 写（含缺省覆写）统一走 compose §4 全局写锁：
+        # 锁内 append 的读-写窗不得吞掉锁外盲覆写（round1 终闸 OCR/B 册
+        # 同拍 finding）；RLock 单笔输出与旧行为一致（A5 锚）
+        mode, eh = params.get("mode", "overwrite"), params.get(
+            "expected_hash")
+        with self.stack.write_lock:
+            if mode == "overwrite" and eh is None:
+                p.write_text(params["text"], encoding="utf-8")
+            else:
+                cur = (p.read_text(encoding="utf-8", errors="replace")
+                       if p.exists() else "")  # 缺页＝空文本（CAS 可建页）
+                if eh is not None:
+                    actual = hashlib.sha256(
+                        cur.encode("utf-8")).hexdigest()
+                    if eh != actual:
+                        raise ContractError(
+                            "conflict",
+                            f"expected_hash 不匹配: 当前 {actual}",
+                            {"hash": actual})
+                if mode == "append":
+                    # shortcut: 坏字节页 append 以 U+FFFD 重写原文，需字节级追加时再升级
+                    if params["text"]:  # 空文本＝零追加：不补 \n 不重写（hash 不轮换）
+                        if cur and not cur.endswith("\n"):
+                            cur += "\n"  # 原文无尾换行先补 \n
+                        p.write_text(cur + params["text"],
+                                     encoding="utf-8")
                 else:
-                    cur = (p.read_text(encoding="utf-8", errors="replace")
-                           if p.exists() else "")  # 缺页＝空文本（CAS 可建页）
-                    if eh is not None:
-                        actual = hashlib.sha256(
-                            cur.encode("utf-8")).hexdigest()
-                        if eh != actual:
-                            raise ContractError(
-                                "conflict",
-                                f"expected_hash 不匹配: 当前 {actual}",
-                                {"hash": actual})
-                    if mode == "append":
-                        # shortcut: 坏字节页 append 以 U+FFFD 重写原文，需字节级追加时再升级
-                        if params["text"]:  # 空文本＝零追加：不补 \n 不重写（hash 不轮换）
-                            if cur and not cur.endswith("\n"):
-                                cur += "\n"  # 原文无尾换行先补 \n
-                            p.write_text(cur + params["text"],
-                                         encoding="utf-8")
-                    else:
-                        p.write_text(params["text"], encoding="utf-8")
-            return {"ok": True}
-        if name == "enforce":
-            return {"enforce_on": stack.set_enforce(params["on"], actor=sid)}
-        raise ContractError("invalid_argument", f"未知工具: {name}")
+                    p.write_text(params["text"], encoding="utf-8")
+        return {"ok": True}
+
+    def _do_enforce(self, sid, role, params, row, tid):
+        return {"enforce_on": self.stack.set_enforce(params["on"], actor=sid)}
 
     def _heal_dispatcher(self, sid, role, row):
         """Req: F260 F21 换号愈合判定（原 _message_post 内联上提共用）：
@@ -951,6 +994,35 @@ class _V3Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
+
+
+# ---- v3 路由表（声明化②，ag-74050d）：动作名→(pre_row, 处理器) 单点表——
+# 分发循环只认本表，键集恰＝CATALOG−{sleep}（sleep 壳层本地，_face_v3 显式
+# 排除）；闭合断言 tests/test_v3_api_closure.py。pre_row＝建任务先于公共
+# 前置（行提取/愈合/鉴权/活性/开工迁移），唯一特例。
+_TOOL_HANDLERS = {
+    "task_create": (True, _V3Handler._do_task_create),
+    "task_dispatch": (False, _V3Handler._do_task_dispatch),
+    "task_update": (False, _V3Handler._do_task_update),
+    "task_cancel": (False, _V3Handler._do_task_cancel),
+    "task_deliver": (False, _V3Handler._do_task_deliver),
+    "task_reverify": (False, _V3Handler._do_task_reverify),
+    "task_wait": (False, _V3Handler._do_task_wait),
+    "timer_create": (False, _V3Handler._do_timer_create),
+    "timer_cancel": (False, _V3Handler._do_timer_cancel),
+    "approval_request": (False, _V3Handler._do_approval_request),
+    "approval_reply": (False, _V3Handler._do_approval_reply),
+    "message_post": (False, _V3Handler._do_message_post),
+    "message_pull": (False, _V3Handler._do_message_pull),
+    "board": (False, _V3Handler._do_board),
+    "marks": (False, _V3Handler._do_marks),
+    "doctor": (False, _V3Handler._do_doctor),
+    "staff_board": (False, _V3Handler._do_staff_board),
+    "repo_board": (False, _V3Handler._do_repo_board),
+    "wiki_read": (False, _V3Handler._do_wiki_read),
+    "wiki_write": (False, _V3Handler._do_wiki_write),
+    "enforce": (False, _V3Handler._do_enforce),
+}
 
 
 def _with_lane(stack, tasks_map):
