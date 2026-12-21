@@ -38,6 +38,12 @@ import sys
 import time
 import typing
 
+from agorad.application.authsvc_cases import (bind_dispatcher_window,  # Req: F451 窗上移
+                                              bind_worker_window,
+                                              issue_window, rebind_window,
+                                              revoke_window, rotate_window,
+                                              sweep_revoke_window)
+from agorad.application.use_cases import append_event_now
 from agorad.contracts import CATALOG, ContractError, ROLES
 from agorad.domain import (ACTIVE_TASK_STATES, Credential, Event, Task,
                            epoch_ms, FROZEN_TASK_STATES)
@@ -131,10 +137,7 @@ class AuthService:
                 pathlib.Path(self._home) / "credentials" / f"{task_id or sid}.token")
         token = secrets.token_hex(16)
         self._write_secret(path, token)  # 先落盘：此后任一步败＝孤儿文件（sweep 面）
-        with self._store.uow():
-            self._store.put_credential(Credential(
-                sid=sid, token=token, task_id=task_id,
-                created_ms=self._now()))
+        issue_window(self._store, self._now, sid, token, task_id)  # Req: F451
         self._reload()
         return token, str(path)
 
@@ -173,8 +176,8 @@ class AuthService:
     def rebind(self, old_sid, new_sid):
         """按 sid 改绑牌到新会话（token 本体不变）；old_sid 入血统 FIFO 封顶
         16。返回牌文本（供重注入送达），无牌 None。"""
-        with self._store.uow():
-            token = self._rebind_locked(old_sid, new_sid)
+        token = rebind_window(self._store, self._rebind_locked, old_sid,
+                              new_sid)  # Req: F451 窗体上移
         self._reload()
         return token
 
@@ -201,8 +204,7 @@ class AuthService:
 
     def revoke_session(self, sid) -> bool:
         """按 sid 作废该会话全部牌（每 sid 一牌＝单删）。"""
-        with self._store.uow():
-            ok = self._store.delete_credential(sid)
+        ok = revoke_window(self._store, sid)  # Req: F451 窗体上移
         self._reload()
         return ok
 
@@ -215,14 +217,8 @@ class AuthService:
         path = pathlib.Path(self._home) / ".agora" / "root.token"
         try:
             self._write_secret(path, token)  # 先落盘（铁则）
-            with self._store.uow():
-                revoked = self._store.delete_credential(ROOT_SID)
-                self._store.put_credential(Credential(
-                    sid=ROOT_SID, token=token,
-                    created_ms=self._now()))
-                self._store.append_event(Event(
-                    seq=0, ts_ms=self._now(), actor=actor,
-                    event=EV_ROOT_ROTATED, detail={"revoked": revoked}))
+            rotate_window(self._store, self._now, ROOT_SID, token, actor,
+                          EV_ROOT_ROTATED)  # Req: F451 窗体上移
         finally:
             self._reload()  # DB 权威先收敛内存（文件写败亦不残陈旧牌面）
         return token, str(path)
@@ -292,24 +288,19 @@ class AuthService:
                     or not _SESSION_SID_RE.fullmatch(c.sid)):
                 continue
             try:
-                with self._store.uow():
-                    if self._store.delete_credential(c.sid):
-                        (pathlib.Path(self._home) / "credentials"
-                         / f"{c.sid}.token").unlink(missing_ok=True)
-                        gone = True
-                    else:
-                        gone = False
-                if gone:
+                if sweep_revoke_window(  # Req: F451 窗体上移（unlink 窗内原位）
+                        self._store, c.sid,
+                        pathlib.Path(self._home) / "credentials"
+                        / f"{c.sid}.token"):
                     dead += 1  # uow 已提交＋文件已清才计数（评审环 R1：半吊子不进审计）
             except Exception:
                 pass  # 删除失败不阻断清扫（该牌留判下轮）
         if not dead:
             return 0
         try:
-            with self._store.uow():
-                self._store.append_event(Event(
-                    seq=0, ts_ms=self._now(), actor=ROOT_SID,
-                    event=EV_SESSION_CRED_REVOKED, detail={"count": dead}))
+            append_event_now(self._store, self._now, ROOT_SID,
+                             EV_SESSION_CRED_REVOKED, None,
+                             {"count": dead})  # Req: F451 审计窗上移
         except Exception as e:
             # Req: F300 审计写入失败不中止启动（删除已提交生效）；stderr 留痕
             print(f"agorad-v3 sweep session_cred_revoked audit write failed: {e}",
@@ -348,43 +339,10 @@ class AuthService:
             return sid
         if not any(t.worker_sid == sid and t.state in _ACTIVE for t in tasks):
             return sid
-        with self._store.uow():
-            if self._store.get_credential(caller) is not None:
-                seat = self._store.get_credential(sid)
-                if seat is None or caller not in seat.lineage:
-                    return sid  # 事务内复检：caller 已持牌（快照后并发/无任务行
-                    # 的 fresh dispatcher）——每 sid 一牌，改绑＝覆写他人牌，拒；
-                    # Req: F279 血统内（上两行未拒）＝前持牌人回席，先吊销
-                    # 其换牌所得牌再落下方改绑，防冒充语义对血统外不变
-                self._store.delete_credential(caller)
-            fresh = [self._store.get_task(t.id) for t in tasks
-                     if t.worker_sid == sid]
-            if not any(t is not None and t.state in _ACTIVE for t in fresh):
-                return sid  # 快照后门线程已结案：零活动行不改绑（TOCTOU）
-            self._rebind_locked(sid, caller)
-            now = self._now()
-            for t in fresh:
-                if t is None or t.state not in _ACTIVE:
-                    continue  # 改绑窗内结案：终态行冻结不覆写
-                self._store.upsert_task(dataclasses.replace(
-                    t, worker_sid=caller, worker_gen=None,  # Req: F231
-                    # 换号自愈不知新会话世代——行留旧世代＝下轮世代比对假
-                    # 阳性误杀活 rebound worker；清证据＝免判回落慢通道
-                    updated_ms=now))
-                self._store.append_event(self._ev(
-                    now, sid, EV_WORKER_REBOUND, t.id,
-                    {"from": sid, "to": caller}))
-            for t in tasks:  # R2 波及：嵌套所有权随父换号（dispatcher 字段不串 worker 行）
-                if t.dispatcher_sid != sid or t.state not in _NESTED_OPEN:
-                    continue
-                c = self._store.get_task(t.id)
-                if c is None or c.state not in _NESTED_OPEN:
-                    continue  # 同上：终态行冻结（TOCTOU 复检）
-                self._store.upsert_task(dataclasses.replace(
-                    c, dispatcher_sid=caller, updated_ms=now))
-                self._store.append_event(self._ev(
-                    now, sid, EV_WORKER_REBOUND, c.id,
-                    {"from": sid, "to": caller}))
+        if not bind_worker_window(self._store, self._now,  # Req: F451 窗体上移（事务内复检＋TOCTOU＋改绑＋嵌套波及）
+                                  self._rebind_locked, tasks, sid, caller,
+                                  EV_WORKER_REBOUND):
+            return sid
         self._reload()
         return caller
 
@@ -409,27 +367,10 @@ class AuthService:
                 return  # 活号不抢／无探测面不动
         except Exception:
             return  # oc 不可达≠会话死：本轮免判
-        with self._store.uow():
-            if self._store.get_credential(sid) is not None:
-                return  # 事务内复检：sid 已持牌——改绑＝覆写他人牌，拒（R1 B4）
-            fresh = [self._store.get_task(t.id) for t in tasks
-                     if t.dispatcher_sid == d]
-            if not any(t is not None and t.state in _NESTED_OPEN for t in fresh):
-                return  # 探活窗内已全数结案：无消费方不换牌（TOCTOU 复检）
-            if self._rebind_locked(d, sid) is None:
-                return  # 事务内复检：凭据已先被并发愈合者搬走——其 uow 已连行改绑，
-                # 本事务零覆写（评审环 B-W2：忽略 None＝行绑无凭据 sid，链卡死）
-            now = self._now()
-            for t in fresh:
-                if (t is None or t.state not in _NESTED_OPEN
-                        or t.dispatcher_sid != d):
-                    continue  # 终态行冻结＋快照过期行（已易主）不覆写（TOCTOU 复检）
-                self._store.upsert_task(dataclasses.replace(
-                    t, dispatcher_sid=sid, updated_ms=now))
-                self._store.append_event(self._ev(
-                    now, sid, EV_DISPATCHER_REBIND, t.id,
-                    {"from": d, "to": sid}))
-        self._reload()
+        if bind_dispatcher_window(self._store, self._now,  # Req: F451 窗体上移（事务内复检＋TOCTOU＋改绑覆写；让位零 reload）
+                                  self._rebind_locked, tasks, d, sid,
+                                  EV_DISPATCHER_REBIND):
+            self._reload()
 
     # ---- 内部 ----
 

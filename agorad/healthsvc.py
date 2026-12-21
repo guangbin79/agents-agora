@@ -44,7 +44,6 @@ error，判定无序化）且空闲——按退避自动注入「从断点继续
 行 updated_ms（awaiting_external/delivered 落账时点）为龄——语义等价
 （v2 delivered_at 亦回退 t["updated"]）。
 """
-import dataclasses
 import math
 import os
 import pathlib
@@ -52,6 +51,11 @@ import sys
 import time
 import typing
 
+from agorad.application.healthsvc_cases import (clear_infra_grace_window,  # Req: F451 窗上移
+                                                fail_streak_backfill_window,
+                                                mark_infra_backstop_window,
+                                                wait_resolved_window)
+from agorad.application.use_cases import append_event_now
 from agorad.domain import (ACTIVE_TASK_STATES, FAIL_STREAK_BLOCK, Credential,
                            Event, REBUILDABLE_TASK_STATES, STALE_AFTER_MS,
                            STALE_TASK_STATES, Task, WAIT_DONE_STATES,
@@ -368,11 +372,10 @@ class HealthService:
                 except Exception:
                     continue  # oc 不可达≠游魂活：本轮免判（tick 主循环同口径）
                 self._ghost_told.add((tid, ghost))
-                with self._store.uow():
-                    self._store.append_event(self._ev(
-                        self._now(), "health", EV_GHOST_STOPPED, tid,
-                        {"ghost": ghost, "worker": t.worker_sid,
-                         "injected": bool(told)}))
+                append_event_now(self._store, self._now, "health",
+                                 EV_GHOST_STOPPED, tid,
+                                 {"ghost": ghost, "worker": t.worker_sid,
+                                  "injected": bool(told)})  # Req: F451
 
     # ---- Req: F255 journal 定期 gc ----
 
@@ -411,31 +414,11 @@ class HealthService:
         清除同 UoW 内产审计＋双消息；CAS 谓词语义由 test_v3_health_auth
         CAS 锚互锁（原 tasksvc.clear_wait_if 同谓词死面已随 F311 删除，
         本面为唯一清除入口）。"""
-        now, msgs = self._now(), []
-        with self._store.uow():
-            fresh = self._store.get_task(tid)
-            if fresh is None or fresh.waiting_on != dep:
-                return False  # 并发换登记：新等待不抹（下轮按新依赖重判）
-            task = dataclasses.replace(fresh, waiting_on=None, updated_ms=now)
-            self._store.upsert_task(task)
-            self._store.append_event(self._ev(
-                now, "health", "wait_resolved", tid,
-                {"dependency": dep, "note": f"dependency_state={dep_state}"}))
-            if self._msg is not None:
-                verdict = ("成功——可继续执行"
-                           if dep_state in ("merged", "closed")
-                           else "未成功——需处置（按裁定继续或取消）")
-                text = (f"受控等待解除：任务 {tid} 等待的依赖 {dep}"
-                        f" 已结束（{dep_state}，{verdict}）")
-                if task.worker_sid:
-                    msgs.append(self._msg.record(
-                        ts_ms=now, from_sid="health", to_sid=task.worker_sid,
-                        task_id=tid, kind="process", body=text)[0])
-                if task.dispatcher_sid:
-                    msgs.append(self._msg.record(
-                        ts_ms=now, from_sid="health",
-                        to_sid=task.dispatcher_sid, task_id=tid,
-                        kind="result", body=text)[0])
+        now = self._now()
+        msgs = wait_resolved_window(self._store, self._msg, tid, dep,  # Req: F451 窗体上移（CAS 锚互锁＋wait_resolved＋双通道 record 同窗）
+                                    dep_state, now)  # Req: F451 窗体上移
+        if msgs is None:
+            return False  # 并发换登记：新等待不抹（下轮按新依赖重判）
         for m in msgs:
             self._msg.dispatch(m.id)
         return True
@@ -605,10 +588,9 @@ class HealthService:
             except Exception as e:
                 self._nudged[tid] = entry  # 半失败回填：动作下轮重试不丢报
                 try:  # 失败留痕（评审环 R3）：静默重试环不可观测，同 rejected 口径
-                    with self._store.uow():
-                        self._store.append_event(self._ev(
-                            now, "health", "auto_redispatch_error", tid,
-                            {"note": f"zero_output retry: {e}"[:200]}))
+                    append_event_now(self._store, self._now, "health",
+                                     "auto_redispatch_error", tid,
+                                     {"note": f"zero_output retry: {e}"[:200]})  # Req: F451
                 except Exception:
                     pass
                 continue
@@ -633,10 +615,10 @@ class HealthService:
         if not ref:  # 锚定失败不虚报已锚定
             return None
         try:  # 审计尽力而为：败不拦通知行
-            with self._store.uow():
-                self._store.append_event(self._ev(
-                    self._now(), "health", "salvage_anchor", tid,
-                    {"ref": ref, "sha": head_sha, "count": count}))
+            append_event_now(self._store, self._now, "health",
+                             "salvage_anchor", tid,
+                             {"ref": ref, "sha": head_sha,
+                              "count": count})  # Req: F451
         except Exception:
             pass
         return (f"env 残值 {count} commit 已锚定 {ref}（head "
@@ -704,11 +686,9 @@ class HealthService:
             why = (f"{note} 交付内容已并入 {t.target_branch}（{mc}）"
                    "——不再自动重派")
             try:
-                with self._store.uow():
-                    self._store.append_event(self._ev(
-                        self._now(), "health",
-                        "auto_redispatch_skipped_merged", tid,
-                        {"note": why[:200]}))
+                append_event_now(self._store, self._now, "health",
+                                 "auto_redispatch_skipped_merged", tid,
+                                 {"note": why[:200]})  # Req: F451
             except Exception:
                 pass
             # 同重派路丢边沿记忆：stalled 边重臂（退避账仍在）——收口前
@@ -726,10 +706,9 @@ class HealthService:
             return None
         if mc:  # 比对失败/锚不可得：fail-open 照旧重派＋审计留痕
             try:
-                with self._store.uow():
-                    self._store.append_event(self._ev(
-                        self._now(), "health", "auto_redispatch_merged_open",
-                        tid, {"note": str(mc)[:200]}))
+                append_event_now(self._store, self._now, "health",
+                                 "auto_redispatch_merged_open", tid,
+                                 {"note": str(mc)[:200]})  # Req: F451
             except Exception:
                 pass
         ts = self._tasks
@@ -739,10 +718,9 @@ class HealthService:
             ts.redispatch_stalled(tid)
         except Exception as e:
             try:
-                with self._store.uow():
-                    self._store.append_event(self._ev(
-                        self._now(), "health", "auto_redispatch_rejected", tid,
-                        {"note": f"{note} {e}"[:200]}))
+                append_event_now(self._store, self._now, "health",
+                                 "auto_redispatch_rejected", tid,
+                                 {"note": f"{note} {e}"[:200]})  # Req: F451
             except Exception:
                 pass
             return f"{note} redispatch rejected: {e}"
@@ -751,14 +729,7 @@ class HealthService:
             # （达限即停自动重开；replace 直写不触发 bump 的自动 blocked——
             # 重派后立即 blocked 会废掉整条自愈车道）。写前重读新鲜行值
             # （C 册：快照 n 到写点隔整轮 tick，门侧并发 bump 可被旧值覆盖）
-            with self._store.uow():
-                fresh = self._store.get_task(tid) or t  # 行缺席回落预检行
-                # transition(dispatched) 已把 fresh 清零（再 dispatch 清连败）：
-                # 保留预检累计值爬梯（R4：纯回读恒 0＝梯子恒 1 震荡，达限
-                # zombie 永不可达）；max 仅让位复位后到达的门侧并发 bump
-                n = max(n, fresh.fail_streak)
-                self._store.upsert_task(dataclasses.replace(
-                    fresh, fail_streak=n + 1, updated_ms=self._now()))
+            n = fail_streak_backfill_window(self._store, self._now, tid, t, n)  # Req: F451 窗体上移（写前重读新鲜行值，回爬梯后的 n）
         except Exception:
             pass  # 记账败不回滚重派（下轮爬升重新计，崩溃回退口径同内存态）
         # 重派不刷基线（F15）→任务留在候选集且 _stale_seen 未复位，边沿
@@ -767,10 +738,9 @@ class HealthService:
         # 才能逐级爬到 _FAIL_STREAK_LIMIT（替换 worker 持续零产出场景）。
         self._stale_seen.discard(tid)
         try:
-            with self._store.uow():
-                self._store.append_event(self._ev(
-                    self._now(), "health", "auto_redispatch", tid,
-                    {"note": f"{note} fail_streak={n}->{n + 1}"}))
+            append_event_now(self._store, self._now, "health",
+                             "auto_redispatch", tid,
+                             {"note": f"{note} fail_streak={n}->{n + 1}"})  # Req: F451
         except Exception:
             pass
         body = (f"僵死梯子（F160）：任务 {tid} nudge 后退避窗 {window_s}s 零产出，"
@@ -981,11 +951,10 @@ class HealthService:
             self._resume[tid] = (count + 1, now + self._resume_gap(count + 1),
                                  err_ts, wsid, upd_base, msg_base, now)
             try:  # 审计尽力而为（F54）
-                with self._store.uow():
-                    self._store.append_event(self._ev(
-                        now, "health", "turn_resume", tid,
-                        {"count": count + 1, "error": err_type,
-                         "injected": bool(ok)}))
+                append_event_now(self._store, self._now, "health",
+                                 "turn_resume", tid,
+                                 {"count": count + 1, "error": err_type,
+                                  "injected": bool(ok)})  # Req: F451
             except Exception:
                 pass
         for tid in [k for k in self._resume if k not in tasks]:
@@ -1029,9 +998,9 @@ class HealthService:
             except Exception:
                 continue
             try:
-                with self._store.uow():
-                    self._store.append_event(self._ev(
-                        now, "health", "verify_infra_backstop", tid))
+                append_event_now(self._store, self._now, "health",
+                                 "verify_infra_backstop",
+                                 tid)  # Req: F451 审计窗上移
             except Exception:  # R3 审计尽力而为（F54 口径）：败不吞唯一投队
                 pass
             self._requeue(tid)
@@ -1044,36 +1013,13 @@ class HealthService:
         ∧窗内无新心跳才撤计时＋落标记并返回 True；否则 False＝判定窗已被
         动作（含换新宽限周期），health 免审计免投队（owner 活着且动作时
         服务不得干预；新周期由其自身到点再判）。"""
-        with self._store.uow():
-            fresh = self._store.get_task(tid)
-            g = (fresh.gate.verify_infra_grace if fresh is not None else None)
-            if (fresh is None or not g
-                or g.get("since_ms") != since_ms
-                or fresh.state != "done" or fresh.gate.in_gate
-                    or (fresh.last_seen_ms or 0) > (g.get("since_ms") or 0)):
-                return False  # 含心跳面（R3）：窗内 worker 已动作＝owner 活着
-            self._store.upsert_task(dataclasses.replace(
-                fresh,
-                gate=dataclasses.replace(
-                    fresh.gate, verify_infra_grace=None,
-                    verify_infra_backstop=now),
-                updated_ms=now))
-            return True
+        return mark_infra_backstop_window(self._store, tid, since_ms, now)  # Req: F451 窗体上移（CAS＋grace 身份复核——B 册终闸 R1）
 
     def _clear_infra_grace_if(self, tid, since_ms):
         """心跳撤销面锁内复核（R3，mark 同型）：grace.since_ms 仍是判定
         那份才清——窗内门体可能已装新宽限（reverify 重验再败）或任务已
         除籍，陈旧清除不得误伤新周期。"""
-        with self._store.uow():
-            fresh = self._store.get_task(tid)
-            g = (fresh.gate.verify_infra_grace if fresh is not None else None)
-            if fresh is None or not g or g.get("since_ms") != since_ms:
-                return False
-            self._store.upsert_task(dataclasses.replace(
-                fresh,
-                gate=dataclasses.replace(fresh.gate, verify_infra_grace=None),
-                updated_ms=self._now()))
-            return True
+        return clear_infra_grace_window(self._store, self._now, tid, since_ms)  # Req: F451 窗体上移（心跳撤销面锁内复核，R3 mark 同型）
 
     # ---- F110 交付终局观测 ----
 
@@ -1192,10 +1138,10 @@ class HealthService:
         if self._settled_audit.get(tid) == key:
             return True  # 已审边沿：驻留任务每轮 tick 不重落（防事件无界增长）
         try:
-            with self._store.uow():
-                self._store.append_event(self._ev(
-                    self._now(), "health", "content-settled", tid,
-                    {"layer": layer, "commit": commit, "branch": branch}))
+            append_event_now(self._store, self._now, "health",
+                             "content-settled", tid,
+                             {"layer": layer, "commit": commit,
+                              "branch": branch})  # Req: F451
             self._settled_audit[tid] = key  # 落账成功才记边沿：败则下轮重试
         except Exception:
             pass  # 审计尽力而为不逆转判定：备忘不置位＝下轮重落
@@ -1275,9 +1221,8 @@ class HealthService:
         root = self._root(tid)
         to = self._store.get_task(root)
         to_sid = to.dispatcher_sid if to is not None else None
-        with self._store.uow():
-            self._store.append_event(self._ev(
-                self._now(), "health", "escalate", tid, {"kind": kind}))
+        append_event_now(self._store, self._now, "health", "escalate", tid,
+                         {"kind": kind})  # Req: F451 审计窗上移
         # 通知面逐面尽力而为（F54 口径）：单任务通知败不废整轮 tick、
         # 已落审计不回滚（评审环 R1 B2）
         if to_sid:

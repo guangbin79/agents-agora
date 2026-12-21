@@ -43,11 +43,13 @@ T9b 边界：不实现 HTTP/MCP/门队列调度（T13）；不改 v2 gate.py 生
 verify/review 执行体细节复用 T9a（基类单源）；legacy 无投影行保持 T9a
 驻留 green（迁移行交付投影归 T11）。
 """
-import dataclasses
 import pathlib
 import time
 
-from agorad.domain import (DeliveryState, task_transition, reset_fail_streak)
+from agorad.application.gatedelivery_cases import (  # Req: F451 窗上移
+    accept_done_window, close_out_of_band_window, delivery_fail_window,
+    finish_delivered_window, handoff_window, rebased_window,
+    recover_failed_window, recovery_patch_window, reqs_regen_window)
 from agorad.gateverify import (GateVerifyService, Gitx as VerifyGitx,
                                with_shell_exports)
 
@@ -283,17 +285,8 @@ class GateDeliveryService(GateVerifyService):
         # Req: F211 (F57) oc 可失败原语先于事务：败则零账面（v2 gate 同位）
         usage = self._collect_usage(worker_sid)
         now, raced = self._now(), None
-        with self._store.uow():
-            fresh = self._store.get_task(tid)
-            if fresh.state != "running":  # 受理窗竞速
-                raced = f"任务 {tid} 当前 {fresh.state} 非 running——仅 running 受理 done"
-            else:
-                task = task_transition(fresh, "done", now_ms=now)  # 零提交
-                if usage is not None:  # Req: F211 与终态同 UoW（§5 崩溃恢复原子）
-                    task = dataclasses.replace(task, usage=usage)
-                self._store.upsert_task(task)
-                self._store.append_event(self._ev(
-                    now, worker_sid, "done", tid, {"note": ref[:200]}))
+        raced = accept_done_window(self._store, tid, worker_sid, ref, usage,  # Req: F451 窗体上移（running 竞速复核＋done 落账＋审计同 uow）
+                                   now)
         if raced is not None:
             return self._deny(tid, "state", raced)
         return "accepted"
@@ -307,16 +300,9 @@ class GateDeliveryService(GateVerifyService):
             return self._run_out_of_band(tid, t, runner)
         d = t.delivery
         if d is not None and d.mode == "managed" and d.status == "failed":
-            now, patched = self._now(), False
-            with self._store.uow():
-                fresh = self._store.get_task(tid)
-                if fresh.state == "done":  # 崩窗：failed 落账而 blocked 未达
-                    self._store.upsert_task(task_transition(
-                        fresh, "blocked", delivery_failure=True, now_ms=now))
-                    self._store.append_event(self._ev(
-                        now, "gate", "delivery_failed_recovery", tid))
-                    patched = True
-            if patched:
+            now = self._now()
+            if recovery_patch_window(self._store, tid,
+                                     now):  # Req: F451 窗体上移
                 return "blocked"
         return None
 
@@ -377,33 +363,10 @@ class GateDeliveryService(GateVerifyService):
         两跳同事务＋撤牌回收（口径对齐 _land）。Req: F144 closed ts=merged+1ms
         ＋merged 窗双通道（result→disp＋milestone→worker，v2 同款）。Req: F207
         (F63) 门尾结算后终态邮件双呼（merged＋closed——60s 窗吞门尾邻对）。"""
-        now, msgs = self._now(), []
-        with self._store.uow():
-            fresh = self._store.get_task(tid)
-            task = task_transition(fresh, "merged", now_ms=now)
-            task = reset_fail_streak(task, now_ms=now)
-            task = task_transition(task, "closed", now_ms=now + 1)
-            self._store.upsert_task(task)
-            self._autocancel_timers(tid, "closed", now + 1)  # Req: F145
-            self._store.append_event(self._ev(
-                now, "gate", "merged", tid, {"note": "out_of_band"}))
-            self._store.append_event(
-                self._ev(now + 1, "gate", "closed", tid))
-            if self._msg is not None:
-                for ts_ms, kind, to_sid, text in (
-                        (now, "result", task.dispatcher_sid,
-                         f"任务 {tid} merged review-only 交付（verify 绿，零合入）"),
-                        (now, "milestone", task.worker_sid,
-                         "review-only 交付在案（零合入）——环境已回收"),
-                        (now + 1, "result", task.dispatcher_sid,
-                         f"任务 {tid} 已 closed；交付物引用见 done 审计")):
-                    if not to_sid:
-                        continue
-                    msgs.append(self._msg.record(
-                        ts_ms=ts_ms, from_sid="gate", to_sid=to_sid,
-                        task_id=tid, kind=kind, body=text,
-                        dedup_key=f"transition:{tid}:{kind}:{ts_ms}"
-                        if kind != "milestone" else None)[0])
+        now = self._now()
+        task, msgs = close_out_of_band_window(self._store, self._msg,  # Req: F451 窗体上移（merged→closed 两跳同事务＋双通道通知落账）
+                                              self._autocancel_timers, tid,
+                                              now)
         for m in msgs:
             self._msg.dispatch(m.id)
         if self._msg is not None:
@@ -504,13 +467,8 @@ class GateDeliveryService(GateVerifyService):
                                        reason="空集 rebase 无交付")
                     return "reopened"
                 now = self._now()
-                with self._store.uow():  # 先落库再验证（崩溃幂等）
-                    fresh = self._store.get_task(tid)
-                    self._store.upsert_task(dataclasses.replace(
-                        fresh, commit=r, rebased_from=e0, updated_ms=now))
-                    self._store.append_event(self._ev(
-                        now, "gate", "rebased", tid,
-                        {"from": e0, "to": r}))
+                rebased_window(self._store, tid, r, e0,
+                               now)  # Req: F451 先落库再验证（崩溃幂等）
             deliver = self._gitx.head(integration)  # ff 直通＝env 头；重放＝R
             # Req: F224 ②——交付推进前索引终态＝regen（entries 并集投影）：
             # worker 未 regen／过渡期旧形态（含 ① 解后残差）均在此归一；
@@ -566,13 +524,8 @@ class GateDeliveryService(GateVerifyService):
             "chore(reqs): 门端索引终态 regen——entries 并集投影"
             "（勿手改，Req: F224）")
         now = self._now()
-        with self._store.uow():
-            fresh = self._store.get_task(tid)
-            self._store.upsert_task(dataclasses.replace(
-                fresh, commit=sha, rebased_from=fresh.rebased_from or e0,
-                updated_ms=now))
-            self._store.append_event(self._ev(
-                now, "gate", "reqs_regen", tid, {"from": deliver, "to": sha}))
+        reqs_regen_window(self._store, tid, sha, deliver, e0,
+                          now)  # Req: F451 窗体上移
         return sha
 
     def _publish(self, tid, target, branch, deliver, base, attempt):
@@ -776,38 +729,9 @@ class GateDeliveryService(GateVerifyService):
         机器可读、local_status=not_required——外部权威，本地无同步义务）＋
         驻留 done＋env/凭据保留；通知面带齐四要素，确认权在外部派发方
         （task_deliver）。Req: F144 补 worker milestone（v2 handoff 双通道）。"""
-        now, msgs = self._now(), []
-        msg = None
-        with self._store.uow():
-            fresh = self._store.get_task(tid)
-            nd = dataclasses.replace(
-                fresh.delivery, status="awaiting_external", commit=sha,
-                base=base, attempt=attempt, local_status="not_required",
-                error=None, conflict_files=None,
-                handoff_at_ms=now)  # Req: F144 v2 handoff_at 驻留龄投影
-            task = reset_fail_streak(fresh, now_ms=now)
-            task = dataclasses.replace(task, delivery=nd)
-            self._store.upsert_task(task)
-            self._store.append_event(self._ev(
-                now, "gate", "awaiting_external", tid,
-                {"commit": sha, "base": base, "attempt": attempt}))
-            if self._msg is not None:
-                if task.dispatcher_sid:
-                    msg, _ = self._msg.record(
-                        ts_ms=now, from_sid="gate", to_sid=task.dispatcher_sid,
-                        task_id=tid, kind="result",
-                        body=f"任务 {tid} handoff 就绪（awaiting_external）："
-                             f"commit={sha} target={branch} base={base} "
-                             f"attempt={attempt}"
-                             "——外部确认经 task_deliver(delivered/non_ff/failed)",
-                        dedup_key=f"awaiting_external:{tid}:{sha}")
-                if task.worker_sid:
-                    msgs.append(self._msg.record(
-                        ts_ms=now, from_sid=task.dispatcher_sid,
-                        to_sid=task.worker_sid, task_id=tid, kind="milestone",
-                        body=f"handoff 就绪 @{sha[:7]}（base {base[:7]}，"
-                             f"第 {attempt} 次）——等待外部派发方 task_deliver"
-                             "(delivered/non_ff/failed)")[0])
+        now = self._now()
+        msg, msgs = handoff_window(self._store, self._msg, tid, sha, branch,  # Req: F451 窗体上移（awaiting_external 投影＋四要素通知同 uow）
+                                   base, attempt, now)
         if msg is not None:
             self._msg.dispatch(msg.id)
         for m in msgs:
@@ -833,26 +757,9 @@ class GateDeliveryService(GateVerifyService):
             body += "；冲突文件: " + ", ".join(conflict_files)
         if note:
             body += "；" + str(note)[:note_cap]
-        with self._store.uow():
-            fresh = self._store.get_task(tid)
-            nd = dataclasses.replace(
-                fresh.delivery or DeliveryState(), status="failed",
-                error=error, attempt=attempt,
-                conflict_files=list(conflict_files) if conflict_files else None)
-            task = task_transition(fresh, "blocked", delivery_failure=True,
-                                   now_ms=now)
-            task = dataclasses.replace(task, delivery=nd)
-            self._store.upsert_task(task)
-            detail = {"error": error, "attempt": attempt}
-            if note:
-                detail["note"] = str(note)[:note_cap]
-            self._store.append_event(self._ev(
-                now, "gate", "delivery_failed", tid, detail))
-            if self._msg is not None and task.dispatcher_sid:
-                msg, _ = self._msg.record(
-                    ts_ms=now, from_sid="gate", to_sid=task.dispatcher_sid,
-                    task_id=tid, kind="result", body=body,
-                    dedup_key=f"transition:{tid}:blocked:{now}")
+        task, msg = delivery_fail_window(self._store, self._msg, tid, attempt,  # Req: F451 窗体上移（failed 投影＋blocked 专用边＋result 同 uow）
+                                         error, note, conflict_files,
+                                         note_cap, body, now)
         if msg is not None:
             self._msg.dispatch(msg.id)
         if self._msg is not None:
@@ -877,47 +784,9 @@ class GateDeliveryService(GateVerifyService):
                     ahead = pub["ahead"]  # bool 非 int（B/C 册 R1 同口径）
             except Exception:
                 pass  # 投影不可得降级省略键（F54 口径）——交付不因观测面败
-        with self._store.uow():
-            fresh = self._store.get_task(tid)
-            nd = dataclasses.replace(
-                fresh.delivery or DeliveryState(), status="delivered",
-                commit=sha, local_status="synced", error=None,
-                attempt=attempt, conflict_files=None,
-                delivered_at_ms=now)
-            if base is not None:
-                nd = dataclasses.replace(nd, base=base)
-            if ahead is not None:
-                nd = dataclasses.replace(nd, origin_ahead=ahead)
-            task = task_transition(fresh, "merged", now_ms=now)
-            task = reset_fail_streak(task, now_ms=now)
-            task = task_transition(task, "closed", now_ms=now + 1)
-            task = dataclasses.replace(task, delivery=nd, commit=sha)
-            self._store.upsert_task(task)
-            self._autocancel_timers(tid, "closed", now + 1)  # Req: F145
-            detail = {"commit": sha}
-            if task.rebased_from:
-                detail["rebased_from"] = task.rebased_from
-            self._store.append_event(self._ev(
-                now, "gate", "merged", tid, detail))
-            self._store.append_event(
-                self._ev(now + 1, "gate", "closed", tid))
-            if self._msg is not None:
-                for ts_ms, kind, to_sid, text in (
-                        (now, "result", task.dispatcher_sid,
-                         f"任务 {tid} merged @{sha[:7]} local=synced——沉淀: "
-                         "聚本任务 note/task page 走 knowledge ingest"),
-                        (now, "milestone", task.worker_sid,
-                         f"merged @{sha[:7]}——本地目标支已交付，环境已回收"),
-                        (now + 1, "result", task.dispatcher_sid,
-                         f"任务 {tid} 已 closed；commit={sha}")):
-                    if not to_sid:
-                        continue
-                    msgs.append(self._msg.record(
-                        ts_ms=ts_ms, from_sid="gate", to_sid=to_sid,
-                        task_id=tid, kind=kind, body=text,
-                        # Req: F144 键掺 kind＋时点：merged/closed 双 result 不
-                        # 撞键（撞键回读原行＝closed 通知被吞——覆盖矩阵破口）
-                        dedup_key=f"transition:{tid}:{kind}:{ts_ms}")[0])
+        task, msgs = finish_delivered_window(self._store, self._msg,  # Req: F451 窗体上移（delivered/synced 投影＋merged→closed 全链）
+                                             self._autocancel_timers, tid,
+                                             sha, base, attempt, ahead, now)
         for m in msgs:
             self._msg.dispatch(m.id)
         if self._msg is not None:
@@ -948,15 +817,8 @@ class GateDeliveryService(GateVerifyService):
                 if d.status == "failed":
                     if t.state == "done":  # 崩窗：failed 落账而 blocked 未达
                         now = self._now()
-                        with self._store.uow():
-                            fresh = self._store.get_task(t.id)
-                            if fresh.state == "done":
-                                self._store.upsert_task(task_transition(
-                                    fresh, "blocked", delivery_failure=True,
-                                    now_ms=now))
-                                self._store.append_event(self._ev(
-                                    now, "gate", "delivery_failed_recovery",
-                                    t.id))
+                        recover_failed_window(self._store, t.id,
+                                              now)  # Req: F451 窗体上移
                     continue  # 终局：恢复面绝不重试
                 if d.mode != "managed":
                     continue  # external 驻留/已交付＝确认面权威，直通

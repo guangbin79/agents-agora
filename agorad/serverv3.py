@@ -36,8 +36,8 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from agorad.application.use_cases import (
-    append_event_now,  # Req: F450 事务编排归 application
+from agorad.application.use_cases import (  # Req: F450/F451 事务编排归 application
+    append_event_now,
     record_noop_question,
 )
 from agorad.authsvc import ROOT_SID, AuthService  # F268 sid 形态校验/钉死位单源
@@ -635,7 +635,8 @@ class _V3Handler(BaseHTTPRequestHandler):
                     # 自带形，两代同构）
                     n = stack.tasks._cancel_one(
                         tid, sid, f"noop_confirmed:{first[:120]}")
-                    append_event_now(stack, sid, "cancelled", tid,
+                    append_event_now(stack.repo, stack.clock, sid,
+                                     "cancelled", tid,
                                      {"note": f"noop_confirmed cancelled={n}"})
                     return {"message": msg.id, "auto_cancelled": True,
                             "reason": "noop_confirmed"}
@@ -666,8 +667,8 @@ class _V3Handler(BaseHTTPRequestHandler):
                 + "\n".join(f"· {f['code']}: {f['fragment']} —— {f['hint']}"
                             for f in reasons)
                 + "\n修正后重报")
-        append_event_now(stack, sid, "verify_precheck_reject", row.id,
-                         {"note": note})
+        append_event_now(stack.repo, stack.clock, sid,
+                         "verify_precheck_reject", row.id, {"note": note})
         msg = stack.messaging.post("agorad", row.worker_sid, row.id,
                                    "verify_reject", text)
         return {"message": msg.id, "precheck_rejected": True,
@@ -916,14 +917,15 @@ class _V3Handler(BaseHTTPRequestHandler):
 
     def _audit(self, actor, event, task, note):
         try:  # F54 尽力而为口径原样保留：窗内失败吞异常（F450 编排归 application）
-            append_event_now(self.stack, actor, event, task,
-                             {"note": note} if note else None)
+            append_event_now(self.stack.repo, self.stack.clock, actor,
+                             event, task, {"note": note} if note else None)
         except Exception:
             pass  # 审计尽力而为（F54 口径）
 
     def _deny(self, sid, role, tool, tid):
         """越权 403（两面共用；审计行同形）。"""
-        append_event_now(self.stack, sid, "auth_denied", tid,
+        append_event_now(self.stack.repo, self.stack.clock, sid,
+                         "auth_denied", tid,
                          {"tool": tool, "note": f"role={role}"})
         raise ContractError("forbidden", f"{tool} 拒绝（role={role}）")
 

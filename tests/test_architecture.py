@@ -82,43 +82,53 @@ class TestLayering(unittest.TestCase):
     def test_v3_domain_stdlib_only(self):  # Req: F164——domain 层仅 stdlib
         assert_only("agorad/domain.py")
 
-    def test_v3_messaging_layer(self):  # Req: F134——messaging 仅 stdlib＋domain＋mail（F207 终态邮件人话渲染纯函数复用；OC/仓库/导出经 Protocol 注入，不 import access/gitstore）
+    def test_v3_messaging_layer(self):  # Req: F134——messaging 仅 stdlib＋domain＋mail＋application（F207 终态邮件人话渲染纯函数复用；OC/仓库/导出经 Protocol 注入，不 import access/gitstore；Req: F451 事务编排用例入册）
         assert_only("agorad/messaging.py",
-                    may_import=["agorad.domain", "agorad.mail"])
+                    may_import=["agorad.domain", "agorad.mail",
+                                "agorad.application"])
 
-    def test_v3_mail_layer(self):  # Req: F207——邮件面 v3 新家仅 stdlib＋domain（send_email 外呼＋F171 人话渲染纯函数；禁 import v2 core 面——已删，邮件功能不静默消失，分层守卫锁死）
-        assert_only("agorad/mail.py", may_import=["agorad.domain"])
+    def test_v3_mail_layer(self):  # Req: F207——邮件面 v3 新家仅 stdlib＋domain＋application（send_email 外呼＋F171 人话渲染纯函数；禁 import v2 core 面——已删，邮件功能不静默消失，分层守卫锁死；Req: F451 审计窗用例入册）
+        assert_only("agorad/mail.py",
+                    may_import=["agorad.domain", "agorad.application"])
 
     def test_v3_verify_hygiene_layer(self):  # Req: F212——F99/F123 检查器 v3 新家仅 stdlib（禁 import v2 core 面——已删，v3 栈不随删除断链，分层守卫锁死）
         assert_only("agorad/verify_hygiene.py")
 
     def test_v3_tasksvc_layer(self):  # Req: F135——task 服务仅 stdlib＋domain＋contracts（仓库/gitx/oc/Notifier 全 Protocol 注入，不 import access/storage；SQL 圈禁由 test_sql_confined_to_storage 自动覆盖）
         assert_only("agorad/tasksvc.py",
-                    may_import=["agorad.domain", "agorad.contracts"])
+                    may_import=["agorad.domain", "agorad.contracts",
+                                "agorad.application"])  # Req: F451 事务编排用例入册
 
     def test_v3_timersvc_layer(self):  # Req: F145——timer 服务仅 stdlib＋domain＋contracts（仓库/Notifier 全 Protocol 注入，不 import access/storage；SQL 圈禁由 test_sql_confined_to_storage 自动覆盖）
         assert_only("agorad/timersvc.py",
-                    may_import=["agorad.domain", "agorad.contracts"])
+                    may_import=["agorad.domain", "agorad.contracts",
+                                "agorad.application"])  # Req: F451 事务编排用例入册
 
     def test_v3_approvalsvc_layer(self):  # Req: F210——approval 服务仅 stdlib＋domain＋contracts（仓库/Notifier 全 Protocol 注入，不 import access/storage；SQL 圈禁由 test_sql_confined_to_storage 自动覆盖）
         assert_only("agorad/approvalsvc.py",
-                    may_import=["agorad.domain", "agorad.contracts"])
+                    may_import=["agorad.domain", "agorad.contracts",
+                                "agorad.application"])  # Req: F451 事务编排用例入册
 
     def test_v3_gateverify_layer(self):  # Req: F136——verify/review 门执行体仅 stdlib＋domain＋contracts（仓库/gitx/runner/锚/产物/Notifier/streak 全 Protocol 注入，不 import access/storage；SQL 圈禁由 test_sql_confined_to_storage 自动覆盖）
         assert_only("agorad/gateverify.py",
-                    may_import=["agorad.domain", "agorad.contracts"])
+                    may_import=["agorad.domain", "agorad.contracts",
+                                "agorad.application"])  # Req: F451 事务编排用例入册
 
     def test_v3_gatedelivery_layer(self):  # Req: F137——交付执行体仅 stdlib＋domain＋contracts＋gateverify 基类（gitx 交付面/交付锁/名册全 Protocol 注入，不 import access/storage；SQL 圈禁由 test_sql_confined_to_storage 自动覆盖）
         assert_only("agorad/gatedelivery.py",
                     may_import=["agorad.domain", "agorad.contracts",
-                                "agorad.gateverify"])
+                                "agorad.gateverify",
+                                "agorad.application"])  # Req: F451 事务编排用例入册
 
     def test_v3_authsvc_layer(self):  # Req: F138——auth 服务仅 stdlib＋domain＋contracts（仓库/oc 探测全 Protocol 注入，不 import access/storage；SQL 圈禁由 test_sql_confined_to_storage 自动覆盖）
         assert_only("agorad/authsvc.py",
-                    may_import=["agorad.domain", "agorad.contracts"])
+                    may_import=["agorad.domain", "agorad.contracts",
+                                "agorad.application"])  # Req: F451 事务编排用例入册
 
     def test_v3_healthsvc_layer(self):  # Req: F138——health 服务仅 stdlib＋domain（仓库/oc/gitx/Notifier/recover 钩全 Protocol 注入，不 import access/storage；SQL 圈禁由 test_sql_confined_to_storage 自动覆盖）
-        assert_only("agorad/healthsvc.py", may_import=["agorad.domain"])
+        assert_only("agorad/healthsvc.py",
+                    may_import=["agorad.domain",
+                                "agorad.application"])  # Req: F451 事务编排用例入册
 
     def test_v3_cutover_layer(self):  # Req: F140/F218——切换/导出共用面仅 stdlib（派生件格式/原子写/互换原语；git 侧动词归 gitcutover）
         assert_only("agorad/cutover.py", may_import=[])
@@ -138,7 +148,8 @@ class TestLayering(unittest.TestCase):
                                 "agorad.approvalsvc", "agorad.gitstore",
                                 "agorad.mail",
                                 "agorad.verify_hygiene",
-                                "agorad.ledger_view"])  # Req: F212 搬家新家入册；Req: F215 视图装配入册
+                                "agorad.ledger_view",
+                                "agorad.application"])  # Req: F212 搬家新家入册；Req: F215 视图装配入册；Req: F451 用例入册
 
     def test_v3_serverv3_layer(self):  # Req: F142——v3 传输层仅 contracts/httpface/domain＋application 服务（不 import storage/access——存储经 V3Stack 注入；board/doctor/消息形状经 httpface 翻译）；SQL 圈禁由 test_sql_confined_to_storage 自动覆盖
         assert_only("agorad/serverv3.py",
@@ -149,9 +160,9 @@ class TestLayering(unittest.TestCase):
                                 "agorad.gatedelivery",
                                 "agorad.application"])  # Req: F450——事务编排用例入册（传输面零直开窗）
 
-    def test_v3_application_layer(self):  # Req: F450——application 层薄用例仅 stdlib＋domain（stack 经实参直传，禁 v4 OperationService/Protocol 注入形状）
-        assert_only("agorad/application/use_cases.py",
-                    may_import=["agorad.domain"])
+    def test_v3_application_layer(self):  # Req: F450/F451——application 层薄用例仅 stdlib＋domain＋contracts（stack/协作面经实参直传，禁 v4 OperationService/Protocol 注入形状；contracts＝用例内 ContractError/GuardConflict 契约异常收口面）
+        assert_pkg_imports("agorad/application",
+                            allowed_local=["agorad.domain", "agorad.contracts"])
 
     def test_no_uow_in_transport_faces(self):  # Req: F450——传输/分发面零直开窗：serverv3＋transport＋api 源码零 .uow(（事务编排归 application 层用例）
         faces = [ROOT / "agorad" / "serverv3.py"]
@@ -166,21 +177,19 @@ class TestLayering(unittest.TestCase):
             "传输/分发面禁 .uow( 直开窗（收口 application 层，Req: F450）:\n"
             + "\n".join(hits))
 
-    def test_uow_new_windows_only_in_application(self):  # Req: F450——UoW 开窗唯一允许新增的层＝application（gitstore 内部自用豁免；服务层存量不在本单面不断言——*svc.py 五件＋门执行体 gateverify/gatedelivery（无 svc 后缀随行冻结）；compose/mail/messaging 存量冻结沿旧）
-        frozen = {"gitstore.py", "compose.py", "mail.py", "messaging.py",
-                  "gateverify.py", "gatedelivery.py"}
+    def test_uow_windows_only_gitstore_and_application(self):  # Req: F451——守卫收严为终态：\.uow( 全 agorad 仅 gitstore.py（整文件豁免——内含字符串字面量＋迁入的写锁管道 _LockedUow/SerialRepo）与 agorad/application/（服务层 114 窗全部上移，存量冻结集退役）
         hits = []
         for py in sorted((ROOT / "agorad").rglob("*.py")):
             if ".uow(" not in py.read_text(encoding="utf-8"):
                 continue
             rel = str(py.relative_to(ROOT / "agorad"))
-            if (py.name.endswith("svc.py") or py.name in frozen
-                    or rel.startswith("application/")):
+            if rel == "gitstore.py" or rel.startswith("application/"):
                 continue
             hits.append(rel)
         self.assertEqual(
             hits, [],
-            ".uow( 开窗新增只许落 agorad/application/（F450）:\n" + "\n".join(hits))
+            ".uow( 开窗全 agorad 仅许 gitstore.py＋agorad/application/（F451 终态）:\n"
+            + "\n".join(hits))
 
     def test_entry_script_layer(self):  # Req: F140——无扩展名入口 ./agora 显式入册（勿按扩展名漏盘）：仅 stdlib＋agorad.cutover（延迟导入，HTTP 谓词零 agorad 依赖）
         assert_only("agora", may_import=["agorad.cutover"])

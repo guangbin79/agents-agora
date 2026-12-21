@@ -44,6 +44,10 @@ import secrets
 import time
 import typing
 
+from agorad.application.timersvc_cases import (cancel_window, create_window,  # Req: F451 窗上移
+                                               fired_window, fire_window,
+                                               reconcile_one)
+from agorad.application.use_cases import append_event_now
 from agorad.contracts import ContractError
 from agorad.domain import (Event, Task, Timer, TimerState, epoch_ms,
                            timer_transition, FROZEN_TASK_STATES,
@@ -151,39 +155,11 @@ class TimerService:
         timer = Timer(id=tid, task_id=task.id, target_role=params["target"],
                       due_ms=due, state=TimerState.PENDING, created_ms=now,
                       body=body or "", created_by=actor_sid, client_key=key)
-        with self._store.uow():
-            # 评审环 R2：终态闸（终态自动取消只在迁移时点执行——事后建的
-            # timer 无人再取消，永久滞留 overdue/向死任务发消息）＋uow 内
-            # 复读任务行防「读后任务恰终态」竞窗
-            live = self._store.get_task(task.id)
-            if live is None or live.state in TASK_TERMINAL:
-                raise ContractError(
-                    "conflict",
-                    f"{task.id}: 任务已终态（{live.state if live else '?'}"
-                    "）——终态任务不再受理 timer")
-            # 评审环 B2/A1：幂等命中先于上限判定（16 满时同键同载荷重试仍
-            # 返原 timer）；三项检查＋插入同一 uow（全局写锁下 read-decide-
-            # write 原子——并发同键重试不双入账、上限不被击穿）
-            if key is not None:
-                hit = self._store.timer_for_key(task.id, key)
-                if hit is not None:
-                    if not self._same_payload(hit, params):
-                        raise ContractError(
-                            "conflict",
-                            f"client_key {key!r} 已用于本任务他 timer"
-                            f"（{hit.id}）且载荷不同——同键载荷须一致")
-                    return self._row(hit)  # 幂等命中：零新行/零事件
-            pending = sum(1 for x in self._store.timers_for_task(task.id)
-                          if x.state is TimerState.PENDING)
-            if pending >= self._max_pending:
-                raise ContractError(
-                    "conflict",
-                    f"{task.id}: pending timer {pending}>={self._max_pending}"
-                    "——先取消或等触发")
-            self._store.append_event(self._ev(
-                now, actor_sid, EV_CREATED, task.id,
-                {"timer": tid, "target": params["target"], "due_ms": due}))
-            self._store.upsert_timer(timer)
+        hit = create_window(self._store, self._max_pending,  # Req: F451 窗体上移：三项检查＋插入同一 uow（read-decide-write 原子）
+                            self._same_payload, self._row, timer, params,
+                            key, now, actor_sid, EV_CREATED)
+        if hit is not None:
+            return hit  # 幂等命中：零新行/零事件
         return self._row(timer)
 
     def _same_payload(self, existing, params):
@@ -232,21 +208,10 @@ class TimerService:
         if timer.state is TimerState.CANCELLED:  # 幂等：取消态回 ok
             return self._row(timer)
         now = self._clock()
-        with self._store.uow():
-            fresh = self._store.get_timer(timer_id)  # read-decide-write
-            if fresh is None or fresh.state is not TimerState.PENDING:
-                if fresh is not None and fresh.state is TimerState.CANCELLED:
-                    return self._row(fresh)
-                raise ContractError(  # 竞态窗：firing/fired 不伪造取消
-                    "conflict",
-                    f"timer {timer_id} 已 "
-                    f"{(fresh.state if fresh else timer.state).value}"
-                    "——不伪造取消")
-            self._store.upsert_timer(
-                timer_transition(fresh, TimerState.CANCELLED, now_ms=now))
-            self._store.append_event(self._ev(
-                now, actor_sid, EV_CANCELLED, fresh.task_id,
-                {"timer": timer_id}))
+        hit = cancel_window(self._store, self._row, timer, timer_id, now,
+                            actor_sid, EV_CANCELLED)  # Req: F451 窗体上移
+        if hit is not None:
+            return hit
         return {"timer": timer_id, "due_ms": timer.due_ms,
                 "status": TimerState.CANCELLED.value}
 
@@ -293,15 +258,7 @@ class TimerService:
         for tm in self._store.timers_by_status(TimerState.FIRING.value):
             has_msg = self._store.message_for_timer(tm.id) is not None
             to = (TimerState.FIRED if has_msg else TimerState.PENDING)
-            with self._store.uow():
-                fresh = self._store.get_timer(tm.id)  # read-decide-write
-                if fresh is None or fresh.state is not TimerState.FIRING:
-                    continue
-                self._store.upsert_timer(
-                    timer_transition(fresh, to, now_ms=now))
-                self._store.append_event(self._ev(
-                    now, "agorad", EV_RECONCILED, fresh.task_id,
-                    {"timer": fresh.id, "action": to.value}))
+            reconcile_one(self._store, now, tm, to, EV_RECONCILED)  # Req: F451
 
     def next_wait_seconds(self, default=DEFAULT_INTERVAL_S):
         """扫描线程醒点：min(默认节奏, 距最近 pending due)——next due 提前
@@ -328,28 +285,13 @@ class TimerService:
                 return False
             to_sid = task.dispatcher_sid
         self._fire_fp("timer_fire", "before", timer=tm.id)  # 崩窗1：firing 前
-        msg = None
-        with self._store.uow():  # pending→firing＋message＋receipt＋event 同事务
-            fresh = self._store.get_timer(tm.id)
-            if fresh is None or fresh.state is not TimerState.PENDING:
-                return False  # 竞态：已被取消/触发——幂等让位
-            self._store.upsert_timer(
-                timer_transition(fresh, TimerState.FIRING, now_ms=now))
-            msg, _ = self._msg.record(
-                ts_ms=now, from_sid="agorad", to_sid=to_sid,
-                task_id=tm.task_id, kind="timer",
-                body=self._compose_body(fresh), dedup_key=fresh.id,
-                timer_id=fresh.id)
-            self._store.append_event(self._ev(
-                now, "agorad", EV_FIRED, tm.task_id,
-                {"timer": tm.id, "to": to_sid}))
+        msg = fire_window(self._store, self._msg, self._compose_body, tm,
+                          to_sid, now, EV_FIRED)  # Req: F451 窗体上移
+        if msg is None:
+            return False  # 竞态：已被取消/触发——幂等让位
         self._fire_fp("timer_firing", "after", timer=tm.id)  # 崩窗2：提交后
         self._msg.dispatch(msg.id)  # 提交后 Outbox 在线注入（at-least-once）
-        with self._store.uow():  # 崩窗3 后半：在线结果落账独立窗
-            fresh = self._store.get_timer(tm.id)
-            if fresh is not None and fresh.state is TimerState.FIRING:
-                self._store.upsert_timer(timer_transition(
-                    fresh, TimerState.FIRED, now_ms=self._clock()))
+        fired_window(self._store, self._clock, tm)  # Req: F451 独立窗原样
         self._fire_fp("timer_fire", "after", timer=tm.id)
         return True
 
@@ -420,10 +362,8 @@ class TimerService:
                      detail=detail)
 
     def _deny(self, actor_sid, role, tool, task_id, why):
-        with self._store.uow():  # 越权审计（断言2）
-            self._store.append_event(self._ev(
-                self._clock(), actor_sid, EV_DENIED, task_id,
-                {"tool": tool, "note": f"role={role}"}))
+        append_event_now(self._store, self._clock, actor_sid, EV_DENIED,
+                         task_id, {"tool": tool, "note": f"role={role}"})  # Req: F451
         raise ContractError("forbidden", f"{tool} 拒绝：{why}")
 
     def _fire_fp(self, name, phase, **context):

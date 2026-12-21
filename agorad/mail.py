@@ -16,7 +16,8 @@ import subprocess
 import time
 from pathlib import Path
 
-from agorad.domain import Event, epoch_ms
+from agorad.application.use_cases import append_event_now  # Req: F451 审计窗上移
+from agorad.domain import epoch_ms
 
 MAIL_WORD = {"merged": "已合并", "closed": "已收口",   # Req: F171 终态状态词
              "blocked": "受阻", "cancelled": "已取消"}
@@ -57,10 +58,8 @@ def send_email(home, repo, tid, body_text, runner=None):
         detail = {"to": to,
                   "error": str(getattr(e, "stderr", None) or e)[:200]}
     try:
-        with repo.uow():
-            repo.append_event(Event(
-                seq=0, ts_ms=epoch_ms(time.time()), actor="health",
-                event=event, task=tid, detail=detail))
+        append_event_now(repo, lambda: epoch_ms(time.time()), "health",
+                         event, tid, detail)
     except Exception:
         pass  # 审计尽力而为（F54 口径）：外呼结果已定，败不重试不抛
     return event == "email_sent"

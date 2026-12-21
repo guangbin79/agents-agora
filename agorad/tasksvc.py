@@ -31,11 +31,29 @@ import sys
 import time
 import typing
 
+from agorad.application.tasksvc_cases import (GuardConflict,  # Req: F451 窗上移
+                                              bump_window,
+                                              cancel_skip_confirmed_window,
+                                              create_window,
+                                              deliver_fail_window,
+                                              deliver_ok_window,
+                                              dispatch_window,
+                                              queue_cancel_window,
+                                              reject_window,
+                                              reverify_window,
+                                              settle_cancel_window,
+                                              touch_seen_flush_window,
+                                              touch_seen_read_window,
+                                              transition_window,
+                                              update_verify_window,
+                                              wait_clear_window,
+                                              wait_resolve_window,
+                                              wait_set_window)
+from agorad.application.use_cases import append_event_now
 from agorad.contracts import ContractError
 from agorad.domain import (BaseProbe, Credential, DeliveryState, Event,
                            InvalidTransition,
-                           Task, VerifySpec, bump_fail_streak, epoch_ms,
-                           reset_fail_streak, task_transition,
+                           Task, VerifySpec, epoch_ms,
                            dispatch_secret_key, ACTIVE_TASK_STATES,
                            FROZEN_TASK_STATES, STALE_AFTER_MS,
                            TERMINAL_MAIL_STATES, WAIT_DONE_STATES)
@@ -189,10 +207,6 @@ class Notifier(typing.Protocol):
                dedup_key=None): ...
     def dispatch(self, mid, *, escalate_kind=None) -> bool: ...
     def mail_transition(self, tid, to, text, task): ...
-
-
-class _GuardConflict(ContractError):
-    """dispatch UoW 内卫兵拒（身份/复核）——回滚后补审计行再抛。"""
 
 
 def _req_seed(project_dir):
@@ -425,15 +439,8 @@ class TaskService:
                     verify_base_exempt=bool(verify_base_exempt),
                     review_cmd=review_cmd, verify=verify, delivery=delivery)
         registered = verify_cmd is not None
-        with self._store.uow():
-            self._store.upsert_task(task)
-            self._store.append_event(self._ev(now, actor_sid, EV_CREATED, tid))
-            if fallback_note:
-                self._store.append_event(self._ev(
-                    now, actor_sid, "target_branch_fallback", tid,
-                    {"note": fallback_note}))
-            if registered:  # 原子登记审计行照落
-                self._store.append_event(self._ev(now, actor_sid, EV_VERIFY, tid))
+        create_window(self._store, task, tid, actor_sid, now, fallback_note,  # Req: F451 窗体上移（任务行＋created＋fallback/登记审计同 uow）
+                      registered, EV_CREATED, EV_VERIFY)
         return tid
 
     # ---- F3 派发 ----
@@ -686,53 +693,12 @@ class TaskService:
         try:
             self._write_credential(tid, token)  # 先落盘（败＝零残局；Req: F152
             # ＝per-dispatch 唯一键位，旧活牌本尊文件零覆写）
-            with self._store.uow():
-                fresh = self._store.get_task(tid)  # 身份卫兵（read-decide-write）
-                if (fresh.state not in ("todo", "blocked", "running")
-                        or (fresh.state == "running" and t.state != "running")
-                        or fresh.worker_sid != t.worker_sid):
-                    # running 仅当预检也判过 running（stalled 边）才放行——
-                    # todo/blocked 预检后窗内漂移到 running＝他车道接管（TOCTOU）
-                    raise _GuardConflict(
-                        "conflict", f"{tid}: running 不可重派（session_replaced）")
-                if fresh.chain_depth >= self._max_depth:  # 守卫内复核（B7）
-                    raise _GuardConflict(
-                        "conflict", f"{tid}: chain_depth>={self._max_depth}")
-                pool = fresh.root_sid or fresh.dispatcher_sid
-                active = sum(1 for x in self._store.tasks_all()
-                             if x.id != tid and x.state in _ACTIVE
-                             and (x.root_sid or x.dispatcher_sid) == pool)
-                if active >= self._quota:
-                    raise _GuardConflict(
-                        "conflict",
-                        f"{tid}: quota[{pool}]: 活动任务 {active}>={self._quota}")
-                if t.worker_sid:  # 重派废旧牌（v2 _revoke_worker 语义：防双绑）
-                    self._store.delete_credential(t.worker_sid)
-                self._store.put_credential(Credential(
-                    sid=wsid, token=token, task_id=tid, created_ms=now))
-                task = task_transition(fresh, "dispatched", now_ms=now)
-                task = dataclasses.replace(
-                    task, worker_sid=wsid, env_dir=env, env_base=env_base,
-                    worker_gen=gen,  # Req: F231 判死证据随派入行
-                    delivery=delivery if delivery is not None else fresh.delivery)
-                if probe_row is not None:  # Req: F305 探针缓存同 UoW
-                    task = dataclasses.replace(task, probe=probe_row)
-                self._store.upsert_task(self._merge_seen(task))
-                self._store.append_event(self._ev(
-                    now, actor_sid, EV_DISPATCHED, tid,
-                    {"worker": wsid, **({"note": stale_note}
-                                        if stale_note else {})}))
-                if report:  # 物化审计（ag-0d2daa）
-                    self._store.append_event(self._ev(
-                        now, actor_sid, "checkout_materialize", tid,
-                        {"note": report}))
-                if self._msg is not None:  # 凭据指针随迁移同事务落消息
-                    msg, _ = self._msg.record(
-                        ts_ms=now, from_sid=actor_sid, to_sid=wsid, task_id=tid,
-                        kind="credential",  # Req: F296 与重注入同形（信封门只放行 credential）
-                        body=f"[agora] credential {tid}\nfile: {cred_path}",
-                        dedup_key=f"credential:{tid}:{wsid}")
-        except _GuardConflict as exc:  # 卫兵拒：补审计行（原报因保持）
+            msg = dispatch_window(self._store, self._msg, self._merge_seen,  # Req: F451 窗体上移（身份卫兵＋配额复核＋迁移落账＋凭据消息同窗）
+                                  self._max_depth, self._quota, tid, t, wsid,
+                                  token, now, env, env_base, gen, delivery,
+                                  probe_row, stale_note, report, actor_sid,
+                                  cred_path, EV_DISPATCHED)
+        except GuardConflict as exc:  # 卫兵拒：补审计行（原报因保持）
             self._clean_secret(tid, token)  # 牌已废（DB 行随回滚消失）——
             # 只清本次未用新 secret（Req: F152：本尊键位＝旧活牌在用）
             if new_env:
@@ -780,10 +746,9 @@ class TaskService:
             return BaseProbe(result="red", cmd=t.verify.cmd, base=env_base,
                              ran_at_ms=self._now())
         try:  # 不确定：只落审计行（F54 尽力而为，病不断派发）
-            with self._store.uow():
-                self._store.append_event(self._ev(
-                    self._now(), actor_sid, "dispatch_probe_uncertain", tid,
-                    {"note": str(tail)[:200]}))
+            append_event_now(self._store, self._now, actor_sid,
+                             "dispatch_probe_uncertain", tid,
+                             {"note": str(tail)[:200]})  # Req: F451
         except Exception:
             pass
         return None
@@ -813,21 +778,9 @@ class TaskService:
                             else (t.verify.timeout_source
                                   or ("task" if t.verify.timeout_s is not None
                                       else "default"))))
-        msg = None
-        with self._store.uow():
-            fresh = self._store.get_task(tid)
-            task = self._merge_seen(dataclasses.replace(
-                fresh, verify=verify, updated_ms=now))
-            self._store.upsert_task(task)
-            self._store.append_event(self._ev(now, actor_sid, EV_VERIFY, tid))
-            if self._msg is not None and task.worker_sid:
-                # dedup 键掺登记后 updated_ms：transport 同次登记重试去重，
-                # 二次登记（改命令）照推
-                msg, _ = self._msg.record(
-                    ts_ms=now, from_sid=actor_sid, to_sid=task.worker_sid,
-                    task_id=tid, kind="process",
-                    body=f"[agora] verify 已登记: {cmd}",
-                    dedup_key=f"verify_registered:{tid}:{task.updated_ms}")
+        msg = update_verify_window(self._store, self._msg, self._merge_seen,  # Req: F451 窗体上移（verify 登记＋审计＋worker 通知同窗）
+                                   tid, verify, now, actor_sid, cmd,
+                                   EV_VERIFY)
         if msg is not None:
             self._msg.dispatch(msg.id)
         return {"ok": True}
@@ -841,32 +794,19 @@ class TaskService:
         if t.state == "cancelled" and previous.startswith("dependency_failed"):
             # 自动停链不是成功跳过；显式再 cancel 一次＝确认有意跳过（二次确认）
             now, msg = self._now(), None
-            with self._store.uow():
-                fresh = self._store.get_task(tid)
-                task = self._merge_seen(dataclasses.replace(
-                    fresh, cancel_reason=f"dispatcher_confirmed:{previous}",
-                    updated_ms=now))
-                self._store.upsert_task(task)
-                self._store.append_event(self._ev(
-                    now, actor_sid, EV_CANCELLED, tid,
-                    {"note": f"dependency_skip_confirmed:{previous}"}))
-                if self._msg is not None and task.dispatcher_sid:
-                    msg, _ = self._msg.record(
-                        ts_ms=now, from_sid=actor_sid,
-                        to_sid=task.dispatcher_sid, task_id=tid, kind="result",
-                        body=f"任务 {tid} 已由 {actor_sid} 确认为有意跳过；"
-                             f"原原因 {previous}",
-                        dedup_key=f"skip_confirmed:{tid}:{now}")
+            msg = cancel_skip_confirmed_window(self._store, self._msg,  # Req: F451 窗体上移（二次确认改写＋审计＋通知同窗）
+                                               self._merge_seen, tid,
+                                               actor_sid, previous, now,
+                                               EV_CANCELLED)
             if msg is not None:
                 self._msg.dispatch(msg.id)
             return {"cancelled": 0, "reason": "dependency_skip_confirmed"}
         busy, probe_failed = self._worker_busy(t)  # Req: F28 防误杀
         if busy and not force:
             # worker 深潜中，抢先取消会连尾巴提交一起带走（判例链三例误杀）
-            with self._store.uow():
-                self._store.append_event(self._ev(
-                    self._now(), actor_sid, EV_CANCEL_BUSY, tid,
-                    {"note": "busy"}))
+            append_event_now(self._store, self._now, actor_sid,
+                             EV_CANCEL_BUSY, tid,
+                             {"note": "busy"})  # Req: F451 审计窗上移
             return {"cancelled": 0, "reason": "worker_busy",
                     "hint": "worker 会话回合进行中——确认强杀请携 force:true 重试"}
         n = self._cancel_one(tid, actor_sid, reason)
@@ -883,10 +823,8 @@ class TaskService:
             note += " forced"  # F28：强杀审计注明
         elif probe_failed:
             note += " probe_failed"  # F28：fail-open 放行留痕
-        with self._store.uow():
-            self._store.append_event(self._ev(
-                self._now(), actor_sid, EV_CANCELLED, tid,
-                {"note": note}))
+        append_event_now(self._store, self._now, actor_sid, EV_CANCELLED,
+                         tid, {"note": note})  # Req: F451 审计窗上移
         if queued:
             return {"cancelled": n, "reason": "queued"}
         return {"cancelled": n}
@@ -924,15 +862,8 @@ class TaskService:
         return total
 
     def _queue_cancel(self, tid, reason):
-        now = self._now()
-        with self._store.uow():
-            fresh = self._store.get_task(tid)
-            if fresh is None or fresh.state != "done" or not fresh.gate.in_gate:
-                return  # 竞态窗：已被门尾结算/易主——幂等不重复
-            gate = dataclasses.replace(fresh.gate, pending_cancel=True,
-                                       pending_cancel_reason=reason)
-            self._store.upsert_task(self._merge_seen(dataclasses.replace(
-                fresh, gate=gate, updated_ms=now)))
+        queue_cancel_window(self._store, self._merge_seen, tid, reason,
+                            self._now())  # Req: F451 窗体上移
 
     def _settle_cancel(self, tid, sid, reason) -> bool:
         """单任务结算：非 done 走矩阵；驻留 done（in_gate=False）直结（F36 R2
@@ -943,52 +874,12 @@ class TaskService:
         # Req: F270 cancelled 零终态邮件（F241 口径），note 仅入会话行
         note = (f"任务 {tid} 已取消（actor={sid}）"
                 + (f"；原因 {reason}" if reason else ""))
-        with self._store.uow():
-            fresh = self._store.get_task(tid)
-            if fresh is None or fresh.state in _FROZEN:
-                return False  # 竞态：已被他方结算——幂等
-            if fresh.state == "done":
-                if fresh.gate.in_gate:
-                    # 竞态：刚进门——身处本 UoW 内联排队（uow 不可嵌套），
-                    # 门尾消费语义（F-4）不变
-                    gate = dataclasses.replace(
-                        fresh.gate, pending_cancel=True,
-                        pending_cancel_reason=reason)
-                    self._store.upsert_task(self._merge_seen(dataclasses.replace(
-                        fresh, gate=gate, updated_ms=now)))
-                    return False
-                task = dataclasses.replace(fresh, state="cancelled",
-                                           updated_ms=now)
-            else:
-                task = task_transition(fresh, "cancelled", now_ms=now)
-            if reason is not None:
-                task = dataclasses.replace(task, cancel_reason=reason)
-            task = self._merge_seen(task)
-            self._store.upsert_task(task)
-            # Req: F213 差分收官：cancelled 审计行＝调用方单写（task_cancel
-            # 外层 note 事件/门尾 noop_confirmed/dependency_stopped 各自落
-            # 审计——v2 _cancel_one 同构不自带事件，settle 自写会双行）
-            self._cancel_task_timers(tid, "cancelled", now)  # Req: F145
-            revoke = None
-            if task.worker_sid:
-                revoke = self._store.get_credential(task.worker_sid)
-                self._store.delete_credential(task.worker_sid)
-                # Req: F212 (F200) worker 通知（from=派发方 down 边，v2 同源）：
-                # 撤牌先于消息但同事务——崩溃重放由幂等守卫（fresh frozen
-                # 免重结算）＋dedup 键双保险，不重复通知
-                if self._msg is not None:
-                    wmsg, _ = self._msg.record(
-                        ts_ms=now, from_sid=task.dispatcher_sid or sid,
-                        to_sid=task.worker_sid, task_id=tid, kind="cancel",
-                        body=f"task {tid} cancelled by {sid}",
-                        dedup_key=f"cancel_notify:{tid}")
-                    msgs.append(wmsg)
-                if self._msg is not None and task.dispatcher_sid:
-                    dmsg, _ = self._msg.record(
-                        ts_ms=now, from_sid=sid,
-                        to_sid=task.dispatcher_sid, task_id=tid, kind="result",
-                        body=note, dedup_key=f"transition:{tid}:cancelled")
-                    msgs.append(dmsg)
+        got = settle_cancel_window(self._store, self._msg, self._merge_seen,  # Req: F451 窗体上移（非 done 走矩阵/驻留 done 直结＋撤牌＋通知）
+                                   self._cancel_task_timers, tid, sid, reason,
+                                   now, note)
+        if got is None:
+            return False  # 竞态：已被他方结算——幂等
+        task, msgs, revoke = got
         for m in msgs:
             self._msg.dispatch(m.id)
         # 撤牌双删（DB 行外同清 secret 文件；Req: F152＝本尊＋既录键位）
@@ -1003,10 +894,9 @@ class TaskService:
         # 审计行同 _reclaim_env 观测面口径——病不断取消链）
         try:
             if task.commit and self._gitx.rescue_ref(task.project_dir, task.commit, tid):
-                with self._store.uow():
-                    self._store.append_event(self._ev(
-                        self._now(), sid, "rescue_ref", tid,
-                        {"note": f"refs/agora/rescue/{tid}={task.commit}"}))
+                append_event_now(self._store, self._now, sid, "rescue_ref",
+                                 tid,
+                                 {"note": f"refs/agora/rescue/{tid}={task.commit}"})  # Req: F451
         except Exception:
             pass  # 尽力而为（观测面病不断主流程——_reclaim_env 同口径）
         self._reclaim_env(tid, task.env_dir, sid, "tasksvc:settle_cancel")  # Req: ag-0e6ca3
@@ -1025,10 +915,9 @@ class TaskService:
                     reason = f"dependency_failed:{tid}"
                     self._cancel_one(x.id, "agorad", reason)
                     stopped.append(x.id)
-                    with self._store.uow():
-                        self._store.append_event(self._ev(
-                            self._now(), "gate", EV_DEPENDENCY_STOPPED, x.id,
-                            {"note": reason}))
+                    append_event_now(self._store, self._now, "gate",
+                                     EV_DEPENDENCY_STOPPED, x.id,
+                                     {"note": reason})  # Req: F451
                 pending.append(x.id)
         return stopped
 
@@ -1050,22 +939,10 @@ class TaskService:
         now, msg, task = self._now(), None, None
         self._get(tid)  # not_found 契约与其余入口一致（防 None 入 domain）
         try:
-            with self._store.uow():
-                fresh = self._store.get_task(tid)
-                task = self._merge_seen(task_transition(
-                    fresh, to, delivery_failure=delivery_failure, now_ms=now))
-                self._store.upsert_task(task)
-                self._store.append_event(self._ev(now, actor, to, tid))
-                self._cancel_task_timers(tid, to, now)  # Req: F145 终态自动取消
-                if (to in _TERMINAL_NOTIFY and self._msg is not None
-                        and task.dispatcher_sid):
-                    # dedup 键掺迁移后 updated_ms：同迁移重放（gate 重试/崩溃
-                    # 重排窗）同键去重不重推，跨轮迁移（blocked 循环）照推
-                    msg, _ = self._msg.record(
-                        ts_ms=now, from_sid=actor, to_sid=task.dispatcher_sid,
-                        task_id=tid, kind="result",
-                        body=body or f"任务 {tid} {to}",
-                        dedup_key=f"transition:{tid}:{to}:{task.updated_ms}")
+            task, msg = transition_window(self._store, self._msg,  # Req: F451 窗体上移（矩阵迁移＋审计＋终态自动取消＋result 同 UoW）
+                                          self._merge_seen,
+                                          self._cancel_task_timers, tid, to,
+                                          actor, delivery_failure, body, now)
         except InvalidTransition as e:
             self._reject(tid, actor, "conflict", str(e))
         if msg is not None:
@@ -1081,18 +958,8 @@ class TaskService:
         服务层落库＋终态消息）。"""
         now, msg = self._now(), None
         self._get(tid)  # not_found 契约一致（防 None 入 domain）
-        with self._store.uow():
-            fresh = self._store.get_task(tid)
-            task = self._merge_seen(bump_fail_streak(fresh, now_ms=now))
-            self._store.upsert_task(task)
-            if task.state == "blocked":
-                self._store.append_event(self._ev(now, actor, "blocked", tid))
-                if self._msg is not None and task.dispatcher_sid:
-                    msg, _ = self._msg.record(
-                        ts_ms=now, from_sid=actor,
-                        to_sid=task.dispatcher_sid, task_id=tid, kind="result",
-                        body=f"任务 {tid} blocked（质量连败 {task.fail_streak}）",
-                        dedup_key=f"transition:{tid}:blocked:{task.updated_ms}")
+        task, msg = bump_window(self._store, self._msg, self._merge_seen,  # Req: F451 窗体上移（连败 bump＋blocked 审计＋通知同窗）
+                                tid, actor, now, "blocked")
         if msg is not None:
             self._msg.dispatch(msg.id)
         if task.state == "blocked" and self._msg is not None:
@@ -1119,12 +986,8 @@ class TaskService:
                          "可登记（不改状态机）")
         now = self._now()
         if not wait_on:  # 空串/null＝清除（人工恢复）
-            with self._store.uow():
-                fresh = self._store.get_task(tid)
-                self._store.upsert_task(self._merge_seen(dataclasses.replace(
-                    fresh, waiting_on=None, updated_ms=now)))
-                self._store.append_event(self._ev(
-                    now, actor_sid, EV_WAIT_CLEARED, tid))
+            wait_clear_window(self._store, self._merge_seen, tid, now,
+                              actor_sid, EV_WAIT_CLEARED)  # Req: F451
             return {"ok": True, "waiting_on": None}
         if wait_on == tid:
             self._reject(tid, actor_sid, "invalid_argument",
@@ -1134,40 +997,15 @@ class TaskService:
             self._reject(tid, actor_sid, "not_found",
                          f"依赖任务 {wait_on} 不存在")
         if dep.state in _WAIT_DONE:
-            msgs = []
-            with self._store.uow():  # 事件＋双消息同事务
-                fresh = self._store.get_task(tid)
-                self._store.append_event(self._ev(
-                    now, actor_sid, EV_WAIT_RESOLVED, tid,
-                    {"dependency": wait_on,
-                     "note": f"dependency_state={dep.state}"}))
-                if self._msg is not None:
-                    verdict = ("成功——可继续执行"
-                               if dep.state in ("merged", "closed")
-                               else "未成功——需处置（按裁定继续或取消）")
-                    text = (f"受控等待解除：任务 {tid} 等待的依赖 {wait_on}"
-                            f" 已结束（{dep.state}，{verdict}）")
-                    if fresh.worker_sid:
-                        msgs.append(self._msg.record(
-                            ts_ms=now, from_sid=actor_sid,
-                            to_sid=fresh.worker_sid, task_id=tid,
-                            kind="process", body=text)[0])
-                    if fresh.dispatcher_sid:
-                        msgs.append(self._msg.record(
-                            ts_ms=now, from_sid=actor_sid,
-                            to_sid=fresh.dispatcher_sid, task_id=tid,
-                            kind="result", body=text)[0])
+            msgs = wait_resolve_window(self._store, self._msg, tid, wait_on,  # Req: F451 窗体上移（wait_resolved 审计＋双消息同事务）
+                                       dep, actor_sid, now, EV_WAIT_RESOLVED)
             for m in msgs:
                 self._msg.dispatch(m.id)
             return {"ok": True, "resolved": True,
                     "dependency_state": dep.state}
         self._wait_cycle(tid, wait_on, actor_sid)
-        with self._store.uow():
-            fresh = self._store.get_task(tid)
-            self._store.upsert_task(self._merge_seen(dataclasses.replace(
-                fresh, waiting_on=wait_on, updated_ms=now)))
-            self._store.append_event(self._ev(
-                now, actor_sid, EV_WAIT_SET, tid, {"dependency": wait_on}))
+        wait_set_window(self._store, self._merge_seen, tid, wait_on, now,
+                        actor_sid, EV_WAIT_SET)  # Req: F451 窗体上移
         return {"ok": True, "waiting_on": wait_on}
 
     def _wait_cycle(self, tid, wait_on, sid):
@@ -1209,19 +1047,8 @@ class TaskService:
             self._reject(tid, actor_sid, "conflict",
                          f"任务 {tid} done＋awaiting_external 外部交付驻留——"
                          "门体直通不重验；确认/失败走 task_deliver")
-        with self._store.uow():
-            self._store.append_event(self._ev(
-                self._now(), actor_sid, "reverify", tid))
-            # Req: F130 宽限兜底撤销：dispatcher 亲自动作＝owner 活着，计时与
-            # 兜底标记一并清零（后续 infra 驻留重新走完整宽限周期，服务不干预）
-            fresh = self._store.get_task(tid)
-            if fresh is not None:
-                self._store.upsert_task(dataclasses.replace(
-                    fresh,
-                    gate=dataclasses.replace(
-                        fresh.gate, verify_infra_grace=None,
-                        verify_infra_backstop=None),
-                    updated_ms=self._now()))
+        reverify_window(self._store, self._now, tid,
+                        actor_sid)  # Req: F451 窗体上移
         return {"ok": True, "requeued": True}
 
     def deliver(self, tid, actor_sid, role, outcome, commit, base=None,
@@ -1287,47 +1114,12 @@ class TaskService:
             " 重建或人工调和；不进门队列、不烧集成 verify")
 
     def _deliver_ok(self, tid, sid, d, commit, reason):
-        now, msgs = self._now(), []
-        with self._store.uow():
-            fresh = self._store.get_task(tid)
-            nd = dataclasses.replace(d, status="delivered",
-                                     local_status="not_required", error=None,
-                                     conflict_files=None)  # Req: F105 残值必清
-            # Req: F144 v2 external 确认不写 delivered_at（managed 专属）——
-            # conflict_files=None 显式在键归 httpface 写点规则
-            task = task_transition(fresh, "merged", now_ms=now)
-            task = reset_fail_streak(task, now_ms=now)
-            task = task_transition(task, "closed", now_ms=now + 1)
-            task = dataclasses.replace(task, delivery=nd, commit=commit)
-            task = self._merge_seen(task)
-            self._store.upsert_task(task)
-            self._store.append_event(self._ev(
-                now, sid, "merged", tid,
-                {"commit": commit, "note": "external_delivered"
-                 + (f"；reason={str(reason).strip()}" if str(reason).strip()
-                    else "")}))
-            self._store.append_event(self._ev(now + 1, sid, "closed", tid))
-            self._cancel_task_timers(tid, "closed", now)  # Req: F145（merged→
-            # closed 全链同 UoW——一次收口，幂等面由 pending 过滤承担）
-            revoke = None
-            if fresh.worker_sid:
-                revoke = self._store.get_credential(fresh.worker_sid)
-                self._store.delete_credential(fresh.worker_sid)
-            if self._msg is not None and task.dispatcher_sid:
-                # Req: F144 closed ts=merged+1ms（merged 窗通知可落窗内）；
-                # external deliver 不发 worker milestone＝v2 同款
-                for ts_ms, state, text in (
-                        (now, "merged", f"任务 {tid} merged @{commit[:7]} "
-                         "external delivered——外部派发方确认交付"
-                         "（local=not_required）"),
-                        (now + 1, "closed", f"任务 {tid} 已 closed；"
-                         f"commit={commit}")):
-                    msgs.append(self._msg.record(
-                        ts_ms=ts_ms, from_sid=sid,
-                        to_sid=task.dispatcher_sid, task_id=tid, kind="result",
-                        body=text,
-                        dedup_key=f"transition:{tid}:{state}:"
-                        f"{task.updated_ms}")[0])
+        now = self._now()
+        task, msgs, revoke = deliver_ok_window(self._store, self._msg,  # Req: F451 窗体上移（delivered 全链 merged→closed＋撤牌＋通知同窗）
+                                               self._merge_seen,
+                                               self._cancel_task_timers,
+                                               tid, sid, d, commit, reason,
+                                               now)
         for m in msgs:
             self._msg.dispatch(m.id)
         if self._msg is not None:
@@ -1346,25 +1138,10 @@ class TaskService:
         return {"ok": True, "outcome": "delivered"}
 
     def _deliver_fail(self, tid, sid, d, error, reason=""):
-        now, msg = self._now(), None
-        with self._store.uow():
-            fresh = self._store.get_task(tid)
-            nd = dataclasses.replace(d, status="failed", error=error,
-                                     conflict_files=None)  # Req: F105 残值必清
-            task = task_transition(fresh, "blocked", delivery_failure=True,
-                                   now_ms=now)  # F98 交付失败专用边
-            task = self._merge_seen(dataclasses.replace(task, delivery=nd))
-            self._store.upsert_task(task)
-            self._store.append_event(self._ev(
-                now, sid, "delivery_failed", tid,
-                {"error": error, "note": str(reason)[:200]}))
-            if self._msg is not None and task.dispatcher_sid:
-                msg, _ = self._msg.record(
-                    ts_ms=now, from_sid=sid, to_sid=task.dispatcher_sid,
-                    task_id=tid, kind="result",
-                    body=f"任务 {tid} 外部交付失败（{error}）——已 blocked"
-                         "（非质量问题）；核对外部远端后重派或取消",
-                    dedup_key=f"transition:{tid}:blocked:{now}")
+        now = self._now()
+        task, msg = deliver_fail_window(self._store, self._msg,  # Req: F451 窗体上移（blocked 交付失败专用边＋result 同窗）
+                                        self._merge_seen, tid, sid, d, error,
+                                        reason, now)
         if msg is not None:
             self._msg.dispatch(msg.id)
         if self._msg is not None:
@@ -1382,8 +1159,8 @@ class TaskService:
         独立写事务，gt-a18ef6 写放大口径）。worker_sid 给定时做绑定校验
         （非本任务在役 worker 拒刷——防伪造活性；None＝内部代刷，T10 health
         观测面），返回是否受理。"""
-        with self._store.uow():
-            t = self._store.get_task(tid)
+        t = touch_seen_read_window(self._store,
+                                   tid)  # Req: F451 窗体上移
         if t is None or (worker_sid is not None
                          and t.worker_sid != worker_sid):
             return False
@@ -1391,10 +1168,8 @@ class TaskService:
         if ms > self._seen.get(tid, -1):
             self._seen[tid] = ms
         if ms - self._seen_flushed.get(tid, 0) >= self._seen_window_ms:
-            with self._store.uow():
-                fresh = self._store.get_task(tid)
-                if fresh is not None:
-                    self._store.upsert_task(self._merge_seen(fresh))
+            touch_seen_flush_window(self._store, self._merge_seen,
+                                    tid)  # Req: F451 窗体上移
             self._seen_flushed[tid] = ms
         return True
 
@@ -1427,14 +1202,8 @@ class TaskService:
                          ev=EV_DENIED)
 
     def _reject(self, tid, sid, code, reason, ev=EV_REJECTED, detail=None):
-        with self._store.uow():  # 审计留痕（调用点必在事务外）
-            task = tid if self._store.get_task(tid) is not None else None
-            # FK：行未入库（create 拒绝）不带 task_id，tid 入 detail 留痕
-            note = {"note": str(reason)[:200]}  # 回显截断（防事件膨胀/注入）
-            if task is None:
-                note["task"] = tid
-            self._store.append_event(self._ev(
-                self._now(), sid, ev, task, note))
+        reject_window(self._store, self._now, tid, sid, reason,
+                      ev)  # Req: F451 审计留痕窗上移
         raise ContractError(code, f"{tid}: {reason}" if tid else reason,
                             detail if detail is not None else {})
 
@@ -1581,10 +1350,9 @@ class TaskService:
                 os.close(fd)
         except OSError as e:
             try:
-                with self._store.uow():
-                    self._store.append_event(self._ev(
-                        self._now(), "agorad", "credential_pointer_failed",
-                        tid, {"note": str(e)[:200]}))
+                append_event_now(self._store, self._now, "agorad",
+                                 "credential_pointer_failed", tid,
+                                 {"note": str(e)[:200]})  # Req: F451
             except Exception:
                 pass  # 尽力而为（观测面病不断权威回收链）
 
@@ -1634,11 +1402,9 @@ class TaskService:
         if not ok:
             return  # 无名容器（--rm 已回收/前代匿名）＝no-op 零审计
         try:
-            with self._store.uow():
-                self._store.append_event(self._ev(
-                    self._now(), actor, EV_HARVEST, tid,
-                    {"worker": t.worker_sid,
-                     "note": "tasksvc:redispatch;container_rm"}))
+            append_event_now(self._store, self._now, actor, EV_HARVEST, tid,
+                             {"worker": t.worker_sid,
+                              "note": "tasksvc:redispatch;container_rm"})  # Req: F451
         except Exception:
             pass  # 尽力而为（观测面病不断主流程——_harvest_worker 同口径）
 
@@ -1672,12 +1438,11 @@ class TaskService:
         if not acted and not failed:
             return
         try:
-            with self._store.uow():
-                self._store.append_event(self._ev(
-                    self._now(), actor,
-                    EV_HARVEST_FAILED if failed else EV_HARVEST, tid,
-                    {"worker": worker_sid,
-                     "note": (site + ";" + ";".join(note))[:200]}))
+            append_event_now(self._store, self._now, actor,
+                             EV_HARVEST_FAILED if failed else EV_HARVEST,
+                             tid,
+                             {"worker": worker_sid,
+                              "note": (site + ";" + ";".join(note))[:200]})  # Req: F451
         except Exception:
             pass  # 尽力而为（观测面病不断主流程——_reclaim_env 同口径）
 
@@ -1762,17 +1527,14 @@ class TaskService:
         if not env_dir:
             return
         try:
-            with self._store.uow():
-                self._store.append_event(self._ev(
-                    self._now(), actor, "env_removed", tid,
-                    {"env": str(pathlib.Path(env_dir).resolve()),
-                     "site": site}))
+            append_event_now(self._store, self._now, actor, "env_removed",
+                             tid,
+                             {"env": str(pathlib.Path(env_dir).resolve()),
+                              "site": site})  # Req: F451 审计窗上移
         except Exception:
             pass  # F54 尽力而为口径：观测面病不断权威回收链
         try:
             self._gitx.remove_env(env_dir)
         except Exception as e:  # 回收败留痕后继续，不拦断级联/通知
-            with self._store.uow():
-                self._store.append_event(self._ev(
-                    self._now(), actor, "reclaim_failed", tid,
-                    {"note": str(e)[:200]}))
+            append_event_now(self._store, self._now, actor, "reclaim_failed",
+                             tid, {"note": str(e)[:200]})  # Req: F451

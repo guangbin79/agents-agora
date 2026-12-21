@@ -1614,3 +1614,40 @@ class GitStore:
             if sha and ref:
                 heads[ref] = sha
         return heads
+
+
+# ---- 装配写锁管道（Req: F451 自 compose 迁入——uow 开窗机制的存储侧同源面）----
+
+class _LockedUow:
+    """uow 上下文：RLock 包 BEGIN..COMMIT（§4 单一全局写锁归装配）。"""
+
+    def __init__(self, store, lock):
+        self._store, self._lock, self._cm = store, lock, None
+
+    def __enter__(self):
+        self._lock.acquire()
+        try:
+            self._cm = self._store.uow()
+            return self._cm.__enter__()
+        except BaseException:
+            self._lock.release()
+            raise
+
+    def __exit__(self, *exc):
+        try:
+            return self._cm.__exit__(*exc)
+        finally:
+            self._lock.release()
+
+
+class SerialRepo:
+    """仓库写锁代理（GitStore）：uow 经全局 RLock 串行；其余方法/属性直通。"""
+
+    def __init__(self, store, lock):
+        self._store, self._lock = store, lock
+
+    def uow(self):
+        return _LockedUow(self._store, self._lock)
+
+    def __getattr__(self, name):
+        return getattr(self._store, name)

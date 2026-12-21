@@ -30,7 +30,6 @@ Req: F259——wiki 任务页常驻渲染（v2 page_writer 面）已恢复：Tas
 经视图入口扇出消费 GitStore on_commit（F215 单槽位零改动）＋启动补渲染，
 页面非权威派生件，版式单源归 access/pages.py。
 """
-import dataclasses
 import json
 import math
 import os
@@ -44,30 +43,62 @@ import time
 
 from agorad.access import anchors
 from agorad.access.dsh import Dsh, HarnessRouter  # Req: F184
-from agorad.access.gitx import untracked_seg_ok  # Req: F236 段判定（git 子进程面归 access——v3 应用层零 git 子进程自起）
 from agorad.access.gate_resources import GateResources  # Req: F206 F116
+from agorad.access.gitx import (
+    untracked_seg_ok,  # Req: F236 段判定（git 子进程面归 access——v3 应用层零 git 子进程自起）
+)
 from agorad.access.pages import write_task_page  # Req: F259 页面版式单源
 from agorad.access.pi import Pi  # Req: F191
+from agorad.application.compose_cases import (  # Req: F451 窗上移
+    credential_fallback_window,
+    gate_latch_reset_window,
+    reinject_cas_window,
+    worker_revived_window,
+)
+from agorad.application.use_cases import append_event_now  # Req: F451 审计窗上移
 from agorad.approvalsvc import ApprovalService  # Req: F210
 from agorad.authsvc import ROOT_SID, AuthService
 from agorad.contracts import ContractError
-from agorad.verify_hygiene import find_verify_hygiene_issues  # Req: F212 搬家（F218 删除前置——v2 core 旧家纯函数复用勿复制；serverv3 传输层禁 core import，经 V3Stack 属性注入）
 from agorad.cutover import MessageFileExporter
-from agorad.domain import (Event, REBUILDABLE_TASK_STATES, epoch_ms,
-                           epoch_seconds, FROZEN_TASK_STATES)
+from agorad.domain import (
+    FROZEN_TASK_STATES,
+    REBUILDABLE_TASK_STATES,
+    epoch_ms,
+    epoch_seconds,
+)
 from agorad.gatedelivery import GateDeliveryService
-from agorad.gateverify import DiskArtifactSink, GATE_ENV_STRIP, SpawnTracker, \
-    dispatch_base_probe  # Req: F206 P0-1（SpawnTracker）；F305 派发时探针执行面
-from agorad.gitstore import BACKEND as GIT_BACKEND, GitStore
+from agorad.gateverify import (
+    GATE_ENV_STRIP,
+    DiskArtifactSink,
+    SpawnTracker,
+    dispatch_base_probe,  # Req: F206 P0-1（SpawnTracker）；F305 派发时探针执行面
+)
+from agorad.gitstore import BACKEND as GIT_BACKEND
+from agorad.gitstore import (
+    GitStore,
+    SerialRepo,  # Req: F451 写锁管道迁 gitstore（测试经 compose 名引用不破）
+)
 from agorad.healthsvc import STALE_AFTER_MS, HealthService
 from agorad.ledger_view import LedgerViewService  # Req: F215
-from agorad.mail import send_email  # Req: F207 邮件三件（core/health.send_email v3 新家）
+from agorad.mail import (
+    send_email,  # Req: F207 邮件三件（core/health.send_email v3 新家）
+)
 from agorad.messaging import MessagingService
+
 # Req: F231 reinject 世代记账；F276 冻结句同源常量；F306 OOB 交付行同源常量
-from agorad.tasksvc import (BOOT_COLLAB, BOOT_DANGER_TOOL, BOOT_DELIVERY_OOB,
-                            BOOT_DONE_FREEZE, BOOT_PROCESS_SCOPE, TaskService,
-                            worker_generation)
+from agorad.tasksvc import (
+    BOOT_COLLAB,
+    BOOT_DANGER_TOOL,
+    BOOT_DELIVERY_OOB,
+    BOOT_DONE_FREEZE,
+    BOOT_PROCESS_SCOPE,
+    TaskService,
+    worker_generation,
+)
 from agorad.timersvc import TimerService
+from agorad.verify_hygiene import (
+    find_verify_hygiene_issues,  # Req: F212 搬家（F218 删除前置——v2 core 旧家纯函数复用勿复制；serverv3 传输层禁 core import，经 V3Stack 属性注入）
+)
 
 # F32 门环境消毒（压缩版）：剥服务自身态变量后显式副本传子进程
 _VERIFY_POLL = 0.2  # 逃逸后代弃读宽限窗（v2 core.gate 同款）
@@ -199,41 +230,6 @@ def _tracked_subprocess_runner(tracker):
     return _run
 
 
-class _LockedUow:
-    """uow 上下文：RLock 包 BEGIN..COMMIT（§4 单一全局写锁归装配）。"""
-
-    def __init__(self, store, lock):
-        self._store, self._lock, self._cm = store, lock, None
-
-    def __enter__(self):
-        self._lock.acquire()
-        try:
-            self._cm = self._store.uow()
-            return self._cm.__enter__()
-        except BaseException:
-            self._lock.release()
-            raise
-
-    def __exit__(self, *exc):
-        try:
-            return self._cm.__exit__(*exc)
-        finally:
-            self._lock.release()
-
-
-class SerialRepo:
-    """仓库写锁代理（GitStore）：uow 经全局 RLock 串行；其余方法/属性直通。"""
-
-    def __init__(self, store, lock):
-        self._store, self._lock = store, lock
-
-    def uow(self):
-        return _LockedUow(self._store, self._lock)
-
-    def __getattr__(self, name):
-        return getattr(self._store, name)
-
-
 def _repo_key(path):
     """F90 仓根归一（v2 peer._repo_key 同口径；坏路径回退原串）。"""
     try:
@@ -362,10 +358,8 @@ class PeerBoard:
                      "kind": "peer", "repo": repo, "from": sid, "body": text,
                      "tag": tag},
                     ensure_ascii=False) + "\n")
-        with self._repo.uow():
-            self._repo.append_event(Event(
-                seq=0, ts_ms=self._clock(), actor=sid, event="peer_post",
-                task=t.id, detail={"repo": repo, "mid": mid}))
+        append_event_now(self._repo, self._clock, sid, "peer_post", t.id,
+                         {"repo": repo, "mid": mid})  # Req: F451 审计窗上移
         collision = None
         if tag == "claim":
             path = claim_path(rest)
@@ -568,16 +562,8 @@ class Recover:
                 # clear_gate_latches 同位——门线程不跨进程/栈存活，重启在
                 # 闩＝残闩；done 行随后重排重闩，终态行免永久 gate_busy）
                 now = self._now()
-                with self._repo.uow():
-                    fresh = self._repo.get_task(t.id)
-                    if fresh is not None and fresh.gate.in_gate:
-                        self._repo.upsert_task(dataclasses.replace(
-                            fresh, updated_ms=now,
-                            gate=dataclasses.replace(fresh.gate,
-                                                     in_gate=False)))
-                        self._repo.append_event(Event(
-                            seq=0, ts_ms=now, actor="agorad",
-                            event="gate_latch_reset", task=t.id))
+                gate_latch_reset_window(self._repo, t.id,
+                                        now)  # Req: F451 窗体上移
         for t in self._repo.tasks_all():
             if t.state not in self._REINJECTABLE or not t.worker_sid:
                 continue
@@ -616,17 +602,8 @@ class Recover:
                     and self._now() - float(updated) <= STALE_AFTER_MS):
                 gen = worker_generation(self._oc)
                 now = self._now()
-                with self._repo.uow():
-                    fresh = self._repo.get_task(tid)
-                    if (fresh is not None
-                            and fresh.worker_sid == old
-                            and fresh.state in self._REINJECTABLE):
-                        self._repo.upsert_task(dataclasses.replace(
-                            fresh, worker_gen=gen, updated_ms=now))
-                        self._repo.append_event(Event(
-                            seq=0, ts_ms=now, actor="agorad",
-                            event="worker_revived", task=tid,
-                            detail={"worker": old, "gen": gen}))
+                worker_revived_window(self._repo, tid, old, gen,
+                                      now)  # Req: F451 窗体上移
                 return None  # 复活认回：零 create 零改绑（席位不动）
         try:
             self._gitx.head(t.env_dir)  # 环境在册探针：worktree 已失不盲注
@@ -674,37 +651,18 @@ class Recover:
                     fn(t.harness, t.env_dir)
                 except Exception:
                     pass
-        with self._repo.uow():
-            fresh = self._repo.get_task(tid)
-            if (fresh is None or fresh.state not in self._REINJECTABLE
-                    or fresh.worker_sid != old):
-                return None  # 评审环 A-F4：create 窗内易主＝让位（CAS）非
-                # 失败——False 会令 tick 对合法重派误升级 reinject-fail
-                # （孤儿会话无 oc delete 面，交会话 GC——B-F5/C2 在案）
-            self._repo.upsert_task(dataclasses.replace(
-                fresh, worker_sid=wsid, worker_gen=gen, updated_ms=now))
-            for c in self._repo.tasks_all():
-                if c.dispatcher_sid == old and c.state in self._NESTED_OPEN:
-                    self._repo.upsert_task(dataclasses.replace(
-                        c, dispatcher_sid=wsid, updated_ms=now))
-                    self._repo.append_event(Event(
-                        seq=0, ts_ms=now, actor="agorad",
-                        event="dispatcher_rebind", task=c.id,
-                        detail={"from": old, "to": wsid}))
-            self._repo.append_event(Event(
-                seq=0, ts_ms=now, actor="agorad", event="reinjected",
-                task=tid, detail={"worker": wsid}))
+        if not reinject_cas_window(self._repo, self._NESTED_OPEN, tid, old,  # Req: F451 窗体上移（窗内易主＝让位 CAS；嵌套 dispatcher 波及同窗）
+                                   wsid, gen, now):
+            return None
         token = None
         try:
             token = self._auth.rebind(old, wsid)  # 旧牌改绑新会话
         except Exception as e:
             # 评审环 B-F4：行已易主而 rebind 失败＝身份卡死窗——留审计行，
             # rebind 幂等（按 old sid 查牌）可下轮 startup/tick 重入自愈
-            with self._repo.uow():
-                self._repo.append_event(Event(
-                    seq=0, ts_ms=self._now(), actor="agorad",
-                    event="rebind_failed", task=tid,
-                    detail={"note": str(e)[:200], "worker": wsid}))
+            append_event_now(self._repo, self._now, "agorad", "rebind_failed",
+                             tid, {"note": str(e)[:200],
+                                   "worker": wsid})  # Req: F451
         if token:  # 凭据随 dispatch 同形送达（直投失败落库兜底）
             try:
                 path = pathlib.Path(self._home) / "credentials" / f"{tid}.token"
@@ -724,12 +682,9 @@ class Recover:
                 except Exception:
                     ok = False
                 if not ok and self._msg is not None:
-                    with self._repo.uow():
-                        self._msg.record(
-                            ts_ms=self._now(), from_sid="agorad",
-                            to_sid=wsid, task_id=tid, kind="credential",
-                            body=text,
-                            dedup_key=f"credential:{tid}:{wsid}")
+                    credential_fallback_window(self._repo, self._msg,
+                                               self._now, tid, wsid,
+                                               text)  # Req: F451 窗体上移
             except Exception:
                 pass  # 落盘/直投败不废重注入：pull 自愈兜底
         return True
@@ -1162,11 +1117,8 @@ class V3Stack:
 
     def _gate_crashed(self, tid, note):
         try:
-            with self.repo.uow():
-                self.repo.append_event(Event(
-                    seq=0, ts_ms=self.clock(), actor="gate",
-                    event="gate_crashed", task=tid,
-                    detail={"note": str(note)[:200]}))
+            append_event_now(self.repo, self.clock, "gate", "gate_crashed",
+                             tid, {"note": str(note)[:200]})
         except Exception:
             # 审计面也病（关停竞态/库已关）：stderr 兜底留痕不静默
             print(f"agorad-v3 gate crashed on {tid}: {note}",
@@ -1257,10 +1209,8 @@ class V3Stack:
         """仅 root 生效（may 矩阵前置）；开/关审计（v2 Auth 同款）。
         Req: F295 actor＝调用方会话（serverv3 传 _identify 归属 sid）。"""
         self._enforce = bool(on)
-        with self.repo.uow():
-            self.repo.append_event(Event(
-                seq=0, ts_ms=self.clock(), actor=actor,
-                event="enforce_on" if self._enforce else "enforce_off"))
+        append_event_now(self.repo, self.clock, actor,
+                         "enforce_on" if self._enforce else "enforce_off")
         return self._enforce
 
     def env_activity(self, tid):

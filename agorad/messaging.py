@@ -37,7 +37,12 @@ import pathlib
 import time
 import typing
 
-from agorad.domain import (Delivery, DeliveryDecision, DeliveryPolicy,
+from agorad.application.messaging_cases import (acquire_lease, deliver_window,  # Req: F451 窗上移
+                                                dispatch_window,
+                                                expire_leases_window,
+                                                flush_delivered, flush_pop,
+                                                post_record, pull_window)
+from agorad.domain import (Delivery, DeliveryPolicy,
                            DeliveryReceipt, Event, Message, epoch_ms,
                            TERMINAL_MAIL_STATES)
 from agorad.mail import human_mail
@@ -152,10 +157,9 @@ class MessagingService:
         self._expire_leases()  # 惰性扫：过期 inflight lease 回 pending（免后台线程）
         self._sweep()  # 过龄 digest 先冲，保投递时序
         ts = self._clock()
-        with self._store.uow():
-            msg, fresh = self.record(
-                ts_ms=ts, from_sid=from_sid, to_sid=to_sid, task_id=task_id,
-                kind=kind, body=body, dedup_key=dedup_key, timer_id=timer_id)
+        msg, fresh = post_record(self._store, self.record, ts, from_sid,
+                                 to_sid, task_id, kind, body, dedup_key,
+                                 timer_id)  # Req: F451 窗体上移
         if not fresh:
             return msg  # 幂等重试：原 id 返回，不重投（断言5）
         path = self._export_path(msg)  # §8：提交后先导出再注入
@@ -166,8 +170,7 @@ class MessagingService:
                 self._flush(to_sid, task_id)  # 满 N 条即冲（断言6）
             return msg
         self._flush(to_sid, task_id)  # 关键 kind 先冲同目标 digest（断言6）
-        with self._store.uow():
-            held = self._lease(msg.id)
+        held = acquire_lease(self._store, self._lease, msg.id)  # Req: F451
         if held:
             self._deliver(msg, decision, path)
         return msg
@@ -195,19 +198,11 @@ class MessagingService:
     def dispatch(self, mid, *, escalate_kind=None) -> bool:
         """单发投递／崩溃恢复后的重投入口（at-least-once）。消息缺席、
         已 delivered 或他人持未过期 lease→False（不抢交）。"""
-        with self._store.uow():
-            msg = self._store.get_message(mid)
-            if msg is None:
-                return False
-            # 先算决策再抢 lease：决策异常不得滞留 inflight 阻塞 pull（终闸
-            # A 册 F-1）；escalate 类别不落 Message 行，无类别重投按唤醒通道
-            # 兜底——at-least-once 不因缺类阻断
-            if msg.kind == DeliveryPolicy.ESCALATE and escalate_kind is None:
-                decision = DeliveryDecision(Delivery.WAKE)
-            else:
-                decision = self._policy.decision(
-                    msg.kind, escalate_kind=escalate_kind)
-            held = self._lease(msg.id)
+        msg, decision, held = dispatch_window(self._store, self._policy,  # Req: F451 窗体上移：先算决策再抢 lease（决策异常不得滞留 inflight）
+                                              self._lease, mid,
+                                              escalate_kind)
+        if msg is None:
+            return False
         if not held:
             return False
         return self._deliver(msg, decision, self._export_path(msg))
@@ -256,26 +251,7 @@ class MessagingService:
         lineage = cred.lineage if cred is not None else ()
         cur = self._store.get_cursor(sid)
         cursor = cur.last_read_ms if cur is not None else 0
-        with self._store.uow():
-            merged = {}
-            for address in (sid, *lineage):  # 地址命中当前 sid 或血统先代
-                for m in self._store.messages_for_sid(address, cursor):
-                    merged[m.id] = m
-            out = []
-            for m in sorted(merged.values(), key=lambda m: m.id):
-                r = self._store.get_receipt(m.id)
-                if r is not None and r.status == "inflight":
-                    break  # 遇第一条 inflight 即停：其后不返回、cursor 不越过
-                out.append(m)  # receipt=delivered 不阻断消费
-            if out:
-                self._store.upsert_cursor(sid, max(m.id for m in out))
-                for m in out:  # 抑制 Outbox 重复注入（pending→delivered）
-                    r = self._store.get_receipt(m.id)
-                    if r is not None and r.status == "pending":
-                        self._store.upsert_receipt(dataclasses.replace(
-                            r, status="delivered", last_error=None,
-                            updated_ms=self._clock()))
-            return out
+        return pull_window(self._store, self._clock, sid, lineage, cursor)  # Req: F451 窗体上移（inflight 停止规则＋cursor 推进＋Outbox 抑制）
 
     def recover(self):
         """启动恢复（§5「启动时 inflight→pending」）：崩溃窗滞留的 durable
@@ -300,13 +276,7 @@ class MessagingService:
     def _deliver(self, msg, decision, path) -> bool:
         ok, error = self._call_oc(msg, decision, self._compose(msg, path))
         self._fire("dispatch", "after", message_id=msg.id)  # OC 已回、落账前崩溃窗
-        with self._store.uow():
-            r = self._store.get_receipt(msg.id)
-            if r is not None and r.status == "inflight":
-                self._store.upsert_receipt(dataclasses.replace(
-                    r, status="delivered" if ok else "pending",
-                    last_error=None if ok else error,
-                    lease_until_ms=None, updated_ms=self._clock()))
+        deliver_window(self._store, self._clock, msg, ok, error)  # Req: F451
         return ok
 
     def _call_oc(self, msg, decision, text):
@@ -335,13 +305,7 @@ class MessagingService:
             return
         if not force:
             self._last_lease_sweep_ms = now
-        with self._store.uow():
-            for r in self._store.receipts_by_status("inflight"):
-                if (not force and r.lease_until_ms is not None
-                        and r.lease_until_ms > now):
-                    continue
-                self._store.upsert_receipt(dataclasses.replace(
-                    r, status="pending", lease_until_ms=None, updated_ms=now))
+        expire_leases_window(self._store, now, force)  # Req: F451 窗体上移
 
     # ---- note digest（§5：满 5 条/120s 聚合冲刷；内存缓冲崩可丢）----
 
@@ -356,13 +320,8 @@ class MessagingService:
         已投（receipt→delivered，补拉不重交），失败留 pending 补拉兜底。
         批量聚投无逐条在途语义——不占 inflight lease（OC 调用窗内并发
         pull 至多把同批标 delivered，幂等同值）。"""
-        with self._store.uow():
-            entries = []
-            for mid, _, body in self._digest.pop((to_sid, task_id), []):
-                r = self._store.get_receipt(mid)
-                if r is None or r.status != "delivered":  # 冲刷窗内已补拉送达剔除
-                    entries.append((mid, body))
-        if not entries:
+        entries = flush_pop(self._store, self._digest, to_sid, task_id)
+        if not entries:  # Req: F451 取件窗上移（缓冲 pop 保持在窗内）
             return
         mids = [mid for mid, _ in entries]
         lines = [f"[agora] {len(entries)} 条过程消息（{task_id}）",
@@ -376,13 +335,7 @@ class MessagingService:
             ok = False  # OC 异常同败口径：本体留库补拉
         if ok:
             now = self._clock()
-            with self._store.uow():
-                for mid in mids:
-                    r = self._store.get_receipt(mid)
-                    if r is not None and r.status == "pending":
-                        self._store.upsert_receipt(dataclasses.replace(
-                            r, status="delivered", last_error=None,
-                            updated_ms=now))
+            flush_delivered(self._store, mids, now)  # Req: F451 窗体上移
 
     # ---- 注入文本与派生导出（§8：引用行不悬空）----
 

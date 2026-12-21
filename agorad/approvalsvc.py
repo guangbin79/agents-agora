@@ -47,13 +47,21 @@ orphaned 补拍一封、auto 零邮件，邮件病不断审批链；Req: F241 pe
 （stale_nagged 持久标记＋approval_stale_nag 审计；扫窗序 reconcile→
 orphan→expiry→stale，过期先行同 sweep 不双拍）。
 """
-import dataclasses
 import json
 import re
 import secrets
 import time
 import typing
 
+from agorad.application.approvalsvc_cases import (create_window,  # Req: F451 窗上移
+                                                  execute_window,
+                                                  expiry_window,
+                                                  orphan_window,
+                                                  reconcile_pending_window,
+                                                  reconcile_settle_window,
+                                                  reply_window, settle_window,
+                                                  stale_window)
+from agorad.application.use_cases import append_event_now
 from agorad.contracts import (APPROVAL_STALE_NAG_MS,
                               APPROVAL_TIMEOUT_DEFAULT_S,
                               APPROVAL_TIMEOUT_MAX_S, ContractError)
@@ -282,60 +290,13 @@ class ApprovalService:
         # Req: F236 豁免判定在 uow 外（§4 事务内禁子进程；env_dir 派发时
         # 钉死）；auto 永不 pending——不占上限零人审负担
         auto = spec is not None and self._auto_approvable(task.env_dir, spec)
-        with self._store.uow():
-            # 评审环 R2 同款：终态闸＋uow 内复读任务行防「读后任务恰终态」
-            # 竞窗；幂等命中先于上限判定（8 满时同键同载荷重试仍返原行）
-            live = self._store.get_task(task.id)
-            if live is None or live.state in TASK_TERMINAL:
-                raise ContractError(
-                    "conflict",
-                    f"{task.id}: 任务已终态"
-                    f"（{live.state if live else '?'}）——不再受理 approval")
-            if not live.dispatcher_sid:  # OCR round2：未派发任务无收件人
-                raise ContractError(
-                    "conflict",
-                    f"{task.id}: 任务未派发——无 dispatcher 可收审批请求")
-            if key is not None:
-                hit = self._for_key(task.id, key)
-                if hit is not None:
-                    if not self._same_payload(hit, ba, reason, timeout, spec):
-                        raise ContractError(
-                            "conflict",
-                            f"approval_key {key!r} 已用于本任务他 approval"
-                            f"（{hit.id}）且载荷不同——同键载荷须一致")
-                    return self._row(hit)  # 幂等命中：零新行/零事件
-            if not auto:  # F236 auto 已在 uow 外判定——此处仅消费结果
-                pending = len(self._store.approvals_pending_for_session(
-                    actor_sid))
-                if pending >= self._max_pending:
-                    raise ContractError(
-                        "conflict",
-                        f"{actor_sid}: pending approval {pending}>="
-                        f"{self._max_pending}——先结案或等决议")
-            self._store.append_event(self._ev(
-                now, actor_sid, EV_CREATED, task.id,
-                {"approval": aid, "business_action": ba,
-                 "deadline_ms": deadline}))
-            if auto:
-                approval = dataclasses.replace(
-                    approval, state=ApprovalState.APPROVED,
-                    attempted_decision="approved")
-                self._store.append_event(self._ev(
-                    now, "agorad", EV_AUTO, task.id,
-                    {"approval": aid, "note": "untracked-rm"}))
-            self._store.upsert_approval(approval)
-            if auto:  # 复用 approved 通知面：批文回流 worker（零等待）
-                msg, _ = self._msg.record(
-                    ts_ms=now, from_sid="agorad", to_sid=actor_sid,
-                    task_id=task.id, kind="approval",
-                    body=self._reply_body(approval, None),
-                    dedup_key=f"approval:{aid}")
-            else:
-                msg, _ = self._msg.record(
-                    ts_ms=now, from_sid="agorad", to_sid=live.dispatcher_sid,
-                    task_id=task.id, kind="approval",
-                    body=self._ask_body(approval, reason),
-                    dedup_key=f"approval-ask:{aid}")
+        hit, approval, msg = create_window(  # Req: F451 窗体上移：终态/未派发/幂等/上限复核＋插入＋通知同 uow
+            self._store, self._msg, self._max_pending, self._for_key,
+            self._same_payload, self._reply_body, self._ask_body, self._row,
+            auto, approval, aid, task, actor_sid, key, ba, reason, timeout,
+            spec, now, EV_CREATED, EV_AUTO)
+        if hit is not None:
+            return hit  # 幂等命中：零新行/零事件
         self._fire_fp("approval_request", "after", approval=aid)
         self._msg.dispatch(msg.id)  # 提交后 WAKE 在线注入（at-least-once）
         # Req: F241 即时拍人邮件已删（F236「请求审批」邮件秒批形态全噪音
@@ -406,23 +367,10 @@ class ApprovalService:
             return {"approval": approval.id,
                     "status": approval.state.value}
         self._fire_fp("approval_reply", "before", approval=approval_id)
-        with self._store.uow():  # 事务1：pending→resolving（记欲写终态）
-            fresh = self._store.get_approval(approval_id)
-            if fresh is None:
-                raise ContractError("not_found",
-                                    f"approval {approval_id} 不存在")
-            if fresh.state is terminal:
-                return {"approval": fresh.id, "status": fresh.state.value}
-            if fresh.state is not ApprovalState.PENDING:
-                raise ContractError(
-                    "conflict",
-                    f"approval {approval_id} 已 {fresh.state.value}"
-                    "——终态无出边，不伪造再决",
-                    {"approval": approval_id, "status": fresh.state.value})
-            moved = approval_transition(
-                fresh, ApprovalState.RESOLVING, now_ms=self._clock())
-            self._store.upsert_approval(dataclasses.replace(
-                moved, attempted_decision=terminal.value))
+        settled = reply_window(self._store, self._clock, approval_id,
+                               terminal)  # Req: F451 事务1窗上移
+        if settled is not None:
+            return settled  # 同 decision 重放幂等返原行
         self._fire_fp("approval_reply", "after", approval=approval_id)
         self._settle(approval_id, terminal, reason, actor_sid)
         return {"approval": approval_id, "status": terminal.value}
@@ -431,25 +379,12 @@ class ApprovalService:
         """事务2：resolving→终态＋消息＋事件（reply 与 reconcile 共用——
         恰一路径落账，dedup 兜底不双投）。返回消息（让位/已决返回 None）。"""
         now = self._clock()
-        with self._store.uow():
-            fresh = self._store.get_approval(approval_id)
-            if (fresh is None or fresh.state is not ApprovalState.RESOLVING):
-                return None  # 竞态/重入：已结算或已回 pending——幂等让位
-            settled = approval_transition(fresh, terminal, now_ms=now)
-            self._store.upsert_approval(settled)
-            msg, _ = self._msg.record(
-                ts_ms=now, from_sid="agorad", to_sid=fresh.requester_sid,
-                task_id=fresh.task_id, kind="approval",
-                body=self._reply_body(settled, reason),
-                dedup_key=f"approval:{settled.id}")
-            siblings, sibling_msgs = (
-                self._cascade(fresh.requester_sid, settled.id, now,
-                              actor_sid)
-                if terminal is ApprovalState.REJECTED else ([], []))
-            self._store.append_event(self._ev(
-                now, actor_sid, EV_DECIDED, fresh.task_id,
-                {"approval": settled.id, "decision": terminal.value,
-                 "siblings": [s.id for s in siblings]}))
+        got = settle_window(self._store, self._msg, self._reply_body,
+                            self._cascade, approval_id, terminal, reason,
+                            actor_sid, now, EV_DECIDED)  # Req: F451 事务2窗上移
+        if got is None:
+            return None  # 竞态/重入：已结算或已回 pending——幂等让位
+        msg, sibling_msgs = got
         self._msg.dispatch(msg.id)  # 提交后 WAKE 回流 requester
         for m in sibling_msgs:  # 兄弟通知同走在线注入（OCR round2：勿只落账）
             self._msg.dispatch(m.id)
@@ -553,25 +488,11 @@ class ApprovalService:
                 or approval.state is not ApprovalState.PENDING):
             return row  # 幂等让位：本人重发/漂移/已决——零写改零消息
         now = self._clock()
-        with self._store.uow():
-            fresh = self._store.get_approval(approval_id)
-            if fresh is None or fresh.state is not ApprovalState.PENDING:
-                return {**row, "status": (fresh.state.value if fresh
-                                          else row["status"])}  # 竞窗让位
-            done = dataclasses.replace(
-                approval_transition(fresh, ApprovalState.EXECUTED, now_ms=now),
-                metadata={**(fresh.metadata or {}), "executed_by": actor_sid,
-                          "executed_ms": now})
-            self._store.upsert_approval(done)
-            msg, _ = self._msg.record(
-                ts_ms=now, from_sid="agorad", to_sid=fresh.requester_sid,
-                task_id=fresh.task_id, kind="approval",
-                body=f"[agora] approval {fresh.id} executed by {actor_sid}\n"
-                     f"business_action: {fresh.question}",
-                dedup_key=f"approval:{fresh.id}")
-            self._store.append_event(self._ev(
-                now, actor_sid, EV_EXECUTED, fresh.task_id,
-                {"approval": fresh.id, "executed_by": actor_sid}))
+        done, msg = execute_window(self._store, self._msg, approval_id,
+                                   actor_sid, row, now,
+                                   EV_EXECUTED)  # Req: F451 窗体上移
+        if msg is None:
+            return done  # 竞窗让位（零写改零消息）
         self._msg.dispatch(msg.id)  # 提交后 WAKE 回流登记方（OCR round2 口径）
         return {**row, "status": done.state.value, "executed": True}
 
@@ -598,27 +519,14 @@ class ApprovalService:
                 terminal = (ApprovalState.APPROVED
                             if ap.attempted_decision == "approved"
                             else ApprovalState.REJECTED)
-                with self._store.uow():
-                    fresh = self._store.get_approval(ap.id)
-                    if (fresh is None
-                            or fresh.state is not ApprovalState.RESOLVING):
-                        continue
-                    self._store.append_event(self._ev(
-                        now, "agorad", EV_RECONCILED, fresh.task_id,
-                        {"approval": fresh.id, "action": terminal.value}))
-                self._settle(ap.id, terminal, None, "agorad")
+                if reconcile_settle_window(self._store, now, ap.id, terminal,  # Req: F451 窗体上移（仅补 reconciled 审计行，结算走 _settle）
+                                           EV_RECONCILED):
+                    self._settle(ap.id, terminal, None, "agorad")
+                    n += 1
             else:
-                with self._store.uow():
-                    fresh = self._store.get_approval(ap.id)
-                    if (fresh is None
-                            or fresh.state is not ApprovalState.RESOLVING):
-                        continue
-                    self._store.upsert_approval(approval_transition(
-                        fresh, ApprovalState.PENDING, now_ms=now))
-                    self._store.append_event(self._ev(
-                        now, "agorad", EV_RECONCILED, fresh.task_id,
-                        {"approval": fresh.id, "action": "pending"}))
-            n += 1
+                if reconcile_pending_window(self._store, now, ap.id,
+                                            EV_RECONCILED):  # Req: F451
+                    n += 1
         return n
 
     def _scan_orphans(self, now) -> int:
@@ -646,21 +554,11 @@ class ApprovalService:
         return n
 
     def _orphan_one(self, ap, reason, now) -> bool:
-        with self._store.uow():
-            fresh = self._store.get_approval(ap.id)
-            if fresh is None or fresh.state is not ApprovalState.PENDING:
-                return False  # 竞窗已终态：幂等让位
-            done = approval_transition(fresh, ApprovalState.ORPHANED,
-                                       now_ms=now, orphan_reason=reason)
-            self._store.upsert_approval(done)
-            msg, _ = self._msg.record(
-                ts_ms=now, from_sid="agorad", to_sid=fresh.requester_sid,
-                task_id=fresh.task_id, kind="approval",
-                body=self._state_body(done, reason),
-                dedup_key=f"approval:{fresh.id}")
-            self._store.append_event(self._ev(
-                now, "agorad", EV_ORPHANED, fresh.task_id,
-                {"approval": fresh.id, "reason": reason}))
+        got = orphan_window(self._store, self._msg, self._state_body, ap.id,
+                            reason, now, EV_ORPHANED)  # Req: F451 窗体上移
+        if got is None:
+            return False  # 竞窗已终态：幂等让位
+        fresh, msg = got
         self._msg.dispatch(msg.id)
         self._mail(fresh.task_id,  # Req: F236 失联补拍
                    f"任务 {fresh.task_id} 审批失联\n\n"
@@ -676,43 +574,12 @@ class ApprovalService:
                 ApprovalState.PENDING.value):
             if ap.deadline_ms is None or ap.deadline_ms > now:
                 continue
-            with self._store.uow():
-                fresh = self._store.get_approval(ap.id)
-                if (fresh is None or fresh.state is not ApprovalState.PENDING
-                        or fresh.deadline_ms is None
-                        or fresh.deadline_ms > now):
-                    continue  # 竞窗：已终态/连带已记——幂等让位
-                done = approval_transition(fresh, ApprovalState.EXPIRED,
-                                           now_ms=now)
-                self._store.upsert_approval(done)
-                primary, _ = self._msg.record(
-                    ts_ms=now, from_sid="agorad",
-                    to_sid=fresh.requester_sid, task_id=fresh.task_id,
-                    kind="approval", body=self._state_body(done),
-                    dedup_key=f"approval:{fresh.id}")
-                self._store.append_event(self._ev(
-                    now, "agorad", EV_EXPIRED, fresh.task_id,
-                    {"approval": fresh.id}))
-                siblings = []
-                sib_msgs = []
-                for sib in self._store.approvals_pending_for_session(
-                        fresh.requester_sid):
-                    if sib.id == fresh.id:
-                        continue
-                    done = approval_transition(
-                        sib, ApprovalState.EXPIRED_SIBLING, now_ms=now)
-                    self._store.upsert_approval(done)
-                    m, _ = self._msg.record(
-                        ts_ms=now, from_sid="agorad",
-                        to_sid=fresh.requester_sid, task_id=sib.task_id,
-                        kind="approval", body=self._state_body(done),
-                        dedup_key=f"approval:{sib.id}")
-                    sib_msgs.append(m)
-                    self._store.append_event(self._ev(
-                        now, "agorad", EV_EXPIRED, sib.task_id,
-                        {"approval": sib.id, "sibling_of": fresh.id}))
-                    siblings.append(sib.id)
-                n += 1 + len(siblings)
+            got = expiry_window(self._store, self._msg, self._state_body,  # Req: F451 窗体上移（expired＋连带记档；dispatch/mail 提交后）
+                                ap.id, now, EV_EXPIRED)
+            if got is None:
+                continue  # 竞窗：已终态/连带已记——幂等让位
+            fresh, primary, sib_msgs, count = got
+            n += count
             self._msg.dispatch(primary.id)
             self._mail(fresh.task_id,  # Req: F236 过期补拍
                        f"任务 {fresh.task_id} 审批已过期\n\n"
@@ -733,17 +600,10 @@ class ApprovalService:
                     or now - ap.created_ms < APPROVAL_STALE_NAG_MS
                     or (ap.metadata or {}).get("stale_nagged")):
                 continue
-            with self._store.uow():
-                fresh = self._store.get_approval(ap.id)
-                if (fresh is None or fresh.state is not ApprovalState.PENDING
-                        or (fresh.metadata or {}).get("stale_nagged")):
-                    continue  # 竞窗：已终态/已拍——幂等让位
-                self._store.upsert_approval(dataclasses.replace(
-                    fresh, metadata={**(fresh.metadata or {}),
-                                     "stale_nagged": 1}))
-                self._store.append_event(self._ev(
-                    now, "agorad", EV_STALE, fresh.task_id,
-                    {"approval": fresh.id}))
+            fresh = stale_window(self._store, now, ap.id,
+                                 EV_STALE)  # Req: F451 窗体上移
+            if fresh is None:
+                continue  # 竞窗：已终态/已拍——幂等让位
             self._mail(fresh.task_id,
                        f"任务 {fresh.task_id} 审批未决"
                        f"（{APPROVAL_STALE_NAG_MS // 1000}s 无人批）\n\n"
@@ -843,10 +703,9 @@ class ApprovalService:
                      detail=detail)
 
     def _deny(self, actor_sid, role, tool, task_id, why):
-        with self._store.uow():  # 越权审计（timer 同形）
-            self._store.append_event(self._ev(
-                self._clock(), actor_sid, EV_DENIED, task_id,
-                {"tool": tool, "note": f"role={role}"}))
+        append_event_now(self._store, self._clock, actor_sid, EV_DENIED,
+                         task_id,
+                         {"tool": tool, "note": f"role={role}"})  # Req: F451
         raise ContractError("forbidden", f"{tool} 拒绝：{why}")
 
     def _fire_fp(self, name, phase, **context):
