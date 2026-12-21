@@ -36,6 +36,21 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+from agorad.application.use_cases import (
+    append_event_now,  # Req: F450 事务编排归 application
+    record_noop_question,
+)
+from agorad.authsvc import ROOT_SID, AuthService  # F268 sid 形态校验/钉死位单源
+from agorad.contracts import (
+    API_VERSION,
+    CATALOG,
+    TASK_CREATE_GROUPS,
+    TASK_CREATE_TOP,
+    ContractError,
+)
+from agorad.domain import ACTIVE_TASK_STATES, FROZEN_TASK_STATES
+from agorad.gatedelivery import dirty_face_warning  # ag-9a680b 派发前脏仓预警
+from agorad.healthsvc import KIND_STALLED
 from agorad.httpface import (
     BARE_ROUTES,
     adapt_request,
@@ -49,17 +64,6 @@ from agorad.httpface import (
     task_row_detail,
 )
 from agorad.httpface import doctor as doctor_view
-from agorad.authsvc import ROOT_SID, AuthService  # F268 sid 形态校验/钉死位单源
-from agorad.contracts import (
-    API_VERSION,
-    CATALOG,
-    TASK_CREATE_GROUPS,
-    TASK_CREATE_TOP,
-    ContractError,
-)
-from agorad.domain import ACTIVE_TASK_STATES, FROZEN_TASK_STATES, Event
-from agorad.gatedelivery import dirty_face_warning  # ag-9a680b 派发前脏仓预警
-from agorad.healthsvc import KIND_STALLED
 from agorad.messaging import parse_noop  # Req: F174 前缀判定
 
 _VERSION = "1.0.0"  # Req: F223 对齐 pyproject 单源（main._VERSION；import 会环——main 装配引本模块）
@@ -620,10 +624,9 @@ class _V3Handler(BaseHTTPRequestHandler):
                 if (fresh.worker_sid == sid
                         and fresh.state not in ("merged", "closed",
                                                 "cancelled")):
-                    with stack.repo.uow():
-                        msg, _ = stack.messaging.record(
-                            ts_ms=stack.clock(), from_sid=sid, to_sid=to,
-                            task_id=tid, kind="question", body=str(body))
+                    # Req: F450 事务编排归 application 层（record 自身不开窗，
+                    # 须身处窗内——复合落库语义原样）
+                    msg = record_noop_question(stack, sid, to, tid, body)
                     # Req: F212 (F28) no-op 归档改走 stop_after_failed 同款
                     # 内部程序化 seam（v2 httpd._noop_archive 同构）：自动归档
                     # 是零提交服务动作，忙碌闸/角色闸语义均不适用——worker
@@ -632,11 +635,8 @@ class _V3Handler(BaseHTTPRequestHandler):
                     # 自带形，两代同构）
                     n = stack.tasks._cancel_one(
                         tid, sid, f"noop_confirmed:{first[:120]}")
-                    with stack.repo.uow():
-                        stack.storage.append_event(Event(
-                            seq=0, ts_ms=stack.clock(), actor=sid,
-                            event="cancelled", task=tid,
-                            detail={"note": f"noop_confirmed cancelled={n}"}))
+                    append_event_now(stack, sid, "cancelled", tid,
+                                     {"note": f"noop_confirmed cancelled={n}"})
                     return {"message": msg.id, "auto_cancelled": True,
                             "reason": "noop_confirmed"}
         if kind == "verify" and to == row.dispatcher_sid:  # Req: F175 提案机械预检
@@ -666,11 +666,8 @@ class _V3Handler(BaseHTTPRequestHandler):
                 + "\n".join(f"· {f['code']}: {f['fragment']} —— {f['hint']}"
                             for f in reasons)
                 + "\n修正后重报")
-        with stack.repo.uow():
-            stack.storage.append_event(Event(
-                seq=0, ts_ms=stack.clock(), actor=sid,
-                event="verify_precheck_reject", task=row.id,
-                detail={"note": note}))
+        append_event_now(stack, sid, "verify_precheck_reject", row.id,
+                         {"note": note})
         msg = stack.messaging.post("agorad", row.worker_sid, row.id,
                                    "verify_reject", text)
         return {"message": msg.id, "precheck_rejected": True,
@@ -918,22 +915,16 @@ class _V3Handler(BaseHTTPRequestHandler):
             return self._json(status, payload)
 
     def _audit(self, actor, event, task, note):
-        try:
-            with self.stack.repo.uow():
-                self.stack.repo.append_event(Event(
-                    seq=0, ts_ms=self.stack.clock(), actor=actor,
-                    event=event, task=task,
-                    detail={"note": note} if note else None))
+        try:  # F54 尽力而为口径原样保留：窗内失败吞异常（F450 编排归 application）
+            append_event_now(self.stack, actor, event, task,
+                             {"note": note} if note else None)
         except Exception:
             pass  # 审计尽力而为（F54 口径）
 
     def _deny(self, sid, role, tool, tid):
         """越权 403（两面共用；审计行同形）。"""
-        with self.stack.repo.uow():
-            self.stack.repo.append_event(Event(
-                seq=0, ts_ms=self.stack.clock(), actor=sid,
-                event="auth_denied", task=tid,
-                detail={"tool": tool, "note": f"role={role}"}))
+        append_event_now(self.stack, sid, "auth_denied", tid,
+                         {"tool": tool, "note": f"role={role}"})
         raise ContractError("forbidden", f"{tool} 拒绝（role={role}）")
 
     def _wiki_rel(self, rel):

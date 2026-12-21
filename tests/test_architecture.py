@@ -146,7 +146,41 @@ class TestLayering(unittest.TestCase):
                                 "agorad.httpface", "agorad.tasksvc",
                                 "agorad.messaging", "agorad.authsvc",
                                 "agorad.healthsvc", "agorad.gateverify",
-                                "agorad.gatedelivery"])
+                                "agorad.gatedelivery",
+                                "agorad.application"])  # Req: F450——事务编排用例入册（传输面零直开窗）
+
+    def test_v3_application_layer(self):  # Req: F450——application 层薄用例仅 stdlib＋domain（stack 经实参直传，禁 v4 OperationService/Protocol 注入形状）
+        assert_only("agorad/application/use_cases.py",
+                    may_import=["agorad.domain"])
+
+    def test_no_uow_in_transport_faces(self):  # Req: F450——传输/分发面零直开窗：serverv3＋transport＋api 源码零 .uow(（事务编排归 application 层用例）
+        faces = [ROOT / "agorad" / "serverv3.py"]
+        for d in ("transport", "api"):  # v4 规划目录——在案才扫（缺目录空过）
+            p = ROOT / "agorad" / d
+            if p.is_dir():
+                faces += sorted(p.rglob("*.py"))
+        hits = [str(f.relative_to(ROOT))
+                for f in faces if ".uow(" in f.read_text(encoding="utf-8")]
+        self.assertEqual(
+            hits, [],
+            "传输/分发面禁 .uow( 直开窗（收口 application 层，Req: F450）:\n"
+            + "\n".join(hits))
+
+    def test_uow_new_windows_only_in_application(self):  # Req: F450——UoW 开窗唯一允许新增的层＝application（gitstore 内部自用豁免；服务层存量不在本单面不断言——*svc.py 五件＋门执行体 gateverify/gatedelivery（无 svc 后缀随行冻结）；compose/mail/messaging 存量冻结沿旧）
+        frozen = {"gitstore.py", "compose.py", "mail.py", "messaging.py",
+                  "gateverify.py", "gatedelivery.py"}
+        hits = []
+        for py in sorted((ROOT / "agorad").rglob("*.py")):
+            if ".uow(" not in py.read_text(encoding="utf-8"):
+                continue
+            rel = str(py.relative_to(ROOT / "agorad"))
+            if (py.name.endswith("svc.py") or py.name in frozen
+                    or rel.startswith("application/")):
+                continue
+            hits.append(rel)
+        self.assertEqual(
+            hits, [],
+            ".uow( 开窗新增只许落 agorad/application/（F450）:\n" + "\n".join(hits))
 
     def test_entry_script_layer(self):  # Req: F140——无扩展名入口 ./agora 显式入册（勿按扩展名漏盘）：仅 stdlib＋agorad.cutover（延迟导入，HTTP 谓词零 agorad 依赖）
         assert_only("agora", may_import=["agorad.cutover"])
