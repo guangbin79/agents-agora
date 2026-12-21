@@ -196,7 +196,8 @@ class TestLegacyRoute(_CoordBase):
                                   "body": "认领: legacy"}, self.tok_a)
         self.assertEqual(s, 200, b)
         s, b = self.call("staff_board", {"repo": REPO1}, self.tok_b)
-        self.assertEqual(s, 404)  # v2 无此路由（v3-only 新面）
+        self.assertEqual(s, 200, b)  # ag-ce91e2 阶段 1 裸面收编正名（原 404 钉翻转）
+        self.assertIn("认领: legacy", json.dumps(b, ensure_ascii=False))
         s, b = self.call("post", {"kind": "note", "task": tid_b,
                                   "body": "x", "repo": REPO1}, self.tok_a)
         self.assertEqual(s, 400)  # legacy 面同拒 repo 滥用

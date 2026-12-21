@@ -1,7 +1,8 @@
 """Req: F141 — v2↔v3 适配层（opencode-agora v3 P1-T5）。
 
 锚 agorad/adapter.py（仅 stdlib＋contracts＋domain——test_architecture 守卫）：
-请求向 16 根路由（含 marks，Req: F190）扁平/旧名→v3 正名/nested 规范形逐一；响应向 board/doctor/
+请求向裸面路由（ag-ce91e2 阶段 1＝CATALOG 正名全集＋3 旧名；v2 历史面
+16 根路由逐锚保留）扁平/旧名→v3 正名/nested 规范形逐一；响应向 board/doctor/
 check_mail 与 F128 golden 逐字段；错误向六档三处映射不丢档；时间向 epoch 毫秒
 ↔v2 浮点秒（None 透传往返）；旧名别名等价；task_create 深缺省三形态（缺席
 deliverable＝None→服务层 managed 保真——Req: F222 两面合流）；worker 写面
@@ -60,9 +61,13 @@ def _scenario():
 class TestRequestDirection(unittest.TestCase):
     """断言1：16 个 v2 根路由扁平参数→v3 正名/nested 映射逐一有锚（含 marks，Req: F190）。"""
 
-    def test_legacy_routes_equal_golden(self):
+    def test_legacy_routes_closed_to_catalog(self):
+        # ag-ce91e2 阶段 1：裸面＝CATALOG 正名全集＋3 旧名（数据驱动；
+        # golden http_tool_routes 仍钉 16 根 v2 历史面，可达锚在
+        # test_v3_server.TestLegacyRoutes）
         self.assertEqual(sorted(adapter.LEGACY_ROUTES),
-                         GOLDEN["mcp"]["http_tool_routes"])
+                         sorted((set(contracts.CATALOG) - {"sleep"})
+                                | set(contracts.LEGACY_TO_V3)))
 
     def test_same_name_tools_identity(self):  # 12 同名路由：名称与参数零变化
         cases = {

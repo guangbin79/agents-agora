@@ -4,8 +4,9 @@ v2 边缘（16 个根路由扁平参数/旧名/响应形状）↔ v3 服务面�
 形/domain 实体/epoch 毫秒）纯翻译：零 I/O、不 import storage/access——盘面/
 活性/探测经参数注入（T13a 装配），SQL 圈禁与分层由 test_architecture 锁定。
 保真锚＝tests/fixtures/v3_contract_golden.json＋tests/test_v3_characterization.py。
-计数注（ag-8015ce ⑧）：16 根路由＝13 同名＋3 旧名，旧名仅 HTTP 裸路径
-兼容面保留（MCP/tools-list 已退役零广告；LEGACY_TO_V3 零改动）。
+计数注（ag-8015ce ⑧；ag-ce91e2 阶段 1 收编）：裸路径面＝CATALOG 正名
+全集＋3 旧名（旧名仅 HTTP 裸路径兼容面保留，MCP/tools-list 已退役零
+广告；LEGACY_TO_V3 零改动）。
 
 口径（F163×F135 张力→F222 合流）：缺席 deliverable 保持 None 交
 服务层派生 managed（v2「absent＝普通合并任务」保真、tasksvc None/
@@ -14,31 +15,31 @@ out_of_band 语义分立；/v3 原生面同判，同名工具经适配语义零�
 import time
 from pathlib import Path
 
-from agorad.contracts import (ERROR_TABLE, ROLES, LEGACY_TO_V3, ContractError,
-                              http_status, mcp_code, validate_params,
-                              validate_task_create, task_create_v2_to_nested)
+from agorad.contracts import (CATALOG, ERROR_TABLE, ROLES, LEGACY_TO_V3,
+                              TASK_CREATE_GROUPS, ContractError, http_status,
+                              mcp_code, validate_params, validate_task_create,
+                              task_create_v2_to_nested)
 from agorad.domain import (FROZEN_TASK_STATES, STALE_AFTER_MS,
                            STALE_TASK_STATES, epoch_seconds)
 
 # ---- 请求向（v2 边缘 → v3 服务面） ----
 
-# ＝v2 httpd._TOOLS 16 根路由（F128 golden http_tool_routes；Req: F190 marks）；
-# sleep 壳层本地休眠不经服务端（v2 同款）；timer/approval/task_* 正名无 v2 路由。
-# ⑧ 注：3 旧名仅此 HTTP 兼容面存活（MCP 面已退役，ag-8015ce）。
-LEGACY_ROUTES = frozenset(LEGACY_TO_V3) | {
-    "board", "marks", "doctor", "enforce", "repo_board", "task_cancel",
-    "task_create", "task_deliver", "task_dispatch", "task_update",
-    "task_wait", "wiki_read", "wiki_write"}
+# 裸路径面＝CATALOG 正名全集（去 sleep 壳层本地）＋3 旧名（LEGACY_TO_V3，
+# 阶段 3 才删）——数据驱动随 CATALOG 扩（单面化阶段 1，ag-ce91e2；
+# 旧观察窗注：3 旧名仅此 HTTP 兼容面存活，MCP 面已退役，ag-8015ce）。
+LEGACY_ROUTES = (frozenset(CATALOG) - {"sleep"}) | frozenset(LEGACY_TO_V3)
 
 
 def adapt_request(name, params, role):
     """v2 工具名＋扁平参数（＋调用角色）→ (v3 正名, v3 规范参数)。
 
     - 旧名映射：reverify→task_reverify、post→message_post、check_mail→
-      message_pull；余 13 路同名直过（v2 扁平键面＝v3 ToolSpec，F163 已锚）。
-    - task_create：扁平校验→分组→nested 规范形（缺席 deliverable＝None，
-      模块 docstring 口径）；受信角色（非 worker）project_dir 必填＝v2
-      边缘 KeyError→400 同档拒。
+      message_pull；余同名直过（正名全集 validate_params 同判）。
+    - task_create：双形状兼容（单面化阶段 1）——请求含 execution/verify/
+      delivery 任一组键＝嵌套直通 validate_task_create（对齐 /v3 面同
+      语义）；无组键＝v2 扁平支 task_create_v2_to_nested 原样（缺席
+      deliverable＝None，模块 docstring 口径）；受信角色（非 worker）
+      project_dir 必填＝v2 边缘 KeyError→400 同档拒（仅扁平支）。
     - worker 显式写面字段原样进 spec（不洗不丢）——拒绝矩阵归服务层
       tasksvc._worker_matrix 同场判定（forbidden/403 与 v2 task.create 同档，
       适配层不越权改码）。
@@ -46,7 +47,7 @@ def adapt_request(name, params, role):
     if name not in LEGACY_ROUTES:
         raise ContractError(
             "invalid_argument",
-            f"{name!r} 非 v2 服务端路由（16 根路由；sleep 壳层本地）",
+            f"{name!r} 非裸路径服务端路由（正名全集＋3 旧名；sleep 壳层本地）",
             {"tool": name})
     if role not in ROLES:
         raise ContractError(
@@ -55,6 +56,9 @@ def adapt_request(name, params, role):
             {"field": "role"})
     v3 = LEGACY_TO_V3.get(name, name)
     if name == "task_create":
+        if any(k in params for k in TASK_CREATE_GROUPS):
+            # 组键 sniff：嵌套形状直通（对齐 /v3 面同语义，零扁平翻译）
+            return "task_create", validate_task_create(params)
         validate_params(name, params)  # 扁平面类型/enum/未知字段
         if role != "worker" and params.get("project_dir") is None:
             raise ContractError("invalid_argument", "缺字段: 'project_dir'",

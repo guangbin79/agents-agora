@@ -745,14 +745,15 @@ class TestV3Endpoints(_HttpBase):  # 断言7
             self.assertIn("定时器", tools[name]["description"])
             self.assertTrue(tools[name]["inputSchema"]["required"])
 
-    def test_legacy_face_has_no_timer_routes(self):
+    def test_legacy_face_timer_routes_collected(self):
+        # ag-ce91e2 阶段 1 裸面收编：timer 正名裸路径可达（原「legacy 面
+        # 无 timer 路由」404 钉随收编翻转）
         tid = self.mk()
-        for name in ("timer_create", "timer_cancel"):
-            s, b = self.call(name, {"task": tid, "target": "worker",
-                                    "after_seconds": 5}
-                             if name == "timer_create" else {"timer_id": "x"},
-                             self.root)
-            self.assertEqual((s, b), (404, {"error": "not found"}), name)
+        s, b = self.call("timer_create", {"task": tid, "target": "worker",
+                                          "after_seconds": 5}, self.root)
+        self.assertEqual(s, 200, b)
+        s, b = self.call("timer_cancel", {"timer_id": b["timer"]}, self.root)
+        self.assertEqual(s, 200, b)
 
 
 class TestObservability(_HttpBase):  # 断言8
