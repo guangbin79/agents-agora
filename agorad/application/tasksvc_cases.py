@@ -93,6 +93,7 @@ def dispatch_window(store, msg, merge_seen, max_depth, quota, tid, t, wsid,
                 kind="credential",  # Req: F296 与重注入同形（信封门只放行 credential）
                 body=f"[agora] credential {tid}\nfile: {cred_path}",
                 dedup_key=f"credential:{tid}:{wsid}")
+    return out
 
 
 def update_verify_window(store, msg, merge_seen, tid, verify, now,
@@ -100,7 +101,7 @@ def update_verify_window(store, msg, merge_seen, tid, verify, now,
     """验收登记窗体：fresh 复读＋verify 登记落库＋审计＋worker 通知同窗 （dedup 键掺登记后 updated_ms：transport 同次登记重试去重，二次登记 改命令照推）。回 msg（提交后 dispatch 归调用方）。"""
     with store.uow():
         fresh = store.get_task(tid)
-        task = merge_seen(dataclasses.replace( fresh, verify=verify, updated_ms=now))
+        task = merge_seen(dataclasses.replace(fresh, verify=verify, updated_ms=now))
         store.upsert_task(task)
         store.append_event(Event(
             seq=0, ts_ms=now, actor=actor_sid, event=verify_ev, task=tid))
@@ -111,6 +112,7 @@ def update_verify_window(store, msg, merge_seen, tid, verify, now,
                 task_id=tid, kind="process",
                 body=f"[agora] verify 已登记: {cmd}",
                 dedup_key=f"verify_registered:{tid}:{task.updated_ms}")
+    return out
 
 
 def cancel_skip_confirmed_window(store, msg, merge_seen, tid, actor_sid,
@@ -133,6 +135,7 @@ def cancel_skip_confirmed_window(store, msg, merge_seen, tid, actor_sid,
                 body=f"任务 {tid} 已由 {actor_sid} 确认为有意跳过；"
                      f"原原因 {previous}",
                 dedup_key=f"skip_confirmed:{tid}:{now}")
+    return out
 
 
 def queue_cancel_window(store, merge_seen, tid, reason, now):

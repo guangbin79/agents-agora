@@ -52,28 +52,38 @@ import threading
 import time
 import typing
 
-from agorad.application.gateverify_cases import (accept_done_window,  # Req: F451 窗上移
-                                                 base_probe_window,
-                                                 conflict_window,
-                                                 gate_enter_notify_window,
-                                                 gate_latch_window,
-                                                 gate_review_window,
-                                                 infra_grace_window,
-                                                 infra_park_window,
-                                                 land_window,
-                                                 lane_acquire_window,
-                                                 lane_release_window,
-                                                 overrun_window,
-                                                 quality_fail_window,
-                                                 record_artifact_window,
-                                                 rebased_window,
-                                                 reopen_window,
-                                                 review_fail_window,
-                                                 revoke_window, tail_window)
+from agorad.application.gateverify_cases import (  # Req: F451 窗上移
+    accept_done_window,
+    base_probe_window,
+    conflict_window,
+    gate_enter_notify_window,
+    gate_latch_window,
+    gate_review_window,
+    infra_grace_window,
+    infra_park_window,
+    land_window,
+    lane_acquire_window,
+    lane_release_window,
+    overrun_window,
+    quality_fail_window,
+    rebased_window,
+    record_artifact_window,
+    reopen_window,
+    review_fail_window,
+    revoke_window,
+    tail_window,
+)
 from agorad.application.use_cases import append_event_now
 from agorad.contracts import ContractError
-from agorad.domain import (Artifact, BaseProbe, Event, Task,
-                           epoch_ms, dispatch_secret_key, FROZEN_TASK_STATES)
+from agorad.domain import (
+    FROZEN_TASK_STATES,
+    Artifact,
+    BaseProbe,
+    Event,
+    Task,
+    dispatch_secret_key,
+    epoch_ms,
+)
 
 _TAIL = 2000            # 通知面输出尾截断（v2 同口径）
 _RAW_TAIL = 400         # escalate raw 头截 500 预留量（v2 同口径）
@@ -571,7 +581,7 @@ class GateVerifyService:
                                      "post(done, commit)")
         # Req: F211 (F57) oc 可失败原语先于事务：败则零账面（v2 gate 同位）
         usage = self._collect_usage(worker_sid)
-        now, raced = self._now(), None
+        now = self._now()
         raced = accept_done_window(self._store, tid, worker_sid, c, usage, now)  # Req: F451 窗体上移（running 竞速复核＋done 落账＋审计同 uow）
         if raced is not None:
             return self._deny(tid, "state", raced)
@@ -1583,9 +1593,6 @@ class GateVerifyService:
     def _now(self):
         return self._clock()
 
-    def _ev(self, ts_ms, actor, event, task=None, detail=None):
-        return Event(seq=0, ts_ms=ts_ms, actor=actor, event=event, task=task,
-                     detail=detail)
 
     def _fire(self, name, phase, **context):
         if self._injector is not None:

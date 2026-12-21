@@ -51,15 +51,25 @@ import sys
 import time
 import typing
 
-from agorad.application.healthsvc_cases import (clear_infra_grace_window,  # Req: F451 窗上移
-                                                fail_streak_backfill_window,
-                                                mark_infra_backstop_window,
-                                                wait_resolved_window)
+from agorad.application.healthsvc_cases import (  # Req: F451 窗上移
+    clear_infra_grace_window,
+    fail_streak_backfill_window,
+    mark_infra_backstop_window,
+    wait_resolved_window,
+)
 from agorad.application.use_cases import append_event_now
-from agorad.domain import (ACTIVE_TASK_STATES, FAIL_STREAK_BLOCK, Credential,
-                           Event, REBUILDABLE_TASK_STATES, STALE_AFTER_MS,
-                           STALE_TASK_STATES, Task, WAIT_DONE_STATES,
-                           epoch_ms)
+from agorad.domain import (
+    ACTIVE_TASK_STATES,
+    FAIL_STREAK_BLOCK,
+    REBUILDABLE_TASK_STATES,
+    STALE_AFTER_MS,
+    STALE_TASK_STATES,
+    WAIT_DONE_STATES,
+    Credential,
+    Event,
+    Task,
+    epoch_ms,
+)
 
 KIND_STALLED = "stalled"
 KIND_ENV_GONE = "env-gone"
@@ -588,9 +598,9 @@ class HealthService:
             except Exception as e:
                 self._nudged[tid] = entry  # 半失败回填：动作下轮重试不丢报
                 try:  # 失败留痕（评审环 R3）：静默重试环不可观测，同 rejected 口径
-                    append_event_now(self._store, self._now, "health",
+                    append_event_now(self._store, lambda: now, "health",
                                      "auto_redispatch_error", tid,
-                                     {"note": f"zero_output retry: {e}"[:200]})  # Req: F451
+                                     {"note": f"zero_output retry: {e}"[:200]})  # Req: F451（now 预捕获——读点与迁移前一致）
                 except Exception:
                     pass
                 continue
@@ -729,9 +739,13 @@ class HealthService:
             # （达限即停自动重开；replace 直写不触发 bump 的自动 blocked——
             # 重派后立即 blocked 会废掉整条自愈车道）。写前重读新鲜行值
             # （C 册：快照 n 到写点隔整轮 tick，门侧并发 bump 可被旧值覆盖）
-            n = fail_streak_backfill_window(self._store, self._now, tid, t, n)  # Req: F451 窗体上移（写前重读新鲜行值，回爬梯后的 n）
+            # Req: F451 窗体上移（写前重读新鲜行值；box 承载 n——原窗内重绑
+            # 在 upsert 败时仍生效，返回值做不到，holder 原样）
+            box = [n]
+            fail_streak_backfill_window(self._store, self._now, tid, t, box)
         except Exception:
             pass  # 记账败不回滚重派（下轮爬升重新计，崩溃回退口径同内存态）
+        n = box[0]  # 原窗内重绑在 upsert 败时仍生效——box 回读对齐
         # 重派不刷基线（F15）→任务留在候选集且 _stale_seen 未复位，边沿
         # 永不再触发＝梯子爬不上去（评审环 R1）：丢弃边沿记忆——_stale_esc
         # 退避在本梯级窗尽时恰好到期，下轮重新拍僵＋nudge 新 worker——梯子
@@ -951,10 +965,10 @@ class HealthService:
             self._resume[tid] = (count + 1, now + self._resume_gap(count + 1),
                                  err_ts, wsid, upd_base, msg_base, now)
             try:  # 审计尽力而为（F54）
-                append_event_now(self._store, self._now, "health",
+                append_event_now(self._store, lambda: now, "health",
                                  "turn_resume", tid,
                                  {"count": count + 1, "error": err_type,
-                                  "injected": bool(ok)})  # Req: F451
+                                  "injected": bool(ok)})  # Req: F451（now 预捕获＝inj_ts 同值）
             except Exception:
                 pass
         for tid in [k for k in self._resume if k not in tasks]:
@@ -998,9 +1012,9 @@ class HealthService:
             except Exception:
                 continue
             try:
-                append_event_now(self._store, self._now, "health",
+                append_event_now(self._store, lambda: now, "health",
                                  "verify_infra_backstop",
-                                 tid)  # Req: F451 审计窗上移
+                                 tid)  # Req: F451（now 预捕获＝行标记同值）
             except Exception:  # R3 审计尽力而为（F54 口径）：败不吞唯一投队
                 pass
             self._requeue(tid)
@@ -1301,6 +1315,3 @@ class HealthService:
     def _now(self):
         return self._clock()
 
-    def _ev(self, ts_ms, actor, event, task=None, detail=None):
-        return Event(seq=0, ts_ms=ts_ms, actor=actor, event=event,
-                     task=task, detail=detail)

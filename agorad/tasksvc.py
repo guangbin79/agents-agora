@@ -1185,9 +1185,6 @@ class TaskService:
     def _now(self):
         return self._clock()
 
-    def _ev(self, ts_ms, actor, event, task=None, detail=None):
-        return Event(seq=0, ts_ms=ts_ms, actor=actor, event=event, task=task,
-                     detail=detail)
 
     def _get(self, tid):
         t = self._store.get_task(tid)

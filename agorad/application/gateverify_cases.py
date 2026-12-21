@@ -60,7 +60,7 @@ def gate_latch_window(store, tid, integration, now):
         gate = dataclasses.replace(
             fresh.gate, in_gate=True, gate_env=integration,
             verify_infra_grace=None)  # Req: F130 转 in_gate 撤销宽限计时
-        store.upsert_task(dataclasses.replace( fresh, gate=gate, updated_ms=now))
+        store.upsert_task(dataclasses.replace(fresh, gate=gate, updated_ms=now))
         store.append_event(Event(
             seq=0, ts_ms=now, actor="gate", event="gate_enter", task=tid,
             detail={"gate_env": integration}))
@@ -143,7 +143,7 @@ def gate_review_window(store, tid, cmd, head, now):
             fresh.gate, review_cache={"cmd": cmd, "commit": head,
                                       "ok": True, "ran_at_ms": now},
             review_fail_streak=0)  # 绿即复位（轮次态非任务态）
-        store.upsert_task(dataclasses.replace( fresh, gate=gate, updated_ms=now))
+        store.upsert_task(dataclasses.replace(fresh, gate=gate, updated_ms=now))
 
 
 def review_fail_window(store, msg, tid, body, now):

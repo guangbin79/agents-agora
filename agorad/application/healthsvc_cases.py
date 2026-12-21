@@ -38,17 +38,16 @@ def wait_resolved_window(store, msg, tid, dep, dep_state, now):
         return msgs
 
 
-def fail_streak_backfill_window(store, clock, tid, t, n):
-    """重派后连败回填窗体：写前重读新鲜行值（C 册：快照 n 到写点隔整轮 tick，门侧并发 bump 可被旧值覆盖）。回爬梯后的 n（调用方通知文引用）。"""
+def fail_streak_backfill_window(store, clock, tid, t, box):
+    """重派后连败回填窗体：写前重读新鲜行值（C 册：快照 n 到写点隔整轮 tick，门侧并发 bump 可被旧值覆盖）。box[0] 承载爬梯后的 n——原窗内重绑在 upsert 败时仍生效，返回值做不到，holder 原样。"""
     with store.uow():
         fresh = store.get_task(tid) or t  # 行缺席回落预检行
         # transition(dispatched) 已把 fresh 清零（再 dispatch 清连败）：
         # 保留预检累计值爬梯（R4：纯回读恒 0＝梯子恒 1 震荡，达限
         # zombie 永不可达）；max 仅让位复位后到达的门侧并发 bump
-        n = max(n, fresh.fail_streak)
+        box[0] = max(box[0], fresh.fail_streak)
         store.upsert_task(dataclasses.replace(
-            fresh, fail_streak=n + 1, updated_ms=clock()))
-    return n
+            fresh, fail_streak=box[0] + 1, updated_ms=clock()))
 
 
 def mark_infra_backstop_window(store, tid, since_ms, now):

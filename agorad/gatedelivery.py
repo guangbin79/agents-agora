@@ -284,7 +284,7 @@ class GateDeliveryService(GateVerifyService):
                             "再 post(done)")
         # Req: F211 (F57) oc 可失败原语先于事务：败则零账面（v2 gate 同位）
         usage = self._collect_usage(worker_sid)
-        now, raced = self._now(), None
+        now = self._now()
         raced = accept_done_window(self._store, tid, worker_sid, ref, usage,  # Req: F451 窗体上移（running 竞速复核＋done 落账＋审计同 uow）
                                    now)
         if raced is not None:
@@ -748,7 +748,7 @@ class GateDeliveryService(GateVerifyService):
         现场，处置权在派发方。note_cap 缺省 200（push_failed 尾巴无界防
         过载口径不变）；ag-9a680b 脏面三形明细走专用有界 note（入参自带
         20 行上限）显式抬帽至 _DIRTY_NOTE_TAIL。"""
-        now, msg = self._now(), None
+        now = self._now()
         # Req: F207 (F63) 交付失败 blocked 终态邮件正文＝会话行同文（必达
         # 独立于 dispatcher 登记——body 在登记判定外构造）
         body = (f"任务 {tid} 交付失败（{error}）——已 blocked"
@@ -773,7 +773,7 @@ class GateDeliveryService(GateVerifyService):
         closed ts=merged+1ms＋merged 窗双通道（result→disp＋milestone→worker
         ，v2 同款）＋delivery.delivered_at 落账。Req: F207 (F63) 门尾结算后
         终态邮件双呼（60s 窗吞门尾邻对）。"""
-        now, msgs = self._now(), []
+        now = self._now()
         ahead = None  # Req: F110/F171 出版对账（v2 _land 同位；UoW 外算——§4 禁子进程）
         probe = self._store.get_task(tid)
         if probe is not None:

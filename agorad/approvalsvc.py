@@ -698,9 +698,6 @@ class ApprovalService:
             pass
         return aid
 
-    def _ev(self, ts_ms, actor, event, task=None, detail=None):
-        return Event(seq=0, ts_ms=ts_ms, actor=actor, event=event, task=task,
-                     detail=detail)
 
     def _deny(self, actor_sid, role, tool, task_id, why):
         append_event_now(self._store, self._clock, actor_sid, EV_DENIED,
