@@ -123,8 +123,8 @@ class TestLayering(unittest.TestCase):
     def test_v3_cutover_layer(self):  # Req: F140/F218——切换/导出共用面仅 stdlib（派生件格式/原子写/互换原语；git 侧动词归 gitcutover）
         assert_only("agorad/cutover.py", may_import=[])
 
-    def test_v3_adapter_layer(self):  # Req: F141——v2 适配层仅 stdlib＋domain＋contracts（纯数据面翻译：请求/响应/错误/时间向，不 import storage/access；盘面/活性/探测经参数注入归 T13a 装配；SQL 圈禁由 test_sql_confined_to_storage 自动覆盖）
-        assert_only("agorad/adapter.py",
+    def test_v3_httpface_layer(self):  # Req: F141 创立（F449 正名）——HTTP 裸路径面仅 stdlib＋domain＋contracts（纯数据面翻译：请求/响应/错误/时间向，不 import storage/access；盘面/活性/探测经参数注入归 T13a 装配；SQL 圈禁由 test_sql_confined_to_storage 自动覆盖）
+        assert_only("agorad/httpface.py",
                     may_import=["agorad.domain", "agorad.contracts"])
 
     def test_v3_compose_layer(self):  # Req: F142——v3 装配层（§1 main 唯一装配的 v3 对应件）：services＋access＋cutover 导出器全可入；oc/gitx/runner/anchors 经构造注入（Protocol 面，本模块不构造真件）；Req: F218——后端恒 git（gitstore 直接入册，v2 core/storage 源面已删）；Req: F207——邮件外呼 send_email 装配面可入（email.json 在案即接线）
@@ -140,10 +140,10 @@ class TestLayering(unittest.TestCase):
                                 "agorad.verify_hygiene",
                                 "agorad.ledger_view"])  # Req: F212 搬家新家入册；Req: F215 视图装配入册
 
-    def test_v3_serverv3_layer(self):  # Req: F142——v3 传输层仅 contracts/adapter/domain＋application 服务（不 import storage/access——存储经 V3Stack 注入；board/doctor/消息形状经 adapter 翻译）；SQL 圈禁由 test_sql_confined_to_storage 自动覆盖
+    def test_v3_serverv3_layer(self):  # Req: F142——v3 传输层仅 contracts/httpface/domain＋application 服务（不 import storage/access——存储经 V3Stack 注入；board/doctor/消息形状经 httpface 翻译）；SQL 圈禁由 test_sql_confined_to_storage 自动覆盖
         assert_only("agorad/serverv3.py",
                     may_import=["agorad.domain", "agorad.contracts",
-                                "agorad.adapter", "agorad.tasksvc",
+                                "agorad.httpface", "agorad.tasksvc",
                                 "agorad.messaging", "agorad.authsvc",
                                 "agorad.healthsvc", "agorad.gateverify",
                                 "agorad.gatedelivery"])
@@ -172,7 +172,7 @@ class TestLayering(unittest.TestCase):
             "contracts.py", "domain.py", "messaging.py",
             "tasksvc.py", "timersvc.py", "approvalsvc.py", "gateverify.py",
             "gatedelivery.py", "authsvc.py", "healthsvc.py",
-            "cutover.py", "adapter.py", "compose.py", "serverv3.py",
+            "cutover.py", "httpface.py", "compose.py", "serverv3.py",
             "ledger_view.py", "ledger_history.py"}  # Req: F215——视图属 v3 应用层（git 只经注入 store）；Req: F227——时序面同款（git 只读派生面经 GitStore）
         for py in sorted((ROOT / "agorad").rglob("*.py")):
             text = py.read_text(encoding="utf-8")

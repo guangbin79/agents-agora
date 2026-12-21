@@ -1294,7 +1294,7 @@ class TaskService:
                                      local_status="not_required", error=None,
                                      conflict_files=None)  # Req: F105 残值必清
             # Req: F144 v2 external 确认不写 delivered_at（managed 专属）——
-            # conflict_files=None 显式在键归 adapter 写点规则
+            # conflict_files=None 显式在键归 httpface 写点规则
             task = task_transition(fresh, "merged", now_ms=now)
             task = reset_fail_streak(task, now_ms=now)
             task = task_transition(task, "closed", now_ms=now + 1)

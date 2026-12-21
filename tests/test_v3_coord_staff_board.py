@@ -13,7 +13,7 @@
 8 DeliveryPolicy.KINDS 含 coord/staff_note；decision("coord") 模式=WAKE。
 9 契约同步：POST_KINDS／golden enum／message_post repo 字段／staff_board
   ToolSpec（roles=_STAFF）／MCP tools/list 同面。
-10 legacy post 路由同面生效（coord/staff_note 经 v2 adapter 汇入同函数）；
+10 legacy post 路由同面生效（coord/staff_note 经 httpface 汇入同函数）；
   staff_board 为 v3-only 无 legacy 路由。
 """
 import json

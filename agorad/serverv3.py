@@ -36,8 +36,8 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from agorad.adapter import (
-    LEGACY_ROUTES,
+from agorad.httpface import (
+    BARE_ROUTES,
     adapt_request,
     board_default,
     board_full,
@@ -48,7 +48,7 @@ from agorad.adapter import (
     marks,
     task_row_detail,
 )
-from agorad.adapter import doctor as doctor_view
+from agorad.httpface import doctor as doctor_view
 from agorad.authsvc import ROOT_SID, AuthService  # F268 sid 形态校验/钉死位单源
 from agorad.contracts import (
     API_VERSION,
@@ -134,7 +134,7 @@ def _nested_task_create_schema():
 
 def v3_mcp_tools():
     """MCP tools/list 单源生成（断言4）：21 服务端工具＋sleep（22 件口径；
-    ⑧ 旧名三件退役零广告——裸路径调旧名走 _face_legacy 手拼拒面）。
+    ⑧ 旧名三件退役零广告——裸路径调旧名走 _face_bare 手拼拒面）。
     schema/描述自 contracts ToolSpec 生成——描述单源＝ToolSpec.desc；
     task_create 为 nested DTO 形，与受理面一致；Req: F190 marks。"""
     tools = []
@@ -194,14 +194,14 @@ class _V3Handler(BaseHTTPRequestHandler):
             return self._json(400, {"error": "坏 JSON/长度"})
         try:
             if len(parts) == 1:
-                return self._face_legacy(parts[0], body)
+                return self._face_bare(parts[0], body)
             return self._json(404, {"error": "not found"})
         except Exception as e:  # 兜底：带因 500，不让连接静默断（v2 同款）
             return self._json(500, {"error": str(e)})
 
-    # ---- legacy 面（单面化后唯一 HTTP 面；v2 兼容形状经 F141 适配层） ----
+    # ---- HTTP 裸路径面（唯一 HTTP 面；v2 兼容形状已随 ⑧ 退役——F141 创立/F449 正名） ----
 
-    def _face_legacy(self, name, body):
+    def _face_bare(self, name, body):
         if name == "cred_for_sid":  # 插件拉取面先于鉴权（缓存未命中才拉）
             return self._cred_for_sid(body)
         if name == "gate_deny":  # Req: F176 shim 拒绝审计上报面（信息面无鉴权）
@@ -217,7 +217,7 @@ class _V3Handler(BaseHTTPRequestHandler):
                 "message": f"{name!r} 已退役，正名 {canon}",
                 "details": {"retired": name, "canonical": canon},
                 "retryable": False}})
-        if name not in LEGACY_ROUTES and name not in (
+        if name not in BARE_ROUTES and name not in (
                 "task_nudge", "task_alarm", "root_rotate", "cred_revoke"):
             return self._json(404, {"error": "not found"})
         try:
@@ -269,7 +269,7 @@ class _V3Handler(BaseHTTPRequestHandler):
     def _dispatch(self, name, sid, role, params):
         stack = self.stack
         entry = _TOOL_HANDLERS.get(name)
-        if entry is None:  # 入口各自预筛（裸面＝LEGACY_ROUTES＋adapt_request），
+        if entry is None:  # 入口各自预筛（裸面＝BARE_ROUTES＋adapt_request），
             # 此处防御兜底
             raise ContractError("invalid_argument", f"未知工具: {name}")
         pre_row, handler = entry
@@ -678,7 +678,7 @@ class _V3Handler(BaseHTTPRequestHandler):
 
     def _board_detail(self, tid, row, tasks_map):
         """单任务明细（Req: F144＝v2 report.detail 全形状）：全字段行
-        （adapter.task_row_detail）＋事件链＋done 正文＋v2 三态判读
+        （httpface.task_row_detail）＋事件链＋done 正文＋v2 三态判读
         classification（终态 None/queued/stale_candidate/busy_round/fresh）
         ＋F116 lane 投影注入（内存态，v2 行内投影同款）。"""
         stack = self.stack
@@ -707,7 +707,7 @@ class _V3Handler(BaseHTTPRequestHandler):
                 pass
         return out
 
-    # ---- legacy 内部面 ----
+    # ---- 裸路径内部面 ----
 
     def _task_nudge(self, sid, role, body):
         """F73 手动提示：root 任意任务；任务派发方限己任务链。"""
@@ -874,7 +874,7 @@ class _V3Handler(BaseHTTPRequestHandler):
         return self._json(200, {"ok": True})
 
     def _approval_check(self, body):
-        """Req: F225 危险工具门第二腿的服务查询面（legacy 根路由，/cred_for_sid、
+        """Req: F225 危险工具门第二腿的服务查询面（裸路径根路由，/cred_for_sid、
         /gate_deny 同位：插件判定路径无可靠牌，回环单用户信任模型）。只读——
         shape 校验后径委 approvals.check（状态＋hash match 权威回放，幂等）。
         门只保「批的才执行」，不保「批了必执行」（漂移窗口为安全向残差）。"""
@@ -893,7 +893,7 @@ class _V3Handler(BaseHTTPRequestHandler):
             return self._json(status, payload)
 
     def _approval_execute(self, body):
-        """ag-1488c5 代执行写回面（approval_check 同位：legacy 根路由无鉴权
+        """ag-1488c5 代执行写回面（approval_check 同位：裸路径根路由无鉴权
         回环信任模型）：批准方（dispatcher/root/主会话）携引用代执行危险动作
         时插件 fire-and-forget 上报——服务侧 pending→executed 闭环＋outcome
         消息回流登记方（与 approval-ask 通知派发方通道对称）。task 可缺
@@ -950,7 +950,7 @@ class _V3Handler(BaseHTTPRequestHandler):
         return p, inner
 
     def _view_html(self, sid):
-        """GET /view 最小页（v2 view_html 同构，数据经 adapter）。"""
+        """GET /view 最小页（v2 view_html 同构，数据经 httpface）。"""
         esc = lambda v: html.escape(str(v))
         tasks_map = {t.id: t for t in self.stack.storage.tasks_all()}
         board = board_default(tasks_map, sid)
@@ -990,7 +990,7 @@ class _V3Handler(BaseHTTPRequestHandler):
 
 # ---- 路由表（声明化②，ag-74050d）：动作名→(pre_row, 处理器) 单点表——
 # 分发循环只认本表，键集恰＝CATALOG−{sleep}（sleep 壳层本地，裸面
-# LEGACY_ROUTES 数据驱动排除）；闭合断言 tests/test_v3_api_closure.py。
+# BARE_ROUTES 数据驱动排除）；闭合断言 tests/test_v3_api_closure.py。
 # pre_row＝建任务先于公共前置（行提取/愈合/鉴权/活性/开工迁移），唯一特例。
 _TOOL_HANDLERS = {
     "task_create": (True, _V3Handler._do_task_create),

@@ -101,7 +101,7 @@ class TestBuildRows(unittest.TestCase):
                                "t4": "merged", "t5": "blocked", "t6": "gone"})
 
     def test_bucket_failed_delivery_matches_server(self):  # Req: ag-419ad3
-        """客户端 _bucket 与 adapter.buckets 对齐：blocked＋
+        """客户端 _bucket 与 httpface.buckets 对齐：blocked＋
         delivery.status=failed→失败（不再错显 Blocked 桶）。"""
         b = board_tui._bucket
         self.assertEqual(b({"state": "blocked", "delivery": {

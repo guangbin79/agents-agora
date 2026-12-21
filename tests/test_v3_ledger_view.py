@@ -16,7 +16,7 @@ from pathlib import Path
 from unittest import mock
 
 from agorad import compose, gitstore, ledger_view as lv_mod
-from agorad.adapter import doctor as doctor_view
+from agorad.httpface import doctor as doctor_view
 from agorad.cutover import message_document
 from agorad.domain import Task
 from agorad.gitstore import GitStore
@@ -240,7 +240,7 @@ class TestWriteFailure(_ViewBase):
 
 
 class TestDoctorViewLag(_ViewBase):
-    """可观测：lag 投影＋doctor 条件键（adapter 单元＋HTTP 装配面）。"""
+    """可观测：lag 投影＋doctor 条件键（httpface 单元＋HTTP 装配面）。"""
 
     def test_lag_positive_when_view_behind(self):
         self._commit_task(TID, "todo")
@@ -251,7 +251,7 @@ class TestDoctorViewLag(_ViewBase):
         self.assertGreaterEqual(lag["commits"], 1)
         self.assertGreaterEqual(lag["seconds"], 0.0)
 
-    def test_adapter_conditional_key(self):
+    def test_httpface_conditional_key(self):
         tasks = {TID: self._commit_task(TID, "todo")}
         kw = dict(now_ms=1000, env_activity=lambda t: 0.0,
                   on_disk=lambda d: False)

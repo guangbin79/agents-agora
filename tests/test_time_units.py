@@ -8,14 +8,14 @@
 3. v2 消息 dict（message_dict）的 ts＝浮点秒字符串，replay_of 同为字符串。
 4. MailCursor.last_read_ms（agorad/domain.py）名带 _ms 实存消息 id（历史
    命名，勿按毫秒解读）：pull 写本批最大消息 id，messages_for_sid 按 id 比较。
-断言对象全取真实产出（adapter／GitStore＋服务夹具／生产渲染链），禁手写常量自证。
+断言对象全取真实产出（httpface／GitStore＋服务夹具／生产渲染链），禁手写常量自证。
 """
 import json
 import types
 import unittest
 from pathlib import Path
 
-from agorad import adapter, domain
+from agorad import httpface, domain
 from agorad.approvalsvc import ApprovalService
 from agorad.gitstore import GitStore, _task_data
 from agorad.ledger_view import _render_task
@@ -24,7 +24,7 @@ from agorad.timersvc import TimerService
 from tests import v3_harness as harness
 
 NOW = 1697930000000  # epoch ms 输入固定值（期望一律由产出换算，非自证常量）
-DOMAIN = Path(adapter.__file__).with_name("domain.py")
+DOMAIN = Path(httpface.__file__).with_name("domain.py")
 
 def _task(tid="ag-1", **over):
     f = dict(id=tid, state="running", title="t", dispatcher_sid="d1",
@@ -45,18 +45,18 @@ class TestTimeConventions(unittest.TestCase):
 
     def test_v2_rows_are_float_seconds(self):  # Req: F271 断言a
         t = _task()
-        row = adapter.task_row(t)
+        row = httpface.task_row(t)
         self.assertIsInstance(row["created"], float)
         self.assertEqual(round(row["created"] * 1000), t.created_ms)
         self.assertIsInstance(row["last_seen"], float)
         self.assertEqual(round(row["last_seen"] * 1000), t.last_seen_ms)
-        self.assertEqual(round(adapter.task_row_detail(t)["updated"] * 1000),
+        self.assertEqual(round(httpface.task_row_detail(t)["updated"] * 1000),
                          t.updated_ms)
 
     def test_message_ts_is_string_seconds(self):  # Req: F271 断言a
         m = domain.Message(id=7, ts_ms=NOW + 123, task_id="ag-1", kind="note",
                            from_sid="d1", to_sid="w1", body="b", replay_of=3)
-        row = adapter.message_dict(m)
+        row = httpface.message_dict(m)
         self.assertIsInstance(row["ts"], str)
         self.assertEqual(round(float(row["ts"]) * 1000), m.ts_ms)  # 毫秒可还原
         self.assertIsInstance(row["replay_of"], str)
@@ -95,7 +95,7 @@ class TestTimeConventions(unittest.TestCase):
         view = json.loads(_render_task(_task_data(store.get_task("ag-c1"))))
         self.assertIsInstance(view["created_ms"], int)
         self.assertEqual(view["created_ms"], t.created_ms)
-        self.assertEqual(round(adapter.task_row(t)["created"] * 1000),
+        self.assertEqual(round(httpface.task_row(t)["created"] * 1000),
                          view["created_ms"])
 
     def test_pull_cursor_stores_max_message_id(self):  # Req: F271 断言d

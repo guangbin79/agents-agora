@@ -11,7 +11,7 @@ import importlib.util
 import unittest
 from pathlib import Path
 
-from agorad.adapter import LEGACY_ROUTES
+from agorad.httpface import BARE_ROUTES
 from agorad.contracts import CATALOG
 from agorad.serverv3 import _TOOL_HANDLERS, v3_mcp_tools
 
@@ -24,7 +24,7 @@ _loader.exec_module(agora)  # extensionless CLI 直载（test_agora_wait 先例�
 
 # legacy POST 面无 v3 正名的特批四件（本集为测试侧复述，锁是单侧 assertIn
 # ——生产侧元组漂移由 nudge/alarm/cred 功能测试兜底，非双侧全等先例）
-_LEGACY_EXTRA = {"task_nudge", "task_alarm", "root_rotate", "cred_revoke"}
+_BARE_EXTRA = {"task_nudge", "task_alarm", "root_rotate", "cred_revoke"}
 
 # CLI 动词→路由名对应（锁本体：动词名消费 _parser() 真实输出对账，路由名
 # 逐一对服务面在案性判定；描述/enum 不锁——W5）
@@ -79,7 +79,7 @@ class TestSurfaceSync(unittest.TestCase):
         self.assertEqual(len(names), 22)  # 口径恰 22＝21 服务端＋sleep
         self.assertEqual(set(_TOOL_HANDLERS),  # 面三分发表＝面一−{sleep}
                          set(CATALOG) - {"sleep"})
-        self.assertEqual(set(LEGACY_ROUTES),  # 面三裸路径＝面一正名全集
+        self.assertEqual(set(BARE_ROUTES),  # 面三裸路径＝面一正名全集
                          set(CATALOG) - {"sleep"})
 
     def test_desc_sync(self):
@@ -118,7 +118,7 @@ class TestCliVerbRouteSync(unittest.TestCase):
                          set(_ORCH_ROUTES) | {"lint"})
         for routes in (*_CLI_ROUTES.values(), *_ORCH_ROUTES.values()):
             for r in routes:  # 单面化后全部裸正名路由
-                self.assertIn(r, set(LEGACY_ROUTES) | _LEGACY_EXTRA, r)
+                self.assertIn(r, set(BARE_ROUTES) | _BARE_EXTRA, r)
 
 
 if __name__ == "__main__":

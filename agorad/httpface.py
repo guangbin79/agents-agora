@@ -1,16 +1,18 @@
-"""agorad.adapter — v2↔v3 适配层（Req: F141，设计 §2/§3/§11）。
+"""agorad.httpface — HTTP 裸路径面（Req: F141 创立；Req: F449 由 adapter 正名）。
 
-v2 边缘（裸路径扁平参数/响应形状）↔ v3 服务面（正名/nested 规范
-形/domain 实体/epoch 毫秒）纯翻译：零 I/O、不 import storage/access——盘面/
-活性/探测经参数注入（T13a 装配），SQL 圈禁与分层由 test_architecture 锁定。
-保真锚＝tests/fixtures/v3_contract_golden.json＋tests/test_v3_characterization.py。
-计数注（单面化阶段 3，ag-a0cd5b）：裸路径面＝CATALOG 正名全集；3 旧名
-（reverify/post/check_mail）退役——调用即 400 unknown_action 手拼拒面
-（serverv3._face_legacy），LEGACY_TO_V3 映射随退役删除。
+v3 唯一 HTTP 面：裸路径工具名＋扁平参数/响应形状 ↔ v3 服务面（正名/
+nested 规范形/domain 实体/epoch 毫秒）纯翻译：零 I/O、不 import
+storage/access——盘面/活性/探测经参数注入（T13a 装配），SQL 圈禁与分层由
+test_architecture 锁定。保真锚＝tests/fixtures/v3_contract_golden.json＋
+tests/test_v3_characterization.py。
+史注：本模块原名 adapter（v2↔v3 适配层）；v2 兼容面已全退役（单面化
+阶段 3，ag-a0cd5b）——3 旧名（reverify/post/check_mail）调用即 400
+unknown_action 手拼拒面（serverv3._face_bare），LEGACY_TO_V3 映射随退役
+删除；现内容＝CATALOG 正名全集的裸路径投影。
 
 口径（F163×F135 张力→F222 合流）：缺席 deliverable 保持 None 交
-服务层派生 managed（v2「absent＝普通合并任务」保真、tasksvc None/
-out_of_band 语义分立；/v3 原生面同判，同名工具经适配语义零变化）。
+服务层派生 managed（「absent＝普通合并任务」保真、tasksvc None/
+out_of_band 语义分立；/v3 原生面同判，同名工具语义零变化）。
 """
 import time
 from pathlib import Path
@@ -32,11 +34,11 @@ from agorad.domain import (
     epoch_seconds,
 )
 
-# ---- 请求向（v2 边缘 → v3 服务面） ----
+# ---- 请求向（HTTP 裸路径 → v3 服务面） ----
 
 # 裸路径面＝CATALOG 正名全集（去 sleep 壳层本地）——数据驱动随 CATALOG 扩
-# （单面化阶段 3 收敛后唯一 HTTP 面；3 旧名退役拒面归 serverv3._face_legacy）。
-LEGACY_ROUTES = frozenset(CATALOG) - {"sleep"}
+# （单面化阶段 3 收敛后唯一 HTTP 面；3 旧名退役拒面归 serverv3._face_bare）。
+BARE_ROUTES = frozenset(CATALOG) - {"sleep"}
 
 
 def adapt_request(name, params, role):
@@ -48,9 +50,9 @@ def adapt_request(name, params, role):
       已清零）。
     - worker 显式写面字段原样进 spec（不洗不丢）——拒绝矩阵归服务层
       tasksvc._worker_matrix 同场判定（forbidden/403 与 v2 task.create 同档，
-      适配层不越权改码）。
+      本层不越权改码）。
     """
-    if name not in LEGACY_ROUTES:
+    if name not in BARE_ROUTES:
         raise ContractError(
             "invalid_argument",
             f"{name!r} 非裸路径服务端路由（正名全集；sleep 壳层本地）",
@@ -65,7 +67,7 @@ def adapt_request(name, params, role):
     return name, validate_params(name, params)
 
 
-# ---- 时间向（§3：epoch 毫秒 INTEGER → v2 浮点秒） ----
+# ---- 时间向（§3：epoch 毫秒 INTEGER → HTTP 浮点秒） ----
 
 
 def _seconds(ms):
@@ -73,7 +75,7 @@ def _seconds(ms):
     return None if ms is None else epoch_seconds(ms)
 
 
-# ---- 响应向（v3 domain 实体 → v2 响应形状） ----
+# ---- 响应向（v3 domain 实体 → HTTP 响应形状） ----
 
 # 与 core.report 同值镜像（core 禁兄弟 import，v2 原值 F128 golden 锚定）
 _MERGED = {"merged", "closed"}

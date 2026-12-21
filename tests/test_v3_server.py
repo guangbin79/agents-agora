@@ -6,7 +6,7 @@
 （Req: F145/F210——501 占位清零））；3 legacy 根
 路由（16 旧工具（含 marks，Req: F190）＋cred_for_sid/task_nudge/task_alarm
 ＋GET /view、/health
-经 adapter→v3；golden 抽样锚 board 键集/doctor 键/messages dict 形状）；
+经 httpface→v3；golden 抽样锚 board 键集/doctor 键/messages dict 形状）；
 4 MCP 壳对接（tools/list 服务端 contracts 单源生成 22 件＝21＋sleep/
 tools/call 路由 /v3/错误码与 ERROR_CODES golden 一致）；5 service.json
 （api_version=3/storage_version=3＋旧字段；/health 三键）；6 done 全链

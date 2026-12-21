@@ -12,7 +12,7 @@ B. 六处模块常量与 domain.FROZEN_TASK_STATES 同一对象（引用而非�
 C. cancelled 结算零邮件零调用（F241 后 TERMINAL_MAIL 无 cancelled，
    F270 调用点收闸不再空转）；merged 与 blocked 仍恰一封（零行为变化锚）。
 D. ./agora 与 domain/tasksvc 对应集互锁；board_tui._bucket ↔
-   adapter.buckets 已有 tests/test_board_tui 守卫（不重复）。
+   httpface.buckets 已有 tests/test_board_tui 守卫（不重复）。
 """
 import ast
 import importlib.machinery
@@ -20,7 +20,7 @@ import importlib.util
 import unittest
 from pathlib import Path
 
-from agorad import adapter, approvalsvc, authsvc, compose, domain, messaging
+from agorad import httpface, approvalsvc, authsvc, compose, domain, messaging
 from agorad import tasksvc, timersvc
 from agorad.tasksvc import TaskService
 from tests.test_v3_mail import _Base, _GitxStub
@@ -118,7 +118,7 @@ class TestSingleSource(unittest.TestCase):
                 ("timersvc.TASK_TERMINAL", timersvc.TASK_TERMINAL),
                 ("approvalsvc.TASK_TERMINAL", approvalsvc.TASK_TERMINAL),
                 ("compose.PeerBoard._TERMINAL", compose.PeerBoard._TERMINAL),
-                ("adapter._MARKS_SKIP", adapter._MARKS_SKIP)):
+                ("httpface._MARKS_SKIP", httpface._MARKS_SKIP)):
             self.assertIs(value, domain.FROZEN_TASK_STATES, name)
 
     def test_terminal_mail_set_single_source(self):

@@ -21,7 +21,7 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-from agorad import adapter, approvalsvc, compose, domain, serverv3
+from agorad import httpface, approvalsvc, compose, domain, serverv3
 from agorad.domain import GateState, Task
 from tests import v3_harness as harness
 from tests.test_v3_server import BRANCH, C, AnchorStub, GitxStub, RunnerStub
@@ -227,7 +227,7 @@ class TestGoldenDetailKeys(unittest.TestCase):
     """Req: F266 (f) — golden 键集锚驱动明细行投影（只增键，不改既有键）。"""
 
     def test_base_keys_always_in_and_f266_keys_none_default(self):
-        row = adapter.task_row_detail(domain.Task(id="ag-9"))
+        row = httpface.task_row_detail(domain.Task(id="ag-9"))
         self.assertEqual(sorted(row),
                          GOLDEN["board_detail_view"]["base_keys"])
         self.assertIsNone(row["group"])
@@ -235,7 +235,7 @@ class TestGoldenDetailKeys(unittest.TestCase):
         self.assertIsNone(row["blocked_reason"])
 
     def test_gated_keys_include_pending_cancel(self):
-        row = adapter.task_row_detail(domain.Task(
+        row = httpface.task_row_detail(domain.Task(
             id="ag-8", state="done",
             gate=GateState(in_gate=True, pending_cancel=True)))
         self.assertEqual(

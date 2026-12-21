@@ -26,7 +26,7 @@ import subprocess
 import time
 import unittest
 
-from agorad import adapter
+from agorad import httpface
 from agorad import domain
 from agorad.contracts import ContractError
 from agorad.domain import Credential, DeliveryState, GateState, VerifySpec
@@ -1371,7 +1371,7 @@ class TestUsageProjection(unittest.TestCase):  # 断言13：Req: F211（F57 usag
         return tid
 
     def board(self):
-        return adapter.board_full(
+        return httpface.board_full(
             {t.id: t for t in self.storage.tasks_all()},
             self.storage.events_all())
 
@@ -1403,7 +1403,7 @@ class TestUsageProjection(unittest.TestCase):  # 断言13：Req: F211（F57 usag
                          {"input": 5, "output": 0, "reasoning": 0,
                           "cache_read": 0, "cache_write": 0, "cost": 1.0,
                           "msgs": 1})  # 行内 dict 原样带
-        self.assertIn("usage", adapter.task_row_detail(
+        self.assertIn("usage", httpface.task_row_detail(
             self.storage.get_task(tid)))  # v2 detail＝全字段行含 usage
         self.assertEqual(v["stats"]["glm-5.3"]["tasks"], 1)  # F57 分桶出值
         self.seed("t2", state="todo")  # 无用量行键缺席合法（v2 sparse 段）

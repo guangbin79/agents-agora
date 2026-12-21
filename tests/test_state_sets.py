@@ -5,7 +5,7 @@ A. 对象同一性：在飞六态五副本、判僵五态两副本、等待终�
    domain 单一对象（引用而非值副本）。
 B. 源级守卫（AST）：agorad/ 下不再出现元素恰为在飞六态的容器字面量
    （domain.py 定义处豁免）。
-C. 阈值互锁：毫秒副本同值；秒制副本（adapter、./agora）换算互锁。
+C. 阈值互锁：毫秒副本同值；秒制副本（httpface、./agora）换算互锁。
 D. CLI 互锁：./agora TERMINAL＝domain.WAIT_DONE_STATES（仅 stdlib 禁
    import agorad，字面量保留由测试锚定；_LIVE/_AFTER_OK 既有互锁见
    test_terminal_sets，不重复）。
@@ -16,7 +16,7 @@ import importlib.util
 import unittest
 from pathlib import Path
 
-from agorad import adapter, authsvc, domain, healthsvc, serverv3, tasksvc
+from agorad import httpface, authsvc, domain, healthsvc, serverv3, tasksvc
 from agorad import timersvc
 from tests.test_terminal_sets import _assign_value_lines
 
@@ -72,7 +72,7 @@ class TestSingleSource(unittest.TestCase):
             self.assertIs(value, domain.ACTIVE_TASK_STATES, name)
 
     def test_stale_states_same_object(self):  # Req: F290 (a)
-        self.assertIs(adapter._STALE_STATES, domain.STALE_TASK_STATES)
+        self.assertIs(httpface._STALE_STATES, domain.STALE_TASK_STATES)
         self.assertIs(healthsvc._STALE_STATES, domain.STALE_TASK_STATES)
 
     def test_wait_done_states_same_object(self):  # Req: F290 (a)
@@ -98,7 +98,7 @@ class TestStaleThreshold(unittest.TestCase):
         self.assertEqual(tasksvc._STALE_AFTER_MS, domain.STALE_AFTER_MS)
 
     def test_second_copies_convert(self):  # Req: F290 (c)
-        self.assertEqual(adapter._STALE_AFTER, domain.STALE_AFTER_MS // 1000)
+        self.assertEqual(httpface._STALE_AFTER, domain.STALE_AFTER_MS // 1000)
 
 
 # ---- D. CLI 互锁（./agora 字面锚） ----

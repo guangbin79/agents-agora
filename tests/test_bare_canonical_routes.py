@@ -8,7 +8,7 @@ retired）；(c) 裸面正名投影恰闭合 CATALOG−{sleep}（多一少一都
 import time
 import unittest
 
-from agorad.adapter import LEGACY_ROUTES
+from agorad.httpface import BARE_ROUTES
 from agorad.contracts import CATALOG
 from agorad.serverv3 import _RETIRED_TOOLS
 from tests.test_v3_server import C, _ChainBase
@@ -120,7 +120,7 @@ class TestBareCanonClosure(unittest.TestCase):
     """(c)：裸面正名投影恰闭合 CATALOG−{sleep}。"""
 
     def test_projection_closed(self):
-        self.assertEqual(set(LEGACY_ROUTES),
+        self.assertEqual(set(BARE_ROUTES),
                          frozenset(CATALOG) - {"sleep"})
 
 
