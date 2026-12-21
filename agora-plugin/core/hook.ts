@@ -24,7 +24,7 @@ export const QUESTION_HINT =
 
 const TMP_ROOT = "/tmp/opencode"; // B3 设计定值
 const GATE_RECORD_DIRS = new Set([".omo", ".req-gate", ".review-loop", ".superpowers"]); // F33：门记录目录（新旧同收；.review-loop=评审环证据 1224fbd；.superpowers=SDD 账本/workspace 面，2026-11-02 实测误伤面）
-const WRITE_TOOLS = new Set(["edit", "write"]);
+const WRITE_TOOLS = new Set(["edit", "write", "batch_edit"]); // Req: BEDIT1：批量编辑同受派发闸（防主会话借新工具直写仓）
 const READISH_TOOLS = new Set(["read", "bash"]);
 
 export function agoraHome(homeDir = homedir()): string {
