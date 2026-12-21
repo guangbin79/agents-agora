@@ -25,7 +25,9 @@ def create_window(store, msg, max_pending, for_key, same_payload, reply_body,
                 f"{task.id}: 任务已终态"
                 f"（{live.state if live else '?'}）——不再受理 approval")
         if not live.dispatcher_sid:  # OCR round2：未派发任务无收件人
-            raise ContractError( "conflict", f"{task.id}: 任务未派发——无 dispatcher 可收审批请求")
+            raise ContractError(
+                "conflict",
+                f"{task.id}: 任务未派发——无 dispatcher 可收审批请求")
         if key is not None:
             hit = for_key(task.id, key)
             if hit is not None:
