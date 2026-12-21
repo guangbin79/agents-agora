@@ -12,7 +12,7 @@
       此处直接复用真实生成器
       agorad.serverv3.v3_mcp_tools()，禁手写第二份清单防契约漂移）
 
-另收 agora_mcp.py v2 面的工具 POST /<tool_name>：核 X-Agora-Token/X-Agora-Sid
+另收 agora_mcp.py 的工具 POST /<tool_name>（裸正名透传面）：核 X-Agora-Token/X-Agora-Sid
 （V3 断言面——shadow 附牌实收证据），回 {"ok": true, "tool": name}。
 
 启动即写 <home>/.agora/service.json {port}（shim lift 探端口）与

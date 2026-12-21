@@ -86,9 +86,19 @@ def work_contract(filename, marker, commit_msg):
 
 
 def create(e, goal, repo, verify="true", **extra):
-    body = {"goal": goal, "title": "f444-e2e", "project_dir": str(repo),
-            "verify_cmd": verify, "verify_base_exempt": True}
-    body.update(extra)
+    # 单面化阶段 3：裸 task_create 仅 nested 形状——extra 组键按组归位
+    body = {"goal": goal, "title": "f444-e2e",
+            "execution": {"project_dir": str(repo)},
+            "verify": {"cmd": verify, "verify_base_exempt": True}}
+    groups = {"model": "execution", "after": "execution",
+              "req_id": "execution", "client_key": "execution",
+              "quick": "execution", "harness": "execution",
+              "review_cmd": "verify", "verify_pending": "verify",
+              "timeout": "verify",
+              "deliverable": "delivery", "target_branch": "delivery"}
+    for k, v in extra.items():
+        g = groups.get(k)
+        (body[g].__setitem__(k, v) if g else body.__setitem__(k, v))
     st, r = http(e.port, "/task_create", body, e.token)
     check(st == 200 and r.get("task"), f"task_create: {st} {r}")
     return r["task"]
@@ -146,10 +156,11 @@ def x1_same_repo(e):
 def x2_client_key(e):
     repo = e.mk_repo("x2")
     body = {"goal": work_contract("x2.txt", "f443-x2", "x2 work"),
-            "title": "f444-e2e-x2", "project_dir": str(repo),
-            "verify_cmd": "test -f x2.txt && grep -q f443-x2 x2.txt",
-            "verify_base_exempt": True,
-            "client_key": "f444-x2-idem"}
+            "title": "f444-e2e-x2",
+            "execution": {"project_dir": str(repo),
+                          "client_key": "f444-x2-idem"},
+            "verify": {"cmd": "test -f x2.txt && grep -q f443-x2 x2.txt",
+                       "verify_base_exempt": True}}
     st, r1 = http(e.port, "/task_create", body, e.token)
     check(st == 200 and r1.get("task"), f"x2 create#1: {st} {r1}")
     st, r2 = http(e.port, "/task_create", body, e.token)

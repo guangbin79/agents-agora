@@ -293,9 +293,12 @@ class E2E:
         return d
 
     def create(self, goal, repo, verify="true"):
+        # 单面化阶段 3：裸 task_create 仅 nested 形状（扁平支已删）
         st, r = http(self.port, "/task_create", {
-            "goal": goal, "title": "f213-e2e", "project_dir": str(repo),
-            "verify_cmd": verify, "verify_base_exempt": True}, self.token)
+            "goal": goal, "title": "f213-e2e",
+            "execution": {"project_dir": str(repo)},
+            "verify": {"cmd": verify, "verify_base_exempt": True}},
+            self.token)
         check(st == 200 and r.get("task"), f"task_create: {st} {r}")
         return r["task"]
 
