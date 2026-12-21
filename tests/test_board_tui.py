@@ -1605,7 +1605,7 @@ class _DoctorPathStub(http.server.BaseHTTPRequestHandler):
 
 
 class TestDoctorFetchPath(unittest.TestCase):
-    """F287 doctor 取数迁移：d 键走 /v3/doctor（超时器/卫生投影只有 v3 有）。"""
+    """F287 doctor 取数（单面化阶段 3：d 键走裸 /doctor，投影迁共享分发）。"""
 
     def setUp(self):
         # 无头环境跑 run()：桩掉 curses 面（同 TestFullViewLazyDetail）
@@ -1625,11 +1625,11 @@ class TestDoctorFetchPath(unittest.TestCase):
         self.addCleanup(srv.server_close)
         return f"http://127.0.0.1:{srv.server_address[1]}"
 
-    def test_d_fetches_v3_doctor_and_renders_projections(self):  # Req: F287 断言c+d
+    def test_d_fetches_doctor_and_renders_projections(self):  # Req: F287 断言c+d
         _DoctorPathStub.paths = []
         scr = _FakeStdscr([ord("d"), ord("q")])
         run(scr, self._serve(_DoctorPathStub), "tok")
-        self.assertIn("/v3/doctor", _DoctorPathStub.paths)  # 取数缝路径断言
+        self.assertIn("/doctor", _DoctorPathStub.paths)  # 取数缝路径断言
         shown = [s for _, s in scr.lines]
         self.assertTrue(any("tm-abc" in s for s in shown))     # 超期 timer 可见
         self.assertTrue(any("ag-000001" in s for s in shown))  # 卫生 finding 可见

@@ -1,12 +1,12 @@
 """Req: F266 — 读模型三缺口补齐（真实服务夹具，先红后绿）。
 
 断言清单（任务页 ag-2ab939，逐条机械判定）：
-a 带 group 的任务：/v3 board(task) 的 task.group 等于建单值。
+a 带 group 的任务：裸面 board(task) 的 task.group 等于建单值。
 b cancel 后明细含 cancel_reason 原文；no-op 归档后含 noop_confirmed
   前缀的原因；blocked 任务同理露出 blocked_reason。
 c 门内排队取消后明细 pending_cancel 为 true；从未进门的行不含该键
   （与 in_gate 同规则）。
-d approval_request 后 /v3 board(task).approvals 列出该审批（id、
+d approval_request 后裸面 board(task).approvals 列出该审批（id、
   status=pending、deadline_ms）；approval_reply 后 status=approved。
 e legacy /board 单任务响应键集不变（无 timers/approvals 注入）。
 f golden 键集锚（v3_contract_golden.json board_detail_view）：恒在键
@@ -118,7 +118,8 @@ class _HttpBase(unittest.TestCase):
             return e.code, json.loads(e.read() or b"{}")
 
     def mk(self, goal="g", group=None):
-        body = {"goal": goal, "project_dir": "/repo", "verify_cmd": "true"}
+        body = {"goal": goal, "execution": {"project_dir": "/repo"},
+                "verify": {"cmd": "true"}}
         if group is not None:
             body["group"] = group
         s, b = self.call("task_create", body, self.root)
@@ -132,13 +133,13 @@ class _HttpBase(unittest.TestCase):
         s, b = self.call("cred_for_sid", {"sid": row.worker_sid})
         self.assertEqual(s, 200, b)
         wtok = b["token"]
-        s, b = self.call("post", {"task": tid, "kind": "question",
-                                  "body": "开工"}, wtok)
+        s, b = self.call("message_post", {"task": tid, "kind": "question",
+                                          "body": "开工"}, wtok)
         self.assertEqual(s, 200, b)
         return wtok
 
     def detail(self, tid):
-        s, b = self.call("v3/board", {"task": tid}, self.root)
+        s, b = self.call("board", {"task": tid}, self.root)
         self.assertEqual(s, 200, b)
         return b
 
@@ -156,7 +157,7 @@ class TestReadModelF266(_HttpBase):
         tid2 = self.mk()
         wtok = self.to_running(tid2)
         self.gitx.contained.add((C, BRANCH))  # 目标支已含 env HEAD＝零提交
-        s, b = self.call("v3/message_post",
+        s, b = self.call("message_post",
                          {"task": tid2, "kind": "question",
                           "body": "no-op: 上游已修"}, wtok)
         self.assertEqual(b.get("auto_cancelled"), True, b)
@@ -192,7 +193,7 @@ class TestReadModelF266(_HttpBase):
     def test_d_approvals_projection(self):  # Req: F266 (d)
         tid = self.mk()
         self.to_running(tid)
-        s, b = self.call("v3/approval_request",
+        s, b = self.call("approval_request",
                          {"task": tid, "business_action": "deploy-prod",
                           "reason": "上生产"}, self.root)
         self.assertEqual(s, 200, b)
@@ -200,7 +201,7 @@ class TestReadModelF266(_HttpBase):
         ap = self.detail(tid)["approvals"]
         self.assertEqual(ap["pending"], [{"id": aid, "status": "pending",
                                           "deadline_ms": deadline}])
-        s, b = self.call("v3/approval_reply",
+        s, b = self.call("approval_reply",
                          {"approval_id": aid, "decision": "approve"},
                          self.root)
         self.assertEqual(s, 200, b)
@@ -209,15 +210,17 @@ class TestReadModelF266(_HttpBase):
         self.assertEqual(ap["recent"][0]["id"], aid)
         self.assertEqual(ap["recent"][0]["status"], "approved")
 
-    def test_e_legacy_face_unchanged(self):  # Req: F266 (e)
+    def test_bare_face_projection_migrated(self):  # Req: F266 (e) 阶段 3 翻转
+        # 单面化阶段 3：/v3 面删除，timers/approvals 投影迁共享分发（裸面在键）
         tid = self.mk()
         self.to_running(tid)
-        s, legacy = self.call("board", {"task": tid}, self.root)
-        self.assertEqual(s, 200, legacy)
-        self.assertEqual(sorted(legacy),
-                         ["classification", "done_body", "events", "task"])
-        self.assertNotIn("timers", legacy)
-        self.assertNotIn("approvals", legacy)
+        s, b = self.call("board", {"task": tid}, self.root)
+        self.assertEqual(s, 200, b)
+        self.assertEqual(sorted(b),
+                         ["approvals", "classification", "done_body",
+                          "events", "task", "timers"])
+        self.assertIn("pending", b["timers"])
+        self.assertIn("pending", b["approvals"])
 
 
 class TestGoldenDetailKeys(unittest.TestCase):

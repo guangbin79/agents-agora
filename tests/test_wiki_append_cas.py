@@ -29,17 +29,16 @@ class TestV3WikiAppendCas(V3Base):  # Req: F180（v3 栈：legacy＋/v3 双面�
     def _r(self, path, face="wiki_read"):
         return self.call(face, {"path": path}, self.root)
 
-    def test_a1_a4_append_line_and_hash_both_faces(self):  # A1＋A4
+    def test_a1_a4_append_line_and_hash(self):  # A1＋A4（单面化后唯一裸面）
         self._w("spec/a1.md", {"text": "line-0"})
-        for face in ("wiki_write", "v3/wiki_write"):  # legacy 适配面＋v3 正名面
-            st, r = self._w("spec/a1.md", {"text": f"{face}\n",
-                                           "mode": "append"}, face)
-            self.assertEqual((st, r), (200, {"ok": True}), face)
+        st, r = self._w("spec/a1.md", {"text": "wiki_write\n",
+                                       "mode": "append"})
+        self.assertEqual((st, r), (200, {"ok": True}))
         st, r = self._r("spec/a1.md")
         self.assertEqual(st, 200)
-        self.assertEqual(r["text"], "line-0\nwiki_write\nv3/wiki_write\n")
+        self.assertEqual(r["text"], "line-0\nwiki_write\n")
         self.assertEqual(r["hash"], _sha(r["text"]))  # A4：hash＝页文本 sha256
-        st, r = self._r("spec/a1.md", "v3/wiki_read")
+        st, r = self._r("spec/a1.md")
         self.assertEqual((st, r["hash"]), (200, _sha(r["text"])))
         self._w("spec/a1b.md", {"text": "x"})  # 无尾换行页（round2 ocr low 锚）
         st, r = self._w("spec/a1b.md", {"text": "", "mode": "append"})
@@ -90,11 +89,9 @@ class TestV3WikiAppendCas(V3Base):  # Req: F180（v3 栈：legacy＋/v3 双面�
         _, r = self._r("spec/a3.md")
         self.assertEqual(r["text"], "v2\nv2b\n")
         st, r = self._w("spec/a3.md", {"text": "v4\n", "expected_hash": "stale"},
-                        face="v3/wiki_write")
+                        face="wiki_write")
         self.assertEqual(st, 409)
-        self.assertEqual(r["error"]["code"], "conflict")  # 结构化 409 语义
-        self.assertEqual(r["error"]["details"]["hash"], _sha("v2\nv2b\n"))
-        self.assertTrue(r["error"]["retryable"])
+        self.assertIn(_sha("v2\nv2b\n"), r["error"])  # 平面拒因携带实况哈希
         _, r = self._r("spec/a3.md")
         self.assertEqual(r["text"], "v2\nv2b\n")  # 页面零改动
 
@@ -110,10 +107,11 @@ class TestV3WikiAppendCas(V3Base):  # Req: F180（v3 栈：legacy＋/v3 双面�
 
     def test_bad_params_400(self):
         st, r = self._w("spec/bad.md", {"text": "x", "mode": "bogus"},
-                        face="v3/wiki_write")
-        self.assertEqual((st, r["error"]["code"]), (400, "invalid_argument"))
+                        face="wiki_write")
+        self.assertEqual(st, 400)
+        self.assertIn("mode", r["error"])
         st, _ = self._w("spec/bad.md", {"text": "x", "expected_hash": None},
-                        face="v3/wiki_write")
+                        face="wiki_write")
         self.assertEqual(st, 400)
         st, _ = self._w("tasks/bad.md", {"text": "x", "mode": "append"})
         self.assertEqual(st, 403)  # 独占守卫（resolve 后落点判）对 append 生效

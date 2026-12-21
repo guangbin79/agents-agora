@@ -1,8 +1,9 @@
 """四面同源锁（F307 regress 承接单 ag-dba48c）：CATALOG↔tools/list↔HTTP
-分发表↔CLI 动词名——②路由声明化（c4ea301）⑧MCP 别名退役（905bd7d）变更
-面的防漂移钉。各面消费真实输出比对（不复述常量）：动作集/描述/enum 逐项
-一致，tools/list 口径恰 22 件。CLI 为零依赖薄代理无 enum/描述手抄面（二
-审 W5 实核），只锁「动词名↔路由名对应」不锁描述。
+分发表↔CLI 动词名——②路由声明化（c4ea301）⑧MCP 别名退役（905bd7d）单面化
+阶段 3 /v3 面删除＋旧名退役（ag-a0cd5b）变更面的防漂移钉。各面消费真实输出
+比对（不复述常量）：动作集/描述/enum 逐项一致，tools/list 口径恰 22 件。
+CLI 为零依赖薄代理无 enum/描述手抄面（二审 W5 实核），只锁「动词名↔路由名
+对应」不锁描述。
 """
 import argparse
 import importlib.machinery
@@ -11,7 +12,7 @@ import unittest
 from pathlib import Path
 
 from agorad.adapter import LEGACY_ROUTES
-from agorad.contracts import CATALOG, LEGACY_TO_V3
+from agorad.contracts import CATALOG
 from agorad.serverv3 import _TOOL_HANDLERS, v3_mcp_tools
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -32,20 +33,20 @@ _CLI_ROUTES = {
     "watch": ("board",),
     "status": ("board", "doctor"),
     "cancel": ("task_cancel",),
-    "reverify": ("reverify",),
+    "reverify": ("task_reverify",),
     "enforce": ("enforce",),
     "rotate-root": ("root_rotate",),
     "revoke": ("cred_revoke",),
-    "apply": ("v3/task_create", "v3/board"),
-    "briefing": ("v3/board", "v3/doctor"),
+    "apply": ("task_create", "board"),
+    "briefing": ("board", "doctor"),
 }
 _ORCH_ROUTES = {  # orch 族在线子命令（lint 纯离线）
-    "new": ("v3/wiki_read", "v3/wiki_write"),
-    "relate": ("v3/wiki_read", "v3/wiki_write"),
-    "bind": ("v3/board", "v3/wiki_read", "v3/wiki_write"),
-    "note": ("v3/wiki_read", "v3/wiki_write"),
-    "plan": ("v3/wiki_read", "v3/board", "v3/doctor"),
-    "review": ("v3/wiki_read", "v3/wiki_write", "v3/board", "v3/doctor"),
+    "new": ("wiki_read", "wiki_write"),
+    "relate": ("wiki_read", "wiki_write"),
+    "bind": ("board", "wiki_read", "wiki_write"),
+    "note": ("wiki_read", "wiki_write"),
+    "plan": ("wiki_read", "board", "doctor"),
+    "review": ("wiki_read", "wiki_write", "board", "doctor"),
 }
 _TOP_OFFLINE = {"export", "backup", "switch", "rollback", "ledger"}
 
@@ -76,11 +77,10 @@ class TestSurfaceSync(unittest.TestCase):
         names = [t["name"] for t in tools]
         self.assertEqual(names, sorted(CATALOG))  # 面二＝面一（⑧ 旧名零广告）
         self.assertEqual(len(names), 22)  # 口径恰 22＝21 服务端＋sleep
-        self.assertEqual(set(_TOOL_HANDLERS),  # 面三 /v3 表＝面一−{sleep}
+        self.assertEqual(set(_TOOL_HANDLERS),  # 面三分发表＝面一−{sleep}
                          set(CATALOG) - {"sleep"})
-        legacy_canon = {LEGACY_TO_V3.get(r, r) for r in LEGACY_ROUTES}
-        self.assertLessEqual(  # 面三 legacy 裸路径正名投影 ⊆ 面一
-            legacy_canon, set(CATALOG) - {"sleep"})
+        self.assertEqual(set(LEGACY_ROUTES),  # 面三裸路径＝面一正名全集
+                         set(CATALOG) - {"sleep"})
 
     def test_desc_sync(self):
         self.assertEqual(  # 面二描述逐项＝面一 ToolSpec.desc
@@ -117,13 +117,8 @@ class TestCliVerbRouteSync(unittest.TestCase):
         self.assertEqual(set(_subs(top["orch"])),
                          set(_ORCH_ROUTES) | {"lint"})
         for routes in (*_CLI_ROUTES.values(), *_ORCH_ROUTES.values()):
-            for r in routes:
-                if r.startswith("v3/"):
-                    self.assertIn(r[3:],  # /v3 面＝CATALOG 正名
-                                  set(CATALOG) - {"sleep"}, r)
-                else:
-                    self.assertIn(r,  # legacy 裸路径面
-                                  set(LEGACY_ROUTES) | _LEGACY_EXTRA, r)
+            for r in routes:  # 单面化后全部裸正名路由
+                self.assertIn(r, set(LEGACY_ROUTES) | _LEGACY_EXTRA, r)
 
 
 if __name__ == "__main__":

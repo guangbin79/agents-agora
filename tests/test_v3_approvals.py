@@ -740,9 +740,10 @@ class _HttpBase(unittest.TestCase):
             return e.code, json.loads(e.read() or b"{}")
 
     def mk(self, goal="g"):
-        s, b = self.call("task_create", {"goal": goal,
-                                         "project_dir": "/repo",
-                                         "verify_cmd": "true"}, self.root)
+        s, b = self.call("task_create",
+                         {"goal": goal,
+                          "execution": {"project_dir": "/repo"},
+                          "verify": {"cmd": "true"}}, self.root)
         self.assertEqual(s, 200, b)
         return b["task"]
 
@@ -760,7 +761,7 @@ class TestHttpEndpoints(_HttpBase):  # 断言7
     def test_approval_request_reply_wired_full_chain(self):
         tid = self.mk()
         wsid, wtok = self.dispatch(tid)
-        s, b = self.call("v3/approval_request",
+        s, b = self.call("approval_request",
                          {"task": tid, "business_action": "deploy",
                           "reason": "上生产", "timeout_seconds": 1800},
                          wtok)
@@ -772,33 +773,32 @@ class TestHttpEndpoints(_HttpBase):  # 断言7
                  if m.kind == "approval" and m.to_sid != wsid]
         self.assertIn(f"[agora] approval {aid}".encode(),
                       ask.body)  # WAKE 通知 dispatcher（root）
-        s, b = self.call("v3/approval_reply",
+        s, b = self.call("approval_reply",
                          {"approval_id": aid, "decision": "approve"},
                          self.root)
         self.assertEqual((s, b["approval"], b["status"]),
                          (200, aid, "approved"))
-        s, b = self.call("check_mail", {}, wtok)
+        s, b = self.call("message_pull", {}, wtok)
         self.assertEqual(s, 200, b)
         joined = json.dumps(b, ensure_ascii=False)
         self.assertIn(f"approval {aid} approve", joined)
 
     def test_approval_endpoints_not_501(self):
         tid = self.mk()
-        s, b = self.call("v3/approval_request",
+        s, b = self.call("approval_request",
                          {"task": tid, "business_action": "x"}, self.root)
         self.assertNotEqual(s, 501)
-        s, b = self.call("v3/approval_reply",
+        s, b = self.call("approval_reply",
                          {"approval_id": "ap-nope", "decision": "approve"},
                          self.root)
-        self.assertEqual((s, b["error"]["code"]), (404, "not_found"))
+        self.assertEqual(s, 404)
 
     def test_approval_bad_payload_400(self):
-        s, b = self.call("v3/approval_request", {"reason": "x"}, self.root)
-        self.assertEqual((s, b["error"]["code"]),
-                         (400, "invalid_argument"))
+        s, b = self.call("approval_request", {"reason": "x"}, self.root)
+        self.assertEqual(s, 400)
 
     def test_catalog_description_synced(self):
-        s, b = self.call("v3/tools", method="GET")
+        s, b = self.call("tools", method="GET")
         tools = {t["name"]: t for t in b["tools"]}
         for name in ("approval_request", "approval_reply"):
             self.assertIn(name, tools)
@@ -1008,13 +1008,13 @@ class TestApprovalCheckFace(_HttpBase):  # Req: F225 /approval_check 插件拉�
     def _approved(self):
         tid = self.mk()
         wsid, wtok = self.dispatch(tid)
-        s, b = self.call("v3/approval_request", {
+        s, b = self.call("approval_request", {
             "task": tid, "business_action": "push main",
             "spec": {"tool": "bash", "input": {"command": "git push"}}},
             wtok)
         self.assertEqual(s, 200, b)
         aid = b["approval"]
-        s, b = self.call("v3/approval_reply",
+        s, b = self.call("approval_reply",
                          {"approval_id": aid, "decision": "approve"},
                          self.root)
         self.assertEqual(s, 200, b)
@@ -1060,7 +1060,7 @@ class TestApprovalExecuteFace(_HttpBase):  # ag-1488c5 /approval_execute 插件�
     def _pending(self):
         tid = self.mk()
         wsid, wtok = self.dispatch(tid)
-        s, b = self.call("v3/approval_request", {
+        s, b = self.call("approval_request", {
             "task": tid, "business_action": "push main",
             "spec": {"tool": "bash", "input": {"command": "git push"}}},
             wtok)
@@ -1075,7 +1075,7 @@ class TestApprovalExecuteFace(_HttpBase):  # ag-1488c5 /approval_execute 插件�
         self.assertEqual(
             (b["approval"], b["status"], b["task"], b["match"], b["executed"]),
             (aid, "executed", tid, True, True))
-        s, b = self.call("check_mail", {}, wtok)  # 登记方任务页可见（回流）
+        s, b = self.call("message_pull", {}, wtok)  # 登记方任务页可见（回流）
         self.assertEqual(s, 200, b)
         self.assertIn(f"approval {aid} executed by ses-main-1",
                       json.dumps(b, ensure_ascii=False))

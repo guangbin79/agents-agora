@@ -675,7 +675,7 @@ def doctor_page(v, now=None):
     lines.append("---- envs ----")
     lines += [f"{e['tid']} {'on-disk' if e['on_disk'] else 'missing'} {e['env_dir']}"
               for e in v.get("env", [])]
-    # Req: F287 两读投影可见（timers_overdue 只有 /v3 doctor 带）
+    # Req: F287 两读投影可见（timers_overdue 随单面化迁共享分发，裸面 doctor 带）
     lines.append("---- overdue timers ----")
     lines += [f"{tid}  overdue {sec}s" for tid, sec in v.get("timers_overdue", [])] \
         or ["（无）"]
@@ -911,7 +911,7 @@ def run(stdscr, base, token, home=None):
             _pull_detail()
         elif a.op == "doctor":
             try:
-                page = doctor_page(_call(base, token, "/v3/doctor", {}))
+                page = doctor_page(_call(base, token, "/doctor", {}))
             except Exception as e:
                 page = [f"doctor unavailable: {e}"]
         elif a.op == "tail":

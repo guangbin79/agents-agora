@@ -12,7 +12,7 @@ c. 两个端点：无牌得 401；dispatcher 牌与 worker 牌得 403 并落
 d. worker 牌被吊销后，其在飞任务的 cancel 路径不受影响（撤牌幂等）。
 e. CLI 两动词的成功与失败退出码有测试锚（discover/_call 取数缝桩）；
    agora --help 列出两动词。
-f. GET /v3/tools 条目数不扩（CATALOG＋旧别名计数不变），两新端点不在
+f. GET /tools 条目数不扩（CATALOG 计数不变），两新端点不在
    工具面（不扩 CATALOG 与 MCP 面——工具计数保持派发单裁定值）。
 """
 import contextlib
@@ -165,10 +165,10 @@ class TestRevokeThenCancel(_Base):
 
 
 class TestToolFaceStable(_Base):
-    """断言 f：GET /v3/tools 条目数不扩，两新端点不在工具面。"""
+    """断言 f：GET /tools 条目数不扩，两新端点不在工具面。"""
 
     def test_tools_count_unchanged_no_new_entries(self):  # Req: F268
-        s, b = self.call("v3/tools", method="GET")
+        s, b = self.call("tools", method="GET")
         self.assertEqual(s, 200)
         names = [t["name"] for t in b["tools"]]
         self.assertEqual(len(names),

@@ -360,11 +360,6 @@ CATALOG = {
                       desc="本地休眠指定秒数（壳层本地执行，不经服务端 /v3）"),
 }
 
-# v2 兼容面：16 个服务端路由＋sleep；旧名→v3 正名（timer/approval 无旧 schema）
-LEGACY_TO_V3 = {"reverify": "task_reverify", "post": "message_post",
-                "check_mail": "message_pull"}
-
-
 def validate_params(name, params):
     """按 ToolSpec 校验扁平（MCP/HTTP 边缘）参数；通过返回校验后的新 dict。"""
     spec = CATALOG[name]
@@ -476,7 +471,6 @@ V2_TASK_CREATE_MAP = {
     "deliverable": ("delivery", "deliverable"),
     "target_branch": ("delivery", "target_branch"),
     "harness": ("execution", "harness")}  # Req: F184
-_V2_FLAT_FIELDS = ("goal", "title", "group", *V2_TASK_CREATE_MAP)
 
 # Req: F272 v2 扁平面 task_create 口径与 nested 同源投影（desc/约束防漂移；
 # 在 ToolSpec 构造后回填——required/enums 已冻结不受影响）
@@ -489,23 +483,3 @@ for _k, (_g, _sub) in V2_TASK_CREATE_MAP.items():
     _flat_tc[_k].update(
         {k: _src[k] for k in ("desc", "minimum", "maximum", "pattern", "obj")
          if k in _src})
-
-
-def task_create_v2_to_nested(flat):
-    """纯函数：v2 扁平 task_create 参数→v3 nested 形；不校验值，
-    交 validate_task_create；未知扁平字段拒。"""
-    if not isinstance(flat, dict):
-        raise ContractError(
-            "invalid_argument",
-            f"params (task_create v2): expect object, "
-            f"got {type(flat).__name__}",
-            {"field": "params", "expect": "object"})
-    _reject_unknown(_V2_FLAT_FIELDS, flat, "task_create(v2)")
-    nested = {"execution": {}, "verify": {}, "delivery": {}}
-    for key in ("goal", "title", "group"):  # 缺席键不输出 None：显式 null 不作输入
-        if key in flat:
-            nested[key] = flat[key]
-    for key, (group, sub) in V2_TASK_CREATE_MAP.items():
-        if key in flat:
-            nested[group][sub] = flat[key]
-    return nested

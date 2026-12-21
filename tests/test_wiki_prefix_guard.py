@@ -23,17 +23,17 @@ from tests.test_v3_server import _Base as V3Base
 
 class TestV3WikiPrefixGuard(V3Base):  # Req: F219（v3 栈：/v3 正名面）
     def _w(self, path, body):
-        return self.call("v3/wiki_write", {"path": path, **body}, self.root)
+        return self.call("wiki_write", {"path": path, **body}, self.root)
 
     def _r(self, path):
-        return self.call("v3/wiki_read", {"path": path}, self.root)
+        return self.call("wiki_read", {"path": path}, self.root)
 
     def test_b1_wiki_prefix_rejected_no_landing(self):
         st, r = self._w("wiki/reported.md", {"text": "x"})
         self.assertEqual(st, 403)
-        self.assertEqual(r["error"]["code"], "forbidden")
-        self.assertIn("勿带 wiki/ 前缀", r["error"]["message"])
-        self.assertIn("wiki 根为基", r["error"]["message"])
+        self.assertEqual(st, 403)
+        self.assertIn("勿带 wiki/ 前缀", r["error"])
+        self.assertIn("wiki 根为基", r["error"])
         st, _ = self._w("wiki", {"text": "x"})  # 裸 "wiki"＝首段即命中
         self.assertEqual(st, 403)
         for probe in ("wiki/reported.md", "reported.md"):  # 零落盘
@@ -43,7 +43,7 @@ class TestV3WikiPrefixGuard(V3Base):  # Req: F219（v3 栈：/v3 正名面）
     def test_b2_wiki_tasks_double_prefix_still_rejected(self):
         st, r = self._w("wiki/tasks/x.md", {"text": "x"})
         self.assertEqual(st, 403)
-        self.assertEqual(r["error"]["code"], "forbidden")
+        self.assertEqual(st, 403)
 
     def test_b3_normal_paths_append_and_overwrite(self):
         st, r = self._w("probe/x.md", {"text": "base\n"})
@@ -66,9 +66,8 @@ class TestV3WikiPrefixGuard(V3Base):  # Req: F219（v3 栈：/v3 正名面）
     def test_b5_normalization_bypass_forms_rejected(self):  # Req: F219
         for path in ("./wiki/x.md", "probe/../wiki/x.md"):
             st, r = self._w(path, {"text": "x"})
-            self.assertEqual((st, r["error"]["code"]), (403, "forbidden"),
-                             path)
-            self.assertIn("勿带 wiki/ 前缀", r["error"]["message"], path)
+            self.assertEqual(st, 403)
+            self.assertIn("勿带 wiki/ 前缀", r["error"], path)
         st, _ = self._r("wiki/x.md")  # 零落盘
         self.assertEqual(st, 404)
 

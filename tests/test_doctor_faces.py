@@ -1,7 +1,7 @@
 """Req: F287 doctor 两读投影生产接线——verify_hygiene_findings 恒空修复。
 
 断言清单（任务页 ag-d850f2）：a 真实夹具（verify 含绝对路径 cd）两面
-（legacy /doctor 与 /v3/doctor）均报 ABSOLUTE_CD 且 tid 对得上；b 无卫生
+裸面 /doctor（单面化后唯一面）报 ABSOLUTE_CD 且 tid 对得上；b 无卫生
 问题任务该键仍 []（不误报）。夹具复用 test_v3_server._Base（test_v3_
 coord_staff_board 同款 import）。
 """
@@ -24,7 +24,7 @@ class TestDoctorVerifyHygiene(_Base):
                                   state="registered",
                                   registered_by=DISPATCHER,
                                   registered_at_ms=1)))
-        for path in ("doctor", "v3/doctor"):
+        for path in ("doctor",):  # 单面化后唯一裸面（原两面对照环收缩）
             with self.subTest(face=path):
                 s, b = self.call(path, {}, self.root)
                 self.assertEqual(s, 200, b)
@@ -35,16 +35,14 @@ class TestDoctorVerifyHygiene(_Base):
 
     def test_clean_tasks_report_empty(self):  # Req: F287 断言b
         self.mk(verify="true")
-        for path in ("doctor", "v3/doctor"):
+        for path in ("doctor",):  # 单面化后唯一裸面（原两面对照环收缩）
             with self.subTest(face=path):
                 s, b = self.call(path, {}, self.root)
                 self.assertEqual(s, 200, b)
                 self.assertEqual(b["verify_hygiene_findings"], [])
 
-    def test_v3_face_has_overdue_timers_legacy_not(self):  # Req: F287 边界
-        """timers_overdue 只挂 /v3 面（legacy 形状钉死不加键）。"""
+    def test_bare_face_has_overdue_timers(self):  # Req: F287 边界（阶段 3 翻转）
+        """timers_overdue 投影迁共享分发：裸面 doctor 在键（board_tui 消费）。"""
         self.mk()
-        _, lb = self.call("doctor", {}, self.root)
-        self.assertNotIn("timers_overdue", lb)
-        _, vb = self.call("v3/doctor", {}, self.root)
-        self.assertIn("timers_overdue", vb)
+        _, b = self.call("doctor", {}, self.root)
+        self.assertIn("timers_overdue", b)

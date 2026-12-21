@@ -46,10 +46,8 @@ class TestToolDescSingleSource(unittest.TestCase):
 
     def test_tools_list_desc_from_catalog(self):  # ①
         for t in v3_mcp_tools():
-            v3 = contracts.LEGACY_TO_V3.get(t["name"], t["name"])
-            desc = contracts.CATALOG[v3].desc
-            expect = desc if t["name"] == v3 else f"（v2 旧名→{v3}）{desc}"
-            self.assertEqual(t["description"], expect, t["name"])
+            self.assertEqual(t["description"],
+                             contracts.CATALOG[t["name"]].desc, t["name"])
 
     def test_all_specs_have_desc(self):  # ②
         for name, spec in contracts.CATALOG.items():

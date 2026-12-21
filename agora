@@ -7,7 +7,7 @@ docker wait / kubectl wait 约定。status 子命令（F28 防误杀）单查任
 判读：数据全取既有 /board 单任务视图＋/doctor（零服务端新端点），分类
 客户端推导。cancel 子命令（F104）薄代理 /task_cancel 中止任务——主会话
 持 dispatcher 牌经 MCP 被归属细判拒的他池任务，走 root CLI 通道取消。
-reverify 子命令（ag-d68faf）薄代理 /reverify 把 done 驻留任务重排入
+reverify 子命令（ag-d68faf）薄代理 /task_reverify 把 done 驻留任务重排入
 验证门——verify-dead 停车恢复不再依赖整服务重启。
 F140 离线动词（export/backup/switch/rollback）：v3 切换/导出/备份（设计
 §8/§9）——数据面＝本地 GitStore canonical journal 权威（经 agorad.cutover
@@ -247,13 +247,13 @@ def run_dispatch(a):
 
 
 def run_reverify(a):
-    """ag-d68faf done 驻留重排：薄代理 agorad /reverify 端点（单跳不重试，
+    """ag-d68faf done 驻留重排：薄代理 agorad /task_reverify 端点（单跳不重试，
     cancel 同款）——verify-dead 停车后派发方 task_update 换命令再经本动词
     重跑门，恢复不再依赖整服务重启。"""
     base, token = discover()
     if not token:
         raise Fail("root 牌缺失")
-    _call(base, token, "/reverify", {"task": a.task_id},
+    _call(base, token, "/task_reverify", {"task": a.task_id},
           timeout=_DISPATCH_TIMEOUT,  # 评审环 B-2：愈合前置探活最坏 ~20s（oc 10s×两跳含 401 重试）——5s 缺省＝假失败真已执行
           headers=_session_headers())
     print(f"reverify {a.task_id}: requeued")
@@ -762,7 +762,7 @@ def wiki_read_page(page):
     """读 wiki 页 → (text, hash)（hash＝CAS 基准，F180 同口径）；404 → Fail。"""
     base, token = discover()
     try:
-        r = _call(base, token, "/v3/wiki_read", {"path": f"{page}.md"})
+        r = _call(base, token, "/wiki_read", {"path": f"{page}.md"})
     except Fail as e:
         if getattr(e, "status", None) == 404:
             raise Fail(f"页不存在: {page}") from None
@@ -771,13 +771,13 @@ def wiki_read_page(page):
 
 
 def wiki_write_page(page, text, mode, expected_hash):
-    """写 wiki 页（零服务端新端点，/v3/wiki_write）：409 CAS 冲突 → 拒绝
+    """写 wiki 页（零服务端新端点，/wiki_write）：409 CAS 冲突 → 拒绝
     提示重试（不自动重试、不覆盖）；其余非 2xx 带服务端拒因原样抛。"""
     base, token = discover()
     body = {"path": f"{page}.md", "text": text, "mode": mode,
             "expected_hash": expected_hash}
     try:
-        return _call(base, token, "/v3/wiki_write", body)
+        return _call(base, token, "/wiki_write", body)
     except Fail as e:
         if getattr(e, "status", None) == 409:
             raise Fail("页面已被改动，重试") from None
@@ -785,10 +785,10 @@ def wiki_write_page(page, text, mode, expected_hash):
 
 
 def page_exists(page):
-    """页是否存在（读 /v3/wiki_read，404 → False；new 先验后写用）。"""
+    """页是否存在（读 /wiki_read，404 → False；new 先验后写用）。"""
     base, token = discover()
     try:
-        _call(base, token, "/v3/wiki_read", {"path": f"{page}.md"})
+        _call(base, token, "/wiki_read", {"path": f"{page}.md"})
         return True
     except Fail as e:
         if getattr(e, "status", None) == 404:
@@ -900,11 +900,11 @@ def with_note(text, line):
 
 
 def check_bind(tid, repo):
-    """E10 先验（查权威明细 /v3/board，不看可能滞后的 view/）：tid 存在且
+    """E10 先验（查权威明细 /board，不看可能滞后的 view/）：tid 存在且
     仓相符——repo 绝对路径比完整路径，否则比 project_dir 的 basename。"""
     base, token = discover()
     try:
-        t = _call(base, token, "/v3/board", {"task": tid})["task"]
+        t = _call(base, token, "/board", {"task": tid})["task"]
     except Fail as e:
         if getattr(e, "status", None) == 404:
             raise Fail(f"E10: 任务不存在: {tid}") from None
@@ -1340,9 +1340,9 @@ def view_task(tid):
 
 
 def fetch_full_board():
-    """POST /v3/board {"view": "full"} → 五桶＋tasks 全量（只读）。"""
+    """POST /board {"view": "full"} → 五桶＋tasks 全量（只读）。"""
     base, token = discover()
-    return _call(base, token, "/v3/board", {"view": "full"})
+    return _call(base, token, "/board", {"view": "full"})
 
 
 def pool_active(board, sid):
@@ -1412,7 +1412,7 @@ def run_orch_plan(a):
         print(render_brief(m, sheet, page))
     else:
         try:
-            doc = _call(*discover(), "/v3/doctor", {})
+            doc = _call(*discover(), "/doctor", {})
             models = doc.get("models") if isinstance(doc, dict) else None
         except (Fail, Transient, ValueError):
             models = None
@@ -1442,7 +1442,7 @@ def review_model(sheet, vt, now, starts=None):
         row = vt.get(t["tid"]) or {}
         state = row.get("state") or ""
         result = state if state in TERMINAL else ("?" if vt.get(t["tid"]) is None else "进行中")
-        # view 件＝dataclass 全字段（*_ms 毫秒）；/v3/board 明细行（adapter
+        # view 件＝dataclass 全字段（*_ms 毫秒）；/board 明细行（adapter
         # task_row_detail）＝created/updated/delivery.delivered_at 秒——两种形状
         # 都认；起点缺（无派发事件且 created 缺席）→ 历时未知写 ?，不从 0 起算
         # （评审环 R1 ocr）
@@ -1494,7 +1494,7 @@ def _dispatch_start(tid, cache):
     代表执行历时）；取不到 → None。cache＝本次运行记忆。"""
     if tid not in cache:
         try:
-            r = _call(*discover(), "/v3/board", {"task": tid})
+            r = _call(*discover(), "/board", {"task": tid})
             evs = r.get("events") if isinstance(r, dict) else None  # 网关错形不炸复盘（R1 B册）
         except (Fail, Transient, KeyError, TypeError):
             evs = None
@@ -1664,11 +1664,11 @@ def create_params(sheet, page, label, after_tid, known_dirs=None):
 
 
 def task_after(tid):
-    """建单回读：/v3/board 权威明细的 after（权威形态可能为串或列表，归一
+    """建单回读：/board 权威明细的 after（权威形态可能为串或列表，归一
     成列表）；404 → Fail。"""
     base, token = discover()
     try:
-        t = _call(base, token, "/v3/board", {"task": tid})["task"]
+        t = _call(base, token, "/board", {"task": tid})["task"]
     except Fail as e:
         if getattr(e, "status", None) == 404:
             raise Fail(f"建单回读失败，任务不存在: {tid}") from None
@@ -1682,7 +1682,7 @@ def run_apply(a):
     tid＋回读核对 after。缺省 dry-run 只打印每行请求体（不联网建单）。
     --apply 前置（任一不满足 → Fail 零写入退出 2）：会话 id、lint 无
     error、关系完备、范围内每行的「依赖」前驱已回填或在范围内（--only 对
-    未建前驱封闭）。--apply 按拓扑序逐行 POST /v3/task_create（头带
+    未建前驱封闭）。--apply 按拓扑序逐行 POST /task_create（头带
     X-Agora-Sid），逐行回读核对 after；失败即停——首行未写入原样抛（退
     出 2），已有写入回填已建行返回 3；after 不符照样回填（让单反映真实）
     返回 3；重跑跳过已回填行（client_key 幂等兜底不产生重复任务）。"""
@@ -1757,7 +1757,7 @@ def run_apply(a):
     new, problem = {}, None
     for i, lb in enumerate(order):
         try:
-            r = _call(base, token, "/v3/task_create",
+            r = _call(base, token, "/task_create",
                       create_params(sheet, a.page, lb, after_of(lb, new), ledger_dirs),
                       headers={"X-Agora-Sid": sid})
             tid = r.get("task") if isinstance(r, dict) else None
@@ -2015,13 +2015,13 @@ def _orch_pages():
 
 def _view_row(tid, cache):
     """full 白名单之外的行字段补读（fail_streak/cancel_reason/commit）：
-    view/tasks/<tid>.json 缺文件 → 回退一次 /v3/board 单任务明细；再取不到
+    view/tasks/<tid>.json 缺文件 → 回退一次 /board 单任务明细；再取不到
     → None（字段按 ? 显示，不崩）。cache＝本次运行记忆。"""
     if tid not in cache:
         row = view_task(tid)
         if row is None:
             try:
-                row = _call(*discover(), "/v3/board", {"task": tid})["task"]
+                row = _call(*discover(), "/board", {"task": tid})["task"]
             except (Fail, Transient, KeyError, TypeError):
                 row = None
         cache[tid] = row
@@ -2065,7 +2065,7 @@ def briefing_model(sids, days, now):
     （未应答＋顺序违背＋24h 升级）→ 在飞行 → 编排单进度 → 终态计数。"""
     try:
         board = fetch_full_board()
-        doc = _call(*discover(), "/v3/doctor", {})
+        doc = _call(*discover(), "/doctor", {})
     except (Fail, Transient) as e:
         raise Fail(f"看板不可达: {e}") from None
     msgs = load_messages()
@@ -2264,7 +2264,7 @@ def _orch_parsers(sub) -> None:
         "new", help="建编排单（骨架或 stdin 整页；CAS 空串 hash：页已存在即拒）",
         description="建编排单 orch/<topic>-<YYYYMMDD>.md：无 --from 写骨架"
                     "（保证 ## 留痕 是末节）；--from - 读 stdin 整页先 lint，"
-                    "有 error 拒写退出 1。写入经 /v3/wiki_write（CAS 建页），"
+                    "有 error 拒写退出 1。写入经 /wiki_write（CAS 建页），"
                     "页已存在零写入即拒（退出 2）。页名＝主题-日期；主题已以"
                     "同一日期结尾则不再追加（Req: F252）。",
         formatter_class=fmt)
@@ -2291,7 +2291,7 @@ def _orch_parsers(sub) -> None:
     bd = os_.add_parser(
         "bind", help="回填任务 tid（E10 先验后写，写后自动 lint）",
         description="回填机读块任务行的 tid 列：先对全部 label=tid 查权威明细"
-                    "（/v3/board）验任务存在与仓相符，一个不合法就一个都不写"
+                    "（/board）验任务存在与仓相符，一个不合法就一个都不写"
                     "（退出 2）；CAS 冲突退出 2；写后 lint 有 error 退出 3。",
         formatter_class=fmt)
     bd.add_argument("page", metavar="page", help="编排单页名（不带 orch/ 前缀与 .md）")
@@ -2555,8 +2555,8 @@ def _parser():
     app = sub.add_parser(
         "apply", help="照单落账：按编排单批量建单＋回填 tid＋回读核对 after（缺省 dry-run）",
         description="照单落账（F245，放顶层——orch 族不碰账本）：按 wiki 编排单"
-                    "的任务表逐行建单（POST /v3/task_create，头带 X-Agora-Sid 归"
-                    "属本会话）、tid 回填单上、逐行回读 /v3/board 核对 after。"
+                    "的任务表逐行建单（POST /task_create，头带 X-Agora-Sid 归"
+                    "属本会话）、tid 回填单上、逐行回读 /board 核对 after。"
                     "缺省 dry-run 只打印每行请求体；--apply 才真建。前置：会话"
                     "id、lint 无 error、关系完备、--only 对未建依赖前驱封闭。",
         epilog="退出码：0＝成功；2＝前置失败/CAS 或建单被拒（未写入）；\n"

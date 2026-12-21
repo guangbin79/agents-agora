@@ -43,8 +43,8 @@ class _CoordBase(_Base):
 
     def mk(self, token, project_dir="/repo"):
         s, b = self.call("task_create",
-                         {"goal": "g", "project_dir": project_dir,
-                          "verify_cmd": "true"}, token)
+                         {"goal": "g", "execution": {"project_dir": project_dir},
+                          "verify": {"cmd": "true"}}, token)
         self.assertEqual(s, 200, b)
         return b["task"]
 
@@ -52,12 +52,12 @@ class _CoordBase(_Base):
 class TestCoordPush(_CoordBase):
     def test_coord_delivered_to_target_dispatcher(self):  # 断言1
         tid_b = self.mk(self.tok_b)
-        s, b = self.call("v3/message_post",
+        s, b = self.call("message_post",
                          {"kind": "coord", "task": tid_b,
                           "body": "交接: F275 改 contracts.py 请避开"}, self.tok_a)
         self.assertEqual((s, sorted(b)), (200, ["message"]))
         # 落库：B 收件箱 message_pull 可拉
-        s, b = self.call("v3/message_pull", {}, self.tok_b)
+        s, b = self.call("message_pull", {}, self.tok_b)
         self.assertEqual(s, 200, b)
         coord = [m for m in b["messages"] if m["kind"] == "coord"]
         self.assertEqual(len(coord), 1)
@@ -71,30 +71,28 @@ class TestCoordPush(_CoordBase):
     def test_worker_token_rejected_on_new_faces(self):  # 断言2
         tid = self.mk(self.root)
         wsid, wtok = self.dispatch(tid)
-        cases = [("v3/message_post", {"kind": "coord", "task": tid,
-                                      "body": "x"}),
-                 ("v3/message_post", {"kind": "staff_note", "repo": REPO1,
-                                      "body": "x"}),
-                 ("v3/staff_board", {"repo": REPO1})]
-        for path, body in cases:
+        cases = [("message_post", {"kind": "coord", "task": tid,
+                                   "body": "x"}),
+                 ("message_post", {"kind": "staff_note", "repo": REPO1,
+                                   "body": "x"}),
+                 ("staff_board", {"repo": REPO1})]
+        for path, body in cases:  # 裸面 v2 平面错误：403 档即状态档
             s, b = self.call(path, body, wtok)
-            self.assertEqual((s, b["error"]["code"]), (403, "forbidden"),
-                             (path, b))
+            self.assertEqual(s, 403, (path, b))
 
     def test_coord_addressing(self):  # 断言3
-        s, b = self.call("v3/message_post",
+        s, b = self.call("message_post",
                          {"kind": "coord", "task": "ag-nope", "body": "x"},
                          self.tok_a)
-        self.assertEqual((s, b["error"]["code"]), (404, "not_found"))
-        s, b = self.call("v3/message_post", {"kind": "coord", "body": "x"},
+        self.assertEqual(s, 404)
+        s, b = self.call("message_post", {"kind": "coord", "body": "x"},
                          self.tok_a)
-        self.assertEqual((s, b["error"]["code"]),
-                         (400, "invalid_argument"))
+        self.assertEqual(s, 400)
 
 
 class TestStaffBoard(_CoordBase):
     def test_staff_note_write_readback(self):  # 断言4
-        s, b = self.call("v3/message_post",
+        s, b = self.call("message_post",
                          {"kind": "staff_note", "repo": REPO1,
                           "body": "认领: ag-f00c7c——路径 src/foo.py"},
                          self.tok_a)
@@ -104,7 +102,7 @@ class TestStaffBoard(_CoordBase):
         self.assertEqual((row["kind"], row["tag"], row["from"]),
                          ("staff_note", "claim", A))
         self.assertIn("src/foo.py", row["body"])
-        s, b = self.call("v3/staff_board", {"repo": REPO1}, self.tok_b)
+        s, b = self.call("staff_board", {"repo": REPO1}, self.tok_b)
         self.assertEqual(s, 200, b)
         self.assertEqual(len(b["messages"]), 1)
         m = b["messages"][0]
@@ -114,39 +112,38 @@ class TestStaffBoard(_CoordBase):
 
     def test_partition_isolation_and_tag_filter(self):  # 断言5
         for repo, body in ((REPO1, "确认: repo1 事实"), (REPO2, "认领: repo2")):
-            s, b = self.call("v3/message_post",
+            s, b = self.call("message_post",
                              {"kind": "staff_note", "repo": repo,
                               "body": body}, self.tok_a)
             self.assertEqual(s, 200, b)
-        s, b = self.call("v3/staff_board", {"repo": REPO1}, self.tok_a)
+        s, b = self.call("staff_board", {"repo": REPO1}, self.tok_a)
         self.assertEqual([m["tag"] for m in b["messages"]], ["fact"])
-        s, b = self.call("v3/staff_board", {"repo": REPO2}, self.tok_b)
+        s, b = self.call("staff_board", {"repo": REPO2}, self.tok_b)
         self.assertEqual([m["tag"] for m in b["messages"]], ["claim"])
-        s, b = self.call("v3/staff_board", {"tag": "fact"}, self.tok_a)
+        s, b = self.call("staff_board", {"tag": "fact"}, self.tok_a)
         self.assertEqual(len(b["messages"]), 1)  # repo2 的 claim 不可见
 
     def test_soft_limit_ten_per_author_repo(self):  # 断言6
         for i in range(10):
-            s, b = self.call("v3/message_post",
+            s, b = self.call("message_post",
                              {"kind": "staff_note", "repo": REPO1,
                               "body": f"note {i}"}, self.tok_a)
             self.assertEqual(s, 200, b)
-        s, b = self.call("v3/message_post",
+        s, b = self.call("message_post",
                          {"kind": "staff_note", "repo": REPO1,
                           "body": "第 11 条"}, self.tok_a)
-        self.assertEqual((s, b["error"]["code"]), (409, "conflict"))
+        self.assertEqual(s, 409)
         # 他仓不受该作者软限连带
-        s, b = self.call("v3/message_post",
+        s, b = self.call("message_post",
                          {"kind": "staff_note", "repo": REPO2,
                           "body": "另仓首条"}, self.tok_a)
         self.assertEqual(s, 200, b)
 
     def test_repo_field_rejected_on_other_kinds(self):  # 断言7
-        s, b = self.call("v3/message_post",
+        s, b = self.call("message_post",
                          {"kind": "note", "task": self.mk(self.tok_a),
                           "body": "x", "repo": REPO1}, self.tok_a)
-        self.assertEqual((s, b["error"]["code"]),
-                         (400, "invalid_argument"))
+        self.assertEqual(s, 400)
 
 
 class TestDomainAndContracts(unittest.TestCase):
@@ -185,22 +182,23 @@ class TestDomainAndContracts(unittest.TestCase):
 
 
 class TestLegacyRoute(_CoordBase):
-    def test_legacy_post_same_surface(self):  # 断言10
+    def test_retired_old_names_rejected(self):  # 断言10（阶段 3 退役改写）
+        # 旧名 post/check_mail 裸路径＝400 unknown_action（详钉归
+        # test_v3_face_retired）；正名 repo 滥用拒面照旧
         tid_b = self.mk(self.tok_b)
-        s, b = self.call("post", {"kind": "coord", "task": tid_b,
-                                  "body": "legacy coord"}, self.tok_a)
+        s, b = self.call("message_post", {"kind": "coord", "task": tid_b,
+                                          "body": "正名 coord"}, self.tok_a)
         self.assertEqual((s, sorted(b)), (200, ["message"]))
-        s, b = self.call("check_mail", {}, self.tok_b)
+        s, b = self.call("message_pull", {}, self.tok_b)
         self.assertEqual([m["kind"] for m in b["messages"]], ["coord"])
-        s, b = self.call("post", {"kind": "staff_note", "repo": REPO1,
-                                  "body": "认领: legacy"}, self.tok_a)
-        self.assertEqual(s, 200, b)
-        s, b = self.call("staff_board", {"repo": REPO1}, self.tok_b)
-        self.assertEqual(s, 200, b)  # ag-ce91e2 阶段 1 裸面收编正名（原 404 钉翻转）
-        self.assertIn("认领: legacy", json.dumps(b, ensure_ascii=False))
-        s, b = self.call("post", {"kind": "note", "task": tid_b,
-                                  "body": "x", "repo": REPO1}, self.tok_a)
-        self.assertEqual(s, 400)  # legacy 面同拒 repo 滥用
+        for old in ("post", "check_mail"):  # 手拼拒面：unknown_action 例外档
+            s, b = self.call(old, {}, self.tok_a)
+            self.assertEqual(s, 400, old)
+            self.assertEqual(b["error"]["code"], "unknown_action", old)
+        s, b = self.call("message_post", {"kind": "note", "task": tid_b,
+                                          "body": "x", "repo": REPO1},
+                         self.tok_a)
+        self.assertEqual(s, 400)  # 正名面同拒 repo 滥用
 
 
 class TestStaffBoardUnit(unittest.TestCase):

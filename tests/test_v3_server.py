@@ -34,7 +34,6 @@ from unittest import mock
 
 import agora_mcp
 from agorad import compose, contracts, gitstore, serverv3
-from agorad.domain import DeliveryState, VerifySpec
 from agorad.gitstore import GitStore
 from tests import v3_harness as harness
 
@@ -351,8 +350,10 @@ class _Base(unittest.TestCase):
     # ---- 链路助手 ----
 
     def mk(self, goal="g", verify="true"):
-        s, b = self.call("task_create", {"goal": goal, "project_dir": "/repo",
-                                         "verify_cmd": verify}, self.root)
+        s, b = self.call("task_create",
+                         {"goal": goal,
+                          "execution": {"project_dir": "/repo"},
+                          "verify": {"cmd": verify}}, self.root)
         self.assertEqual(s, 200, b)
         return b["task"]
 
@@ -366,8 +367,8 @@ class _Base(unittest.TestCase):
 
     def to_running(self, tid):
         wsid, wtok = self.dispatch(tid)
-        s, b = self.call("post", {"task": tid, "kind": "question",
-                                  "body": "开工知会"}, wtok)
+        s, b = self.call("message_post", {"task": tid, "kind": "question",
+                                          "body": "开工知会"}, wtok)
         self.assertEqual((s, b.get("state", "")), (200, ""))
         self.assertEqual(self.stack.storage.get_task(tid).state, "running")
         return wsid, wtok
@@ -395,7 +396,7 @@ class _ChainBase(_Base):
     def green_chain(self):
         tid = self.mk()
         wsid, wtok = self.to_running(tid)
-        s, b = self.call("post", {"task": tid, "kind": "done", "body": C},
+        s, b = self.call("message_post", {"task": tid, "kind": "done", "body": C},
                          wtok)
         self.assertEqual((s, b), (200, {"result": "accepted"}))
         return tid, wsid, wtok
@@ -434,8 +435,8 @@ class TestV3Routes(_Base):  # 断言2
     def test_catalog_tools_exposed(self):
         self.assertEqual(len(CANON), 21)  # Req: F190 marks＋F275 staff_board
         for name in sorted(CANON):
-            body = ({"goal": "g", "project_dir": "/repo",
-                     "verify_cmd": "true"} if name == "task_create"
+            body = ({"goal": "g", "execution": {"project_dir": "/repo"},
+                     "verify": {"cmd": "true"}} if name == "task_create"
                     else {"task": "ag-nope"} if "task" in
                     contracts.CATALOG[name].request
                     else {} if name in ("message_pull", "board", "doctor",
@@ -448,26 +449,17 @@ class TestV3Routes(_Base):  # 断言2
                     else {"repo": "/repo"}
                     if name in ("repo_board", "staff_board")
                     else {"target": "worker", "seconds": 5})
-            s, b = self.call(f"v3/{name}", body, self.root)
+            s, b = self.call(name, body, self.root)
             self.assertFalse(s == 404 and b == {"error": "not found"},
                              (name, b))  # 路由可达（404 仅契约 not_found）
-            if s != 200:
-                self.assertEqual(s, contracts.http_status(b["error"]["code"]),
-                                 (name, b))
-            else:
-                self.assertNotIn("error", b, name)
-
-    def test_sleep_not_routed_server_side(self):
-        s, b = self.call("v3/sleep", {"seconds": 1}, self.root)
-        self.assertEqual(s, 400)
-        self.assertEqual(b["error"]["code"], "invalid_argument")
 
     def test_auth_and_error_surface(self):
-        s, b = self.call("v3/board", {}, "bad-token")
-        self.assertEqual((s, b["error"]["code"]), (401, "unauthorized"))
-        s, b = self.call("v3/board", {"bogus": 1}, self.root)
-        self.assertEqual((s, b["error"]["code"]), (400, "invalid_argument"))
-        s, b = self.call("v3/doctor", {}, self.root)
+        s, b = self.call("board", {}, "bad-token")
+        self.assertEqual((s, b), (401, {"error": "无牌或牌无效"}))
+        s, b = self.call("board", {"bogus": 1}, self.root)
+        self.assertEqual(s, 400)
+        self.assertIn("bogus", b["error"])  # v2 平面错误串带拒因
+        s, b = self.call("doctor", {}, self.root)
         self.assertEqual(s, 200)
         with self.subTest("error map 与 ERROR_TABLE 一致"):
             for code in contracts.ERROR_TABLE:
@@ -481,18 +473,17 @@ class TestV3Routes(_Base):  # 断言2
         _, wtok = self.dispatch(tid)
         for tool, body in (("board", {}), ("doctor", {}), ("enforce",
                                                            {"on": True})):
-            s, b = self.call(f"v3/{tool}", body, wtok)
-            self.assertEqual((s, b["error"]["code"]), (403, "forbidden"),
-                             tool)
-        s, b = self.call("v3/task_update", {"task": tid,
+            s, b = self.call(f"{tool}", body, wtok)
+            self.assertEqual(s, 403, tool)
+        s, b = self.call("task_update", {"task": tid,
                                             "verify_cmd": "x"}, wtok)
-        self.assertEqual((s, b["error"]["code"]), (403, "forbidden"))
+        self.assertEqual(s, 403)
         evs = [e.event for e in self.stack.storage.events_all()]
         self.assertIn("auth_denied", evs)  # 越权审计
 
     def test_unknown_task_structured_not_found(self):
-        s, b = self.call("v3/task_cancel", {"task": "ag-nope"}, self.root)
-        self.assertEqual((s, b["error"]["code"]), (404, "not_found"))
+        s, b = self.call("task_cancel", {"task": "ag-nope"}, self.root)
+        self.assertEqual(s, 404)
 
     def test_dispatch_dirty_target_repo_warns_only(self):  # ag-9a680b (d)
         # 派发前只读脏仓预警：spawn 前 porcelain 非空→响应附「target repo is
@@ -500,7 +491,7 @@ class TestV3Routes(_Base):  # 断言2
         tid = self.mk()
         self.gitx.status_records_value = ["?? linux-arm64-out/",
                                           "?? .req-gate/ag-x.md"]
-        s, b = self.call("v3/task_dispatch", {"task": tid}, self.root)
+        s, b = self.call("task_dispatch", {"task": tid}, self.root)
         self.assertEqual(s, 200, b)
         self.assertEqual(b["task"], tid)
         self.assertIn("target repo is dirty", b.get("warning", ""))
@@ -513,7 +504,7 @@ class TestV3Routes(_Base):  # 断言2
 
     def test_dispatch_clean_target_repo_no_warning(self):
         tid = self.mk()
-        s, b = self.call("v3/task_dispatch", {"task": tid}, self.root)
+        s, b = self.call("task_dispatch", {"task": tid}, self.root)
         self.assertEqual((s, b.get("warning", "")), (200, ""))  # 全净零警行
 
 
@@ -528,7 +519,7 @@ class TestDeliveryDefault(_Base):  # Req: F222
         return self.stack.storage.get_task(tid)
 
     def test_v3_face_absent_delivery_means_managed(self):
-        s, b = self.call("v3/task_create",
+        s, b = self.call("task_create",
                          {"goal": "g",
                           "execution": {"project_dir": "/repo"},
                           "verify": {"cmd": "true"}}, self.root)
@@ -538,7 +529,7 @@ class TestDeliveryDefault(_Base):  # Req: F222
         self.assertEqual(row.delivery.mode, "managed")  # 投影在位
 
     def test_v3_face_explicit_out_of_band_stays_review_only(self):
-        s, b = self.call("v3/task_create",
+        s, b = self.call("task_create",
                          {"goal": "g",
                           "execution": {"project_dir": "/repo"},
                           "verify": {"cmd": "true"},
@@ -550,8 +541,12 @@ class TestDeliveryDefault(_Base):  # Req: F222
         self.assertIsNone(row.delivery)  # 零投影旧门协议不变
 
     def test_legacy_face_absent_delivery_unchanged(self):
-        s, b = self.call("task_create", {"goal": "g", "project_dir": "/repo",
-                                         "verify_cmd": "true"}, self.root)
+        # 单面化阶段 3：裸 task_create 仅 nested 形状（原 /v3 与 legacy 两面
+        # 合流口径，F222 缺省 None＝managed）
+        s, b = self.call("task_create",
+                         {"goal": "g",
+                          "execution": {"project_dir": "/repo"},
+                          "verify": {"cmd": "true"}}, self.root)
         self.assertEqual(s, 200, b)
         row = self._row(b["task"])
         self.assertIsNone(row.deliverable)
@@ -560,7 +555,7 @@ class TestDeliveryDefault(_Base):  # Req: F222
     def test_v3_worker_subtask_absent_delivery_not_rejected(self):
         tid = self.mk()
         _, wtok = self.dispatch(tid)
-        s, b = self.call("v3/task_create", {"goal": "sub"}, wtok)
+        s, b = self.call("task_create", {"goal": "sub"}, wtok)
         self.assertEqual(s, 200, b)
         row = self._row(b["task"])
         self.assertIsNone(row.deliverable)  # 缺省 None 不误触 worker 矩阵
@@ -568,14 +563,19 @@ class TestDeliveryDefault(_Base):  # Req: F222
 
 
 class TestLegacyRoutes(_Base):  # 断言3
-    def test_golden_routes_reachable(self):  # 16 路由（15 v2 根路由＋marks，Req: F190）
+    def test_golden_routes_reachable(self):  # golden 16 根路由（含退役三旧名）
         for name in sorted(GOLDEN["mcp"]["http_tool_routes"]):
-            body = ({"goal": f"g-{name}", "project_dir": "/repo",
-                     "verify_cmd": "true"} if name == "task_create"
+            if name in serverv3._RETIRED_TOOLS:  # 阶段 3：旧名＝400 拒面
+                # （详钉归 test_v3_face_retired；此处钉 golden 路由仍被寻址）
+                s, b = self.call(name, {}, self.root)
+                self.assertEqual(s, 400, (name, s, b))
+                continue
+            body = ({"goal": f"g-{name}",
+                     "execution": {"project_dir": "/repo"},
+                     "verify": {"cmd": "true"}} if name == "task_create"
                     else {"task": "ag-nope"} if "task" in
-                    contracts.CATALOG[contracts.LEGACY_TO_V3.get(name, name)]
-                    .request
-                    else {"kind": "note", "body": "x"} if name == "post"
+                    contracts.CATALOG[name].request
+                    else {"kind": "note", "body": "x"} if name == "message_post"
                     else {"path": "x.md", "text": "t"} if name == "wiki_write"
                     else {"path": "x.md"} if name == "wiki_read"
                     else {"on": True} if name == "enforce"
@@ -623,14 +623,15 @@ class TestLegacyRoutes(_Base):  # 断言3
         self.assertEqual(b["models"], ["prov/a", "prov/b"])
         self.assertEqual(keys - set(GOLDEN["doctor"]["base_keys"])
                          - set(GOLDEN["doctor"]["models_keys"]),
-                         {"view_lag"})  # Req: F218——git 唯一后端恒挂派生视图
+                         {"view_lag",  # Req: F218——git 唯一后端恒挂派生视图
+                          "timers_overdue"})  # F145 投影迁共享分发（阶段 3）
 
     def test_message_dict_shape_golden(self):
         tid = self.mk()
         wsid, wtok = self.dispatch(tid)
-        self.call("post", {"task": tid, "kind": "question", "body": "q1"},
+        self.call("message_post", {"task": tid, "kind": "question", "body": "q1"},
                   wtok)
-        s, b = self.call("check_mail", {}, self.root)
+        s, b = self.call("message_pull", {}, self.root)
         self.assertEqual(s, 200)
         msgs = b["messages"]
         self.assertTrue(msgs)
@@ -646,9 +647,10 @@ class TestLegacyRoutes(_Base):  # 断言3
         self.assertIsInstance(b["error"], str)
         s, b = self.call("board", {})
         self.assertEqual((s, b), (401, {"error": "无牌或牌无效"}))
-        s, b = self.call("task_create", {"goal": "g"}, self.root)
+        s, b = self.call("task_create", {"goal": "g", "verify_cmd": "x"},
+                         self.root)  # 扁平支已删：未知键 400 平面拒（指点分组）
         self.assertEqual(s, 400)
-        self.assertIn("project_dir", b["error"])
+        self.assertIn("verify_cmd", b["error"])
 
     def test_health_route(self):
         s, b = self.call("health", method="GET", token=self.root)
@@ -783,7 +785,7 @@ class TestNudgeAlarm(_ChainBase):  # A-F1：legacy 内部面机械锚（task_nud
     def test_alarm_paths(self):
         tid = self.mk()
         wsid, wtok = self.dispatch(tid)
-        self.call("post", {"task": tid, "kind": "question", "body": "q"}, wtok)
+        self.call("message_post", {"task": tid, "kind": "question", "body": "q"}, wtok)
         s, b = self.call("task_alarm", {"task": tid}, self.root)
         self.assertEqual((s, b), (200, {"alarmed": True}))
         s, b = self.call("task_alarm", {"task": tid}, wtok)  # 仅 root
@@ -801,10 +803,10 @@ class TestWikiFaces(_Base):  # OCR-1/C-1/B-2 修复锚：新建页/规范化守�
         self.assertEqual((s, b), (200, {"ok": True}))
         s, b = self.call("wiki_read", {"path": "spec/x.md"}, self.root)
         self.assertEqual((s, b["text"]), (200, "# t"))
-        s, b = self.call("v3/wiki_write", {"path": "spec/y.md", "text": "z"},
+        s, b = self.call("wiki_write", {"path": "spec/y.md", "text": "z"},
                          self.root)
         self.assertEqual(s, 200)
-        s, b = self.call("v3/wiki_read", {"path": "spec/y.md"}, self.root)
+        s, b = self.call("wiki_read", {"path": "spec/y.md"}, self.root)
         self.assertEqual((s, b["text"]), (200, "z"))
 
     def test_tasks_prefix_guard_on_resolved_path(self):
@@ -813,13 +815,12 @@ class TestWikiFaces(_Base):  # OCR-1/C-1/B-2 修复锚：新建页/规范化守�
         self.assertEqual((s, b["error"]),
                          (403, "wiki/tasks/ 前缀拒写（服务独占）"))
 
-    def test_escape_maps_400_on_both_faces(self):
+    def test_escape_maps_400(self):  # 单面化后唯一裸面（原两面对照环收缩）
         s, b = self.call("wiki_read", {"path": "../../etc/passwd"}, self.root)
         self.assertEqual(s, 400)
         for path in ("../../etc/passwd", "/etc/passwd"):
-            s, b = self.call("v3/wiki_read", {"path": path}, self.root)
-            self.assertEqual((s, b["error"]["code"]),
-                             (400, "invalid_argument"), path)
+            s, b = self.call("wiki_read", {"path": path}, self.root)
+            self.assertEqual(s, 400, path)
 
     def test_missing_read_404(self):
         s, b = self.call("wiki_read", {"path": "nope.md"}, self.root)
@@ -841,7 +842,7 @@ class TestPeerBoardFace(_Base):  # B-4/OCR-3/OCR-5 修复锚：并发留言/多�
 
         def poster(tok, i):
             try:
-                s, b = self.call("post", {"kind": "peer", "body": f"m{i}"},
+                s, b = self.call("message_post", {"kind": "peer", "body": f"m{i}"},
                                  tok)
                 out.append(b["message"]["id"])  # Req: F173 回执形 {id, collision}
             except Exception as e:  # noqa: BLE001
@@ -864,10 +865,10 @@ class TestPeerBoardFace(_Base):  # B-4/OCR-3/OCR-5 修复锚：并发留言/多�
         t1, t2 = self.mk("c1"), self.mk("c2")
         _, w1 = self.dispatch(t1)
         _, w2 = self.dispatch(t2)
-        s, b = self.call("post", {"kind": "peer", "body": "认领:src/foo.py"},
+        s, b = self.call("message_post", {"kind": "peer", "body": "认领:src/foo.py"},
                          w1)
         self.assertEqual((s, b["message"]["collision"]), (200, None))  # 首个撞车者
-        s, b = self.call("post", {"kind": "peer", "body": "认领: src/foo.py"},
+        s, b = self.call("message_post", {"kind": "peer", "body": "认领: src/foo.py"},
                          w2)
         self.assertEqual(s, 200)
         a1 = self.stack.storage.get_task(t1)
@@ -900,8 +901,8 @@ class TestMessagePostChainEdge(_Base):  # Req: F167 链边授权（C 册）
         self.assertEqual((s, b.get("role")), (200, "dispatcher"))
         self.dtok = b["token"]
         s, b = self.call("task_create", {"goal": "victim",
-                                         "project_dir": "/repo",
-                                         "verify_cmd": "true"}, self.dtok)
+                         "execution": {"project_dir": "/repo"},
+                         "verify": {"cmd": "true"}}, self.dtok)
         self.assertEqual(s, 200, b)
         self.tid_b = b["task"]
         _, self.wtok_b = self.dispatch(self.tid_b)
@@ -916,52 +917,49 @@ class TestMessagePostChainEdge(_Base):  # Req: F167 链边授权（C 册）
     def test_worker_cross_chain_rejected_all_kinds(self):
         for kind in ("note", "question", "answer", "verify",
                      "verify_reject"):
-            s, b = self.call("v3/message_post",
+            s, b = self.call("message_post",
                              {"task": self.tid_b, "kind": kind,
                               "body": "伪造"}, self.wtok_a)
-            self.assertEqual((s, b["error"]["code"]),
-                             (400, "invalid_argument"), kind)
+            self.assertEqual(s, 400, kind)
             self.assertFalse(self._msgs(self.tid_b, kind), kind)  # 零落库
 
     def test_worker_cross_chain_rejected_legacy_face(self):
-        s, b = self.call("post", {"task": self.tid_b, "kind": "verify",
+        s, b = self.call("message_post", {"task": self.tid_b, "kind": "verify",
                                   "body": "伪造"}, self.wtok_a)
         self.assertEqual(s, 400)
         self.assertIsInstance(b["error"], str)  # legacy 平面错误
 
     def test_worker_cross_chain_no_inject_to_victim_dispatcher(self):
-        self.call("v3/message_post", {"task": self.tid_b, "kind": "verify",
+        self.call("message_post", {"task": self.tid_b, "kind": "verify",
                                       "body": "伪造 verify 提案"},
                   self.wtok_a)
         self.assertFalse([i for i in self.oc.injects if "伪造" in i[2]])
 
     def test_dispatcher_cross_chain_rejected(self):
-        s, b = self.call("v3/message_post", {"task": self.tid_a,
+        s, b = self.call("message_post", {"task": self.tid_a,
                                              "kind": "note", "body": "x"},
                          self.dtok)
-        self.assertEqual((s, b["error"]["code"]),
-                         (400, "invalid_argument"))
+        self.assertEqual(s, 400)
         self.assertFalse(self._msgs(self.tid_a, "note"))
 
     def test_root_cross_chain_live_dispatcher_rejected(self):
         # root 愈合前判放行面＝登记 dispatcher 已死；活号链边照拒（v2 同口径）
-        s, b = self.call("v3/message_post", {"task": self.tid_b,
+        s, b = self.call("message_post", {"task": self.tid_b,
                                              "kind": "note", "body": "x"},
                          self.root)
-        self.assertEqual((s, b["error"]["code"]),
-                         (400, "invalid_argument"))
+        self.assertEqual(s, 400)
         self.assertFalse(self._msgs(self.tid_b, "note"))
 
     def test_on_edge_posts_still_allowed(self):
-        s, b = self.call("v3/message_post", {"task": self.tid_a,
+        s, b = self.call("message_post", {"task": self.tid_a,
                                              "kind": "question", "body": "q"},
                          self.wtok_a)  # worker → 本任务 up 边
         self.assertEqual((s, isinstance(b.get("message"), int)), (200, True))
-        s, b = self.call("v3/message_post", {"task": self.tid_b,
+        s, b = self.call("message_post", {"task": self.tid_b,
                                              "kind": "note", "body": "n"},
                          self.dtok)  # dispatcher → 归属链 down 边
         self.assertEqual((s, isinstance(b.get("message"), int)), (200, True))
-        s, b = self.call("v3/message_post", {"task": self.tid_a,
+        s, b = self.call("message_post", {"task": self.tid_a,
                                              "kind": "note", "body": "n"},
                          self.root)  # root 名下 daemon 行（dispatcher_sid=root）
         self.assertEqual((s, isinstance(b.get("message"), int)), (200, True))
@@ -973,21 +971,20 @@ class TestMessagePostChainEdge(_Base):  # Req: F167 链边授权（C 册）
         sub = b["task"]
         s, b = self.call("task_dispatch", {"task": sub}, self.wtok_a)
         self.assertEqual(s, 200, b)
-        s, b = self.call("v3/message_post", {"task": sub, "kind": "answer",
+        s, b = self.call("message_post", {"task": sub, "kind": "answer",
                                              "body": "a"}, self.wtok_a)
         self.assertEqual((s, isinstance(b.get("message"), int)), (200, True))
         # 子任务 worker 仍是旁链：跨到受害任务照拒
         srow = self.stack.storage.get_task(sub)
         _, stok = self._pull_worker_token(srow.worker_sid)
-        s, b = self.call("v3/message_post", {"task": self.tid_b,
+        s, b = self.call("message_post", {"task": self.tid_b,
                                              "kind": "note", "body": "x"},
                          stok)
-        self.assertEqual((s, b["error"]["code"]),
-                         (400, "invalid_argument"))
+        self.assertEqual(s, 400)
 
     def test_root_healing_preserved_on_dead_dispatcher(self):
         self.oc.dead.add("ses-dsp")
-        s, b = self.call("v3/message_post", {"task": self.tid_b,
+        s, b = self.call("message_post", {"task": self.tid_b,
                                              "kind": "note", "body": "heal"},
                          self.root, sid="ses-real1")
         self.assertEqual((s, isinstance(b.get("message"), int)), (200, True))
@@ -1016,15 +1013,17 @@ class TestGroupCrossChainNote(_Base):  # Req: F258 任务组跨链通知面（A2
         s, b = self.call("cred_for_sid", {"sid": "ses-dsp"}, self.root)
         self.assertEqual((s, b.get("role")), (200, "dispatcher"))
         self.dtok = b["token"]
-        s, b = self.call("task_create", {"goal": "victim", "group": "ag-build",
-                                         "project_dir": "/repo",
-                                         "verify_cmd": "true"}, self.dtok)
+        s, b = self.call("task_create", {"goal": "victim",
+                         "group": "ag-build",
+                         "execution": {"project_dir": "/repo"},
+                         "verify": {"cmd": "true"}}, self.dtok)
         self.assertEqual(s, 200, b)
         self.tid_b = b["task"]
         _, self.wtok_b = self.dispatch(self.tid_b)
-        s, b = self.call("task_create", {"goal": "peer", "group": "ag-build",
-                                         "project_dir": "/repo",
-                                         "verify_cmd": "true"}, self.root)
+        s, b = self.call("task_create", {"goal": "peer",
+                         "group": "ag-build",
+                         "execution": {"project_dir": "/repo"},
+                         "verify": {"cmd": "true"}}, self.root)
         self.assertEqual(s, 200, b)
         self.tid_a = b["task"]
         _, self.wtok_a = self.dispatch(self.tid_a)
@@ -1034,7 +1033,7 @@ class TestGroupCrossChainNote(_Base):  # Req: F258 任务组跨链通知面（A2
                 if m.task_id == tid and (kind is None or m.kind == kind)]
 
     def test_worker_token_cross_chain_note_reaches_target_dispatcher(self):
-        s, b = self.call("v3/message_post", {"task": self.tid_b,
+        s, b = self.call("message_post", {"task": self.tid_b,
                                              "kind": "note", "body": "hello"},
                          self.wtok_a)
         self.assertEqual((s, isinstance(b.get("message"), int)), (200, True))
@@ -1045,7 +1044,7 @@ class TestGroupCrossChainNote(_Base):  # Req: F258 任务组跨链通知面（A2
                           .dispatcher_sid))  # note＝digest 免注入通道，pull 可补拉
 
     def test_dispatcher_token_cross_chain_question_reaches_target_worker(self):
-        s, b = self.call("v3/message_post", {"task": self.tid_a,
+        s, b = self.call("message_post", {"task": self.tid_a,
                                              "kind": "question", "body": "q?"},
                          self.dtok)
         self.assertEqual((s, isinstance(b.get("message"), int)), (200, True))
@@ -1056,22 +1055,22 @@ class TestGroupCrossChainNote(_Base):  # Req: F258 任务组跨链通知面（A2
         self.assertTrue([i for i in self.oc.injects if "q?" in i[2]])
 
     def test_undispatched_same_group_target_conflicts(self):
-        s, b = self.call("task_create", {"goal": "lone", "group": "ag-build",
-                                         "project_dir": "/repo",
-                                         "verify_cmd": "true"}, self.root)
+        s, b = self.call("task_create", {"goal": "lone",
+                         "group": "ag-build",
+                         "execution": {"project_dir": "/repo"},
+                         "verify": {"cmd": "true"}}, self.root)
         lone = b["task"]
-        s, b = self.call("v3/message_post", {"task": lone, "kind": "note",
+        s, b = self.call("message_post", {"task": lone, "kind": "note",
                                              "body": "n"}, self.dtok)
-        self.assertEqual((s, b["error"]["code"]), (409, "conflict"))
+        self.assertEqual(s, 409)
         self.assertEqual(self._msgs(lone), [])  # conflict 零落库
 
     def test_cross_chain_done_verify_answer_still_rejected(self):
         for kind in ("answer", "verify", "verify_reject", "done"):
-            s, b = self.call("v3/message_post", {"task": self.tid_b,
+            s, b = self.call("message_post", {"task": self.tid_b,
                                                  "kind": kind, "body": "x"},
                              self.wtok_a)
-            self.assertEqual((s, b["error"]["code"]),
-                             (400, "invalid_argument"), kind)
+            self.assertEqual(s, 400, kind)
         self.assertEqual([m.kind for m in self._msgs(self.tid_b)
                           if m.kind != "credential"],
                          [])  # 全程零落库零注入（credential=首派凭据指针 F296）
@@ -1079,22 +1078,22 @@ class TestGroupCrossChainNote(_Base):  # Req: F258 任务组跨链通知面（A2
 
     def test_missing_or_different_group_unchanged_reject(self):  # A4
         s, b = self.call("task_create", {"goal": "nogroup",
-                                         "project_dir": "/repo",
-                                         "verify_cmd": "true"}, self.root)
+                         "execution": {"project_dir": "/repo"},
+                         "verify": {"cmd": "true"}}, self.root)
         tid_c = b["task"]
         _, wtok_c = self.dispatch(tid_c)
-        s, b = self.call("task_create", {"goal": "othergrp", "group": "other",
-                                         "project_dir": "/repo",
-                                         "verify_cmd": "true"}, self.root)
+        s, b = self.call("task_create", {"goal": "othergrp",
+                         "group": "other",
+                         "execution": {"project_dir": "/repo"},
+                         "verify": {"cmd": "true"}}, self.root)
         tid_d = b["task"]
         _, wtok_d = self.dispatch(tid_d)
         for task, tok in ((tid_c, self.wtok_a),  # 目标缺组
                           (self.tid_b, wtok_c),  # 来帖方缺组
                           (self.tid_b, wtok_d)):  # 异组
-            s, b = self.call("v3/message_post", {"task": task, "kind": "note",
+            s, b = self.call("message_post", {"task": task, "kind": "note",
                                                  "body": "x"}, tok)
-            self.assertEqual((s, b["error"]["code"]),
-                             (400, "invalid_argument"), (task, tok))
+            self.assertEqual(s, 400, (task, tok))
         self.assertEqual([m.kind for m in self._msgs(tid_c)
                           if m.kind != "credential"], [])  # credential=首派凭据指针（F296）
         self.assertEqual(self._msgs(self.tid_b, "note"), [])
@@ -1103,10 +1102,10 @@ class TestGroupCrossChainNote(_Base):  # Req: F258 任务组跨链通知面（A2
     def test_unlicensed_third_party_rejected(self):
         s, b = self.call("cred_for_sid", {"sid": "ses-stranger"}, self.root)
         self.assertEqual(s, 200, b)
-        s, b = self.call("v3/message_post", {"task": self.tid_b,
+        s, b = self.call("message_post", {"task": self.tid_b,
                                              "kind": "note", "body": "x"},
                          b["token"])
-        self.assertEqual((s, b["error"]["code"]), (400, "invalid_argument"))
+        self.assertEqual(s, 400)
         self.assertEqual(self._msgs(self.tid_b, "note"), [])
 
     def test_nested_child_inherits_group_and_posts_as_member(self):
@@ -1126,7 +1125,7 @@ class TestGroupCrossChainNote(_Base):  # Req: F258 任务组跨链通知面（A2
             s, b = self.call("cred_for_sid", {"sid": srow.worker_sid},
                              self.root)
         self.assertEqual(s, 200, b)
-        s, b = self.call("v3/message_post", {"task": self.tid_b,
+        s, b = self.call("message_post", {"task": self.tid_b,
                                              "kind": "note", "body": "sub"},
                          b["token"])
         self.assertEqual((s, isinstance(b.get("message"), int)), (200, True))
@@ -1149,7 +1148,7 @@ class TestNoopAutoArchive(_Base):  # Req: F174 no-op 申报自动归档（v3 同
         wsid, wtok = self.to_running(tid)
         row = self.stack.storage.get_task(tid)
         self.gitx.contained.add((C, BRANCH))  # 目标支已含 env HEAD＝零提交
-        s, b = self.call("v3/message_post", {"task": tid, "kind": "question",
+        s, b = self.call("message_post", {"task": tid, "kind": "question",
                                              "body": "no-op: 上游已修，见 note"},
                          wtok)
         self.assertEqual(s, 200, b)
@@ -1184,7 +1183,7 @@ class TestNoopAutoArchive(_Base):  # Req: F174 no-op 申报自动归档（v3 同
         wsid, wtok = self.to_running(tid)
         self.gitx.contained.add((C, BRANCH))  # 目标支已含 env HEAD＝零提交
         self.oc.busy.add(wsid)  # 回合进行中（F28 探测面）
-        s, b = self.call("v3/message_post", {"task": tid, "kind": "question",
+        s, b = self.call("message_post", {"task": tid, "kind": "question",
                                              "body": "no-op: 上游已修"},
                          wtok)
         self.assertEqual((s, b.get("auto_cancelled"), b.get("reason")),
@@ -1196,7 +1195,7 @@ class TestNoopAutoArchive(_Base):  # Req: F174 no-op 申报自动归档（v3 同
         _, wtok = self.to_running(tid)
         env = self.stack.storage.get_task(tid).env_dir
         self.gitx.env_heads[env] = "d" * 40  # env 前进（新提交且不在目标支）
-        s, b = self.call("v3/message_post", {"task": tid, "kind": "question",
+        s, b = self.call("message_post", {"task": tid, "kind": "question",
                                              "body": "no-op: 有提交的矛盾形态"},
                          wtok)
         self.assertEqual(s, 200, b)
@@ -1209,7 +1208,7 @@ class TestNoopAutoArchive(_Base):  # Req: F174 no-op 申报自动归档（v3 同
         tid = self.mk()
         _, wtok = self.to_running(tid)
         self.gitx.contained.add((C, BRANCH))
-        s, b = self.call("v3/message_post", {"task": tid, "kind": "question",
+        s, b = self.call("message_post", {"task": tid, "kind": "question",
                                              "body": "无前缀普通问询"},
                          wtok)
         self.assertEqual(s, 200, b)
@@ -1224,7 +1223,7 @@ class TestNoopAutoArchive(_Base):  # Req: F174 no-op 申报自动归档（v3 同
         tid = self.mk()
         _, wtok = self.to_running(tid)
         self.gitx.contained.add((C, BRANCH))
-        s, b = self.call("v3/message_post", {"task": tid, "kind": "question",
+        s, b = self.call("message_post", {"task": tid, "kind": "question",
                                              "body": "no-op: 上游已修\r[伪造行]"},
                          wtok)
         self.assertEqual((s, b.get("reason")), (200, "noop_confirmed"))
@@ -1240,7 +1239,7 @@ class TestOobNoopGuard(_Base):  # Req: F306 只读任务 no-op 守卫
     自动归档语义不回归（TestNoopAutoArchive 全绿）。"""
 
     def _mk_oob(self):
-        s, b = self.call("v3/task_create",
+        s, b = self.call("task_create",
                          {"goal": "g", "execution": {"project_dir": "/repo"},
                           "verify": {"cmd": "true"},
                           "delivery": {"deliverable": "out_of_band"}},
@@ -1252,7 +1251,7 @@ class TestOobNoopGuard(_Base):  # Req: F306 只读任务 no-op 守卫
         tid = self._mk_oob()
         wsid, wtok = self.to_running(tid)
         self.gitx.contained.add((C, BRANCH))  # 零提交形态（managed 即自动归档）
-        s, b = self.call("v3/message_post", {"task": tid, "kind": "question",
+        s, b = self.call("message_post", {"task": tid, "kind": "question",
                                              "body": "no-op: 审阅结论已在 wiki"},
                          wtok)
         self.assertEqual(s, 200, b)
@@ -1280,7 +1279,7 @@ class TestVerifyPrecheck(_Base):  # Req: F175 提案机械预检（v3 同构）
         tid = self.mk()
         wsid, wtok = self.to_running(tid)
         row = self.stack.storage.get_task(tid)
-        s, b = self.call("v3/message_post", {"task": tid, "kind": "verify",
+        s, b = self.call("message_post", {"task": tid, "kind": "verify",
                                              "body": "cd /tmp && python3 -m pytest -q"},
                          wtok)
         self.assertEqual(s, 200, b)
@@ -1315,7 +1314,7 @@ class TestVerifyPrecheck(_Base):  # Req: F175 提案机械预检（v3 同构）
     def test_verify_clean_proposal_unchanged(self):  # Req: F175
         tid = self.mk()
         _, wtok = self.to_running(tid)
-        s, b = self.call("v3/message_post", {"task": tid, "kind": "verify",
+        s, b = self.call("message_post", {"task": tid, "kind": "verify",
                                              "body": "python3 -m pytest tests/ -q"},
                          wtok)
         self.assertEqual(s, 200, b)
@@ -1333,10 +1332,10 @@ class TestVerifyPrecheck(_Base):  # Req: F175 提案机械预检（v3 同构）
         _, _ = self.to_running(victim)
         attacker = self.mk()
         _, atok = self.to_running(attacker)  # 他任务 worker 牌
-        s, b = self.call("v3/message_post",
+        s, b = self.call("message_post",
                          {"task": victim, "kind": "verify",
                           "body": "cd /tmp && python3 -m pytest -q"}, atok)
-        self.assertEqual((s, b["error"]["code"]), (400, "invalid_argument"))
+        self.assertEqual(s, 400)
         # 零服务写入：无 verify_reject/verify 消息、无 verify_precheck_reject 审计
         self.assertFalse(self._msgs(victim, "verify_reject"))
         self.assertFalse(self._msgs(victim, "verify"))
@@ -1358,7 +1357,7 @@ class TestMcpShell(_ChainBase):  # 断言4
 
     def test_tools_endpoint_single_source(self):
         with urllib.request.urlopen(
-                f"http://127.0.0.1:{self.port}/v3/tools", timeout=10) as r:
+                f"http://127.0.0.1:{self.port}/tools", timeout=10) as r:
             tools = json.loads(r.read())["tools"]
         names = {t["name"] for t in tools}
         self.assertEqual(names, CANON | {"sleep"})
@@ -1439,20 +1438,20 @@ class TestDoneChain(_ChainBase):  # 断言6
         # Req: F144 classification＝v2 三态判读镜像（终态＝None，旧压缩版 ok 废）
         self.assertEqual((s, b["task"]["state"], b["classification"]),
                          (200, "closed", None))
-        s, b = self.call("check_mail", {}, self.root)
+        s, b = self.call("message_pull", {}, self.root)
         kinds = [m["kind"] for m in b["messages"]]
         self.assertIn("result", kinds)  # 终态通知达派发方
 
     def test_done_reject_shapes(self):
         tid = self.mk()
         wsid, wtok = self.dispatch(tid)
-        s, b = self.call("post", {"task": tid, "kind": "done", "body": C},
+        s, b = self.call("message_post", {"task": tid, "kind": "done", "body": C},
                          self.root)  # 非任务 worker：链边拒（400 同档）
         self.assertEqual(s, 400)
         self.assertIn("done 仅任务 worker", b["error"])
-        self.call("post", {"task": tid, "kind": "question", "body": "开工"},
+        self.call("message_post", {"task": tid, "kind": "question", "body": "开工"},
                   wtok)  # worker 调用即开工→running
-        s, b = self.call("post", {"task": tid, "kind": "done", "body": "zz"},
+        s, b = self.call("message_post", {"task": tid, "kind": "done", "body": "zz"},
                          wtok)
         self.assertEqual(s, 400)  # ag-d03e0e：拒收＝同步报错（非 200 result）
         self.assertIn("rejected:body-format", b["error"])
@@ -1463,7 +1462,7 @@ class TestMessageFace(_ChainBase):  # 断言7
         tid = self.mk()
         wsid, wtok = self.dispatch(tid)
         self.oc.injects.clear()
-        s, b = self.call("post", {"task": tid, "kind": "question",
+        s, b = self.call("message_post", {"task": tid, "kind": "question",
                                   "body": "q-body" + "x" * 300}, wtok)
         self.assertEqual((s, b["message"]), (200, 2))
         mid = b["message"]
@@ -1474,10 +1473,10 @@ class TestMessageFace(_ChainBase):  # 断言7
         text = wakes[0][2]
         self.assertIn(f"msg=state/messages/{mid:08d}.md", text)  # 引用行在案
         self.assertIn(f"page=wiki/tasks/{tid}.md", text)  # 不悬空
-        s, b = self.call("check_mail", {}, self.root)
+        s, b = self.call("message_pull", {}, self.root)
         ids = [m["id"] for m in b["messages"]]
         self.assertIn(mid, ids)  # 补拉面可见
-        s, b = self.call("check_mail", {}, self.root)
+        s, b = self.call("message_pull", {}, self.root)
         self.assertNotIn(mid, [m["id"] for m in b["messages"]])  # cursor 前进
 
     def test_failing_exporter_omits_msg_line(self):
@@ -1498,7 +1497,7 @@ class TestMessageFace(_ChainBase):  # 断言7
         tid = self.mk()
         wsid, wtok = self.dispatch(tid)
         self.oc.injects.clear()
-        s, b = self.call("post", {"task": tid, "kind": "question",
+        s, b = self.call("message_post", {"task": tid, "kind": "question",
                                   "body": "q" + "x" * 300}, wtok)
         self.assertEqual(s, 200)
         text = [i for i in self.oc.injects if i[0] == "wake"][0][2]
@@ -1541,7 +1540,7 @@ class TestAuthChain(_Base):  # 断言8
     def test_lineage_rebind_pull(self):
         tid = self.mk()
         wsid, wtok = self.dispatch(tid)
-        s, b = self.call("post", {"task": tid, "kind": "note", "body": "n"},
+        s, b = self.call("message_post", {"task": tid, "kind": "note", "body": "n"},
                          self.root)  # down→worker（note digest 落库）
         self.assertEqual(s, 200)
         new_sid = "ses-w1-rebound"
@@ -1550,14 +1549,14 @@ class TestAuthChain(_Base):  # 断言8
         self.stack.auth.reload()
         self.assertEqual(self.stack.auth.identify(wtok),
                          (new_sid, "worker"))
-        s, b = self.call("check_mail", {}, wtok)
+        s, b = self.call("message_pull", {}, wtok)
         ids = [m["id"] for m in b["messages"]]
         self.assertTrue(ids)  # 血统补拉：旧 sid 收件全量可见（cursor=0）
 
     def test_x_agora_sid_worker_rebind(self):
         tid = self.mk()
         wsid, wtok = self.dispatch(tid)
-        s, b = self.call("post", {"task": tid, "kind": "question",
+        s, b = self.call("message_post", {"task": tid, "kind": "question",
                                   "body": "q"}, wtok, sid="ses-w9")
         self.assertEqual(s, 200)
         self.assertEqual(self.stack.storage.get_task(tid).worker_sid,
@@ -1589,8 +1588,9 @@ class TestConcurrency(_ChainBase):  # 断言10
         def worker(i):
             try:
                 s, b = self.call("task_create",
-                                 {"goal": f"g-{i}", "project_dir": "/repo",
-                                  "verify_cmd": "true"}, self.root)
+                                 {"goal": f"g-{i}",
+                                  "execution": {"project_dir": "/repo"},
+                                  "verify": {"cmd": "true"}}, self.root)
                 results.append((s, b))
             except Exception as e:  # noqa: BLE001
                 errors.append(e)
@@ -1615,7 +1615,7 @@ class TestConcurrency(_ChainBase):  # 断言10
         self.runner.delay = 1.2
         tid = self.mk()
         wsid, wtok = self.to_running(tid)
-        self.call("post", {"task": tid, "kind": "done", "body": C}, wtok)
+        self.call("message_post", {"task": tid, "kind": "done", "body": C}, wtok)
         deadline = time.monotonic() + 5
         while time.monotonic() < deadline:
             if self.stack.storage.get_task(tid).gate.in_gate:
@@ -1661,7 +1661,7 @@ class TestV3StackOnGitServerPort(_ChainBase):  # Req: F155——Git 后端服务
         self.assertEqual(self.wait_state(tid, {"closed"}, timeout=30),
                          "closed")
         self.assertEqual(self.stack.storage.get_task(tid).state, "closed")
-        s, b = self.call("check_mail", {}, wtok)  # 消息拉取（outbox/cursor）
+        s, b = self.call("message_pull", {}, wtok)  # 消息拉取（outbox/cursor）
         self.assertEqual(s, 200)
         self.assertTrue(b["messages"])  # 凭据/里程碑消息经 Git 账本可拉
         s, b = self.call("board", {}, self.root)
@@ -1724,12 +1724,11 @@ class TestGateDenyReport(_Base):  # Req: F176
 
 class TestVerifyHygieneRegistration(_Base):  # Req: F294 h 生产装配闸
     def test_v3_task_create_rejects_dirty_verify(self):  # Req: F294 h
-        s, b = self.call("v3/task_create", {
+        s, b = self.call("task_create", {
             "goal": "bad-verify", "execution": {"project_dir": "/repo"},
             "verify": {"cmd": 'echo "unterminated'}}, self.root)
         self.assertEqual(s, 400)
-        self.assertEqual(b["error"]["code"], "invalid_argument")
-        self.assertIn("SHELL_SYNTAX", b["error"]["message"])
+        self.assertIn("SHELL_SYNTAX", b["error"])  # v2 平面错误串
         self.assertEqual(self.stack.storage.tasks_all(), [])  # 登记零落行
 
 

@@ -7,8 +7,9 @@
   GET  /health        （X-Agora-Token 校验 root.token）→ {enforce_on}
       enforce 旗经控制文件 <home>/mockctl/enforce_on 热切换（verify 两轮切换用）
   POST /gate_deny     → 200（审计落账 JSONL，免鉴权信息面，对齐真实路由序）
-  GET  /v3/tools      → 200 {tools: [...]}（Req: F277——agora_mcp.py 自 F218 起
-      v3 化，tools/list 拉服务端 catalog；此处直接复用真实生成器
+  GET  /tools         → 200 {tools: [...]}（Req: F277——agora_mcp.py 自 F218 起
+      tools/list 拉服务端 catalog；单面化阶段 3 起裸路由 /tools（ag-a0cd5b）；
+      此处直接复用真实生成器
       agorad.serverv3.v3_mcp_tools()，禁手写第二份清单防契约漂移）
 
 另收 agora_mcp.py v2 面的工具 POST /<tool_name>：核 X-Agora-Token/X-Agora-Sid
@@ -30,7 +31,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 args = None  # type: ignore[assignment]
 
-# /v3/tools 复用真实生成器（Req: F277——单源防漂移；serverv3 模块级纯函数，
+# /tools 复用真实生成器（Req: F277——单源防漂移；serverv3 模块级纯函数，
 # 零 stack 零副作用）。repo 根按 mock 自身位置回溯（容器内＝/work/repo）。
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from agorad.serverv3 import v3_mcp_tools  # noqa: E402
@@ -81,7 +82,7 @@ class Handler(BaseHTTPRequestHandler):
                 return
             self._send(200, {"enforce_on": enforce_on()})
             return
-        if self.path == "/v3/tools":  # Req: F277——真实生成器单源
+        if self.path == "/tools":  # Req: F277——真实生成器单源
             self._send(200, {"tools": v3_mcp_tools()})
             return
         if self.path == "/":

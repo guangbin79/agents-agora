@@ -285,7 +285,7 @@ def m3_approval(e):
                        "空闲，不做任何改动。", repo)
     st, r = http(e.port, "/task_cancel", {"task": tid_neg}, e.token)
     check(st == 200, f"m3 占位单取消: {st} {r}")
-    st, r = http(e.port, "/v3/approval_request", {
+    st, r = http(e.port, "/approval_request", {
         "task": tid_neg, "business_action": "f443-m3-negative-probe"}, e.token)
     check(st == 409, f"m3 负断言：终态（未派发即取消）approval_request 应 "
                      f"409，得 {st} {r}")

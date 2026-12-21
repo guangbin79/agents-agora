@@ -1,12 +1,12 @@
 """agorad.adapter — v2↔v3 适配层（Req: F141，设计 §2/§3/§11）。
 
-v2 边缘（16 个根路由扁平参数/旧名/响应形状）↔ v3 服务面（正名/nested 规范
+v2 边缘（裸路径扁平参数/响应形状）↔ v3 服务面（正名/nested 规范
 形/domain 实体/epoch 毫秒）纯翻译：零 I/O、不 import storage/access——盘面/
 活性/探测经参数注入（T13a 装配），SQL 圈禁与分层由 test_architecture 锁定。
 保真锚＝tests/fixtures/v3_contract_golden.json＋tests/test_v3_characterization.py。
-计数注（ag-8015ce ⑧；ag-ce91e2 阶段 1 收编）：裸路径面＝CATALOG 正名
-全集＋3 旧名（旧名仅 HTTP 裸路径兼容面保留，MCP/tools-list 已退役零
-广告；LEGACY_TO_V3 零改动）。
+计数注（单面化阶段 3，ag-a0cd5b）：裸路径面＝CATALOG 正名全集；3 旧名
+（reverify/post/check_mail）退役——调用即 400 unknown_action 手拼拒面
+（serverv3._face_legacy），LEGACY_TO_V3 映射随退役删除。
 
 口径（F163×F135 张力→F222 合流）：缺席 deliverable 保持 None 交
 服务层派生 managed（v2「absent＝普通合并任务」保真、tasksvc None/
@@ -15,31 +15,37 @@ out_of_band 语义分立；/v3 原生面同判，同名工具经适配语义零�
 import time
 from pathlib import Path
 
-from agorad.contracts import (CATALOG, ERROR_TABLE, ROLES, LEGACY_TO_V3,
-                              TASK_CREATE_GROUPS, ContractError, http_status,
-                              mcp_code, validate_params, validate_task_create,
-                              task_create_v2_to_nested)
-from agorad.domain import (FROZEN_TASK_STATES, STALE_AFTER_MS,
-                           STALE_TASK_STATES, epoch_seconds)
+from agorad.contracts import (
+    CATALOG,
+    ERROR_TABLE,
+    ROLES,
+    ContractError,
+    http_status,
+    mcp_code,
+    validate_params,
+    validate_task_create,
+)
+from agorad.domain import (
+    FROZEN_TASK_STATES,
+    STALE_AFTER_MS,
+    STALE_TASK_STATES,
+    epoch_seconds,
+)
 
 # ---- 请求向（v2 边缘 → v3 服务面） ----
 
-# 裸路径面＝CATALOG 正名全集（去 sleep 壳层本地）＋3 旧名（LEGACY_TO_V3，
-# 阶段 3 才删）——数据驱动随 CATALOG 扩（单面化阶段 1，ag-ce91e2；
-# 旧观察窗注：3 旧名仅此 HTTP 兼容面存活，MCP 面已退役，ag-8015ce）。
-LEGACY_ROUTES = (frozenset(CATALOG) - {"sleep"}) | frozenset(LEGACY_TO_V3)
+# 裸路径面＝CATALOG 正名全集（去 sleep 壳层本地）——数据驱动随 CATALOG 扩
+# （单面化阶段 3 收敛后唯一 HTTP 面；3 旧名退役拒面归 serverv3._face_legacy）。
+LEGACY_ROUTES = frozenset(CATALOG) - {"sleep"}
 
 
 def adapt_request(name, params, role):
-    """v2 工具名＋扁平参数（＋调用角色）→ (v3 正名, v3 规范参数)。
+    """裸路径工具名＋扁平参数（＋调用角色）→ (正名, v3 规范参数)。
 
-    - 旧名映射：reverify→task_reverify、post→message_post、check_mail→
-      message_pull；余同名直过（正名全集 validate_params 同判）。
-    - task_create：双形状兼容（单面化阶段 1）——请求含 execution/verify/
-      delivery 任一组键＝嵌套直通 validate_task_create（对齐 /v3 面同
-      语义）；无组键＝v2 扁平支 task_create_v2_to_nested 原样（缺席
-      deliverable＝None，模块 docstring 口径）；受信角色（非 worker）
-      project_dir 必填＝v2 边缘 KeyError→400 同档拒（仅扁平支）。
+    - 正名全集同名直过（validate_params 同判）。
+    - task_create：nested DTO 直通 validate_task_create（单面化阶段 2 迁移
+      后唯一形状；v2 扁平支随阶段 3 删除——m1face 双形状直通后扁平 caller
+      已清零）。
     - worker 显式写面字段原样进 spec（不洗不丢）——拒绝矩阵归服务层
       tasksvc._worker_matrix 同场判定（forbidden/403 与 v2 task.create 同档，
       适配层不越权改码）。
@@ -47,26 +53,16 @@ def adapt_request(name, params, role):
     if name not in LEGACY_ROUTES:
         raise ContractError(
             "invalid_argument",
-            f"{name!r} 非裸路径服务端路由（正名全集＋3 旧名；sleep 壳层本地）",
+            f"{name!r} 非裸路径服务端路由（正名全集；sleep 壳层本地）",
             {"tool": name})
     if role not in ROLES:
         raise ContractError(
             "invalid_argument",
             f"role 须为 root/dispatcher/worker（收到 {role!r}）",
             {"field": "role"})
-    v3 = LEGACY_TO_V3.get(name, name)
     if name == "task_create":
-        if any(k in params for k in TASK_CREATE_GROUPS):
-            # 组键 sniff：嵌套形状直通（对齐 /v3 面同语义，零扁平翻译）
-            return "task_create", validate_task_create(params)
-        validate_params(name, params)  # 扁平面类型/enum/未知字段
-        if role != "worker" and params.get("project_dir") is None:
-            raise ContractError("invalid_argument", "缺字段: 'project_dir'",
-                                {"field": "project_dir"})
-        spec = validate_task_create(
-            task_create_v2_to_nested(params))
-        return "task_create", spec
-    return v3, validate_params(v3, params)
+        return name, validate_task_create(params)
+    return name, validate_params(name, params)
 
 
 # ---- 时间向（§3：epoch 毫秒 INTEGER → v2 浮点秒） ----

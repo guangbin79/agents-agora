@@ -26,8 +26,10 @@ class TestAfterStopChain(_Base):
         ids = [p]
         for i in range(n):
             s, b = self.call("task_create",
-                             {"goal": f"C{i}", "project_dir": "/repo",
-                              "verify_cmd": "true", "after": ids[-1]},
+                             {"goal": f"C{i}",
+                              "execution": {"project_dir": "/repo",
+                                            "after": ids[-1]},
+                              "verify": {"cmd": "true"}},
                              self.root)
             self.assertEqual(s, 200, b)
             ids.append(b["task"])
@@ -57,7 +59,7 @@ class TestAfterStopChain(_Base):
             else str(m.body).encode()
 
     def _done_post(self, tid, wtok):
-        s, b = self.call("post", {"task": tid, "kind": "done", "body": C},
+        s, b = self.call("message_post", {"task": tid, "kind": "done", "body": C},
                          wtok)
         self.assertEqual((s, b.get("result")), (200, "accepted"))
 
@@ -66,7 +68,7 @@ class TestAfterStopChain(_Base):
         done 受理同步（六拒同步应答，ag-d03e0e）：拒收＝400＋连败已计。"""
         self.anchors.default = {"head": "d" * 40, "base": C, "clean": True}
         for k in range(3):
-            s, b = self.call("post", {"task": tid, "kind": "done",
+            s, b = self.call("message_post", {"task": tid, "kind": "done",
                                       "body": C}, wtok)
             self.assertEqual(s, 400, b)
             self.assertIn("anchor", b["error"])
@@ -129,8 +131,10 @@ class TestAfterStopChain(_Base):
         self.assertEqual(self.stack.storage.get_task(g).state, "cancelled")
         # 「二次确认跳过」唯一有意义的场景：只对其后新建的后继生效——
         # 被级联取消的 G 是终态不恢复；确认 S 后新建 after=S 的 N 可派发
-        s2, b = self.call("task_create", {"goal": "N", "project_dir": "/repo",
-                                          "verify_cmd": "true", "after": s},
+        s2, b = self.call("task_create",
+                          {"goal": "N",
+                           "execution": {"project_dir": "/repo", "after": s},
+                           "verify": {"cmd": "true"}},
                           self.root)
         self.assertEqual(s2, 200, b)
         n = b["task"]
@@ -151,7 +155,7 @@ class TestAfterStopChain(_Base):
         with mock.patch.object(self.stack.tasks, "stop_after_failed",
                                side_effect=RuntimeError("boom")):
             for k in range(3):
-                s, b = self.call("post", {"task": p, "kind": "done",
+                s, b = self.call("message_post", {"task": p, "kind": "done",
                                           "body": C}, wtok)
                 self.assertEqual(s, 400, b)  # 锚拒同步应答（连败已计）
                 self.assertIn("anchor", b["error"])

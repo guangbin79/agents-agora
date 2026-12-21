@@ -1,6 +1,6 @@
 """T1 MCP 壳契约：stdio newline-JSON-RPC ↔ 真 agorad（serverv3）全链。
 
-壳＝薄代理零逻辑（sleep 例外，壳层本地休眠不走 HTTP）：v3/<name> 动态
+壳＝薄代理零逻辑（sleep 例外，壳层本地休眠不走 HTTP）：<name> 裸正名动态
 路由、_token 剥除→X-Agora-Token、HTTP 错误档→JSON-RPC 负数区 code
 （message 服务原文）；未知工具/缺牌壳内直错（不打服务）。
 Req: F213/F218 A 类锚 v3 面：V3StackShellTest 经 V3Stack（git 唯一
@@ -586,7 +586,7 @@ class ColdStartRaceTest(unittest.TestCase):
         self.urlopen.side_effect = self._refused()
         resp = self._list()
         self.assertEqual(resp["error"]["code"], -32000)
-        self.assertIn("服务不可达（v3 tools）", resp["error"]["message"])
+        self.assertIn("服务不可达（tools）", resp["error"]["message"])
         self.assertIn("Connection refused", resp["error"]["message"])
         self.assertEqual(self.urlopen.call_count, 4)  # 首试＋3 次退避重试
         self.assertEqual(self.popen.call_count, 1)  # lift 恰一次（不随重试翻倍）
@@ -594,7 +594,7 @@ class ColdStartRaceTest(unittest.TestCase):
     def test_answered_service_no_retry_no_lift(self):  # Req: F230（裁定④锚）
         # 服务已应答（HTTPError/应答形状异常）＝非冷启动竞态：不重试不 lift 直报
         self.urlopen.side_effect = urllib.error.HTTPError(
-            "http://127.0.0.1:1/v3/tools", 500, "Internal Server Error",
+            "http://127.0.0.1:1/tools", 500, "Internal Server Error",
             {}, None)
         resp = self._list()
         self.assertEqual(resp["error"]["code"], -32000)

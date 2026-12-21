@@ -1,25 +1,26 @@
 """Req: F142 — v3 HTTP 传输＋MCP 壳对接面（opencode-agora v3 P4-T13a）。
 
-/v3/<tool>：contracts catalog 21 服务端工具（sleep 壳层本地不经服务端；
-旧名 reverify/post/check_mail 拒收——⑧ RETIRED 面 unknown_action 附正名提示，
-Req: F190 marks）；鉴权两段＝
+裸路径面（单面化阶段 3 收敛后唯一 HTTP 面，ag-a0cd5b）：CATALOG 正名全集
+21 服务端工具（sleep 壳层本地不经服务端）；3 旧名 reverify/post/check_mail
+退役——调用即 400 unknown_action 手拼拒面附正名提示（Req: ⑧；unknown_action
+非 ERROR_TABLE 档，加档会撞 golden error_codes 单射与 6 档互异双钉，故
+error_response 通道不可走、逐字手拼）；鉴权两段＝
 X-Agora-Token→authsvc.identify→may 矩阵（归属细判在服务层）；结构化
 错误 error{code,message,details,retryable}＋HTTP 码一处映射（contracts.
-ERROR_TABLE；⑧ 例外：RETIRED 拒面 unknown_action 直构同形 error——加档会撞
-golden error_codes 单射与 6 档互异双钉）；timer 两端点真接线（Req: F145）；approval 两端点真接线
+ERROR_TABLE）→ 裸面沿用 v2 平面 {"error": msg}（error_response）；timer 两端点真接线（Req: F145）；approval 两端点真接线
 （Req: F210——501 占位清零）。
 
-legacy 根路由（v2 兼容面，经 F141 适配层→v3 服务）：16 旧工具（含 marks，Req: F190）＋
-cred_for_sid/gate_deny/task_nudge/task_alarm＋GET /view、/health；响应形状对
-tests/fixtures/v3_contract_golden.json 抽样锚（board 键集/doctor 键/
-messages dict 形状）；错误＝v2 平面 {"error": msg}（error_response）。
+裸面响应形状对 tests/fixtures/v3_contract_golden.json 抽样锚（board 键集/
+doctor 键/messages dict 形状）；board 明细/doctor 的 timer/approval 投影
+挂共享分发路径（Req: F145/F266——原 /v3 面投影随面删除迁入 _do_board/
+_do_doctor）；错误＝v2 平面 {"error": msg}（error_response）。
 
 并发模型：ThreadingHTTPServer（daemon_threads）——写事务经 compose §4
 单一全局写锁（RLock 包 uow）串行无 interleaving 半态；读走 storage 独立
 读者连接，不被后台 gate 长 verify 阻塞（断言10）。worker 调用即开工
 （dispatched/verify_failed/reopened→running，v2 同款）；X-Agora-Sid 换号
-自愈（worker 改绑/root 归属）。GET /v3/tools＝MCP tools/list 单源生成
-（21＋sleep＝22 件，壳 v3 模式拉取；Req: F190 marks）；service.json 增 api_version=3/
+自愈（worker 改绑/root 归属）。GET /tools＝MCP tools/list 单源生成
+（21＋sleep＝22 件，壳拉取；Req: F190 marks）；service.json 增 api_version=3/
 storage_version=3（旧字段保留）。
 
 边界：不做 v2/v3 差分执行器（T13b）；不接真实 OpenCode（T17）；board
@@ -35,18 +36,29 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from agorad.adapter import (LEGACY_ROUTES, adapt_request, board_default,
-                            board_full, check_mail, error_response,
-                            event_dicts, marks, task_row_detail,
-                            detail_classification)
-from agorad.contracts import (API_VERSION, CATALOG, ContractError,
-                              LEGACY_TO_V3, TASK_CREATE_GROUPS,
-                              TASK_CREATE_TOP, http_status, make_error,
-                              validate_params, validate_task_create)
+from agorad.adapter import (
+    LEGACY_ROUTES,
+    adapt_request,
+    board_default,
+    board_full,
+    check_mail,
+    detail_classification,
+    error_response,
+    event_dicts,
+    marks,
+    task_row_detail,
+)
 from agorad.adapter import doctor as doctor_view
-from agorad.domain import ACTIVE_TASK_STATES, Event, FROZEN_TASK_STATES
-from agorad.gatedelivery import dirty_face_warning  # ag-9a680b 派发前脏仓预警
 from agorad.authsvc import ROOT_SID, AuthService  # F268 sid 形态校验/钉死位单源
+from agorad.contracts import (
+    API_VERSION,
+    CATALOG,
+    TASK_CREATE_GROUPS,
+    TASK_CREATE_TOP,
+    ContractError,
+)
+from agorad.domain import ACTIVE_TASK_STATES, FROZEN_TASK_STATES, Event
+from agorad.gatedelivery import dirty_face_warning  # ag-9a680b 派发前脏仓预警
 from agorad.healthsvc import KIND_STALLED
 from agorad.messaging import parse_noop  # Req: F174 前缀判定
 
@@ -66,7 +78,12 @@ _GATE_DENY_CTRL = str.maketrans({c: "\\u%04x" % c
                                            *range(0xd800, 0xe000))})
 _GATE_DENY_WINDOW_S = 30.0  # 服务端节流窗（内存态——gt-a18ef6：追加禁 O(调用数) 无界）
 _GATE_DENY_LOCK = threading.Lock()  # ThreadingHTTPServer 并发下节流内存态互斥
-_LEGACY_HIT_LOCK = threading.Lock()  # ⑧ 观察窗路由计数内存态互斥（同款并发面）
+
+# Req: ⑧ 退役三旧名（单面化阶段 3，ag-a0cd5b）：裸路径调用即手拼 400
+# unknown_action 拒面（ERROR_TABLE 零改动——unknown_action 非六档，
+# error_response 走未知码会 500，故不经 ContractError 通道）。
+_RETIRED_TOOLS = {"reverify": "task_reverify", "post": "message_post",
+                  "check_mail": "message_pull"}
 
 _TASK_TOOLS = frozenset(("task_dispatch", "task_cancel", "task_update",
                          "task_wait", "task_reverify", "task_deliver"))
@@ -104,8 +121,8 @@ def _input_schema(spec, field_over=None):
 
 
 def _nested_task_create_schema():
-    """/v3/task_create 收 nested DTO（validate_task_create）——MCP 广告面
-    同形（schema-一致调用可直达；扁平面归 legacy 路由/适配层）。
+    """task_create 收 nested DTO（validate_task_create）——MCP 广告面
+    同形（schema-一致调用可直达；扁平面无此工具形状）。
     Req: F272 顶层与三组同走 _schema_props 通道（desc/约束不再丢失）。"""
     groups = {g: {"type": "object", "properties": _schema_props(fields)}
               for g, fields in TASK_CREATE_GROUPS.items()}
@@ -117,9 +134,9 @@ def _nested_task_create_schema():
 
 def v3_mcp_tools():
     """MCP tools/list 单源生成（断言4）：21 服务端工具＋sleep（22 件口径；
-    ⑧ 旧名三件退役零广告——/v3 调旧名走 _face_v3 RETIRED 拒面）。
+    ⑧ 旧名三件退役零广告——裸路径调旧名走 _face_legacy 手拼拒面）。
     schema/描述自 contracts ToolSpec 生成——描述单源＝ToolSpec.desc；
-    task_create 为 nested DTO 形，与 /v3 受理面一致；Req: F190 marks。"""
+    task_create 为 nested DTO 形，与受理面一致；Req: F190 marks。"""
     tools = []
     for name in sorted(CATALOG):
         spec = CATALOG[name]
@@ -146,7 +163,7 @@ class _V3Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         name = self.path.strip("/").split("?")[0]
-        if name == "v3/tools":  # 公开 schema（回环单用户模型，无密钥面）
+        if name == "tools":  # 公开 schema（回环单用户模型，无密钥面）
             return self._json(200, {"tools": v3_mcp_tools()})
         if name not in ("view", "health"):
             return self._json(404, {"error": "not found"})
@@ -176,62 +193,15 @@ class _V3Handler(BaseHTTPRequestHandler):
         except (ValueError, OSError):
             return self._json(400, {"error": "坏 JSON/长度"})
         try:
-            if parts and parts[0] == "v3":
-                return self._face_v3("/".join(parts[1:]), body)
             if len(parts) == 1:
                 return self._face_legacy(parts[0], body)
             return self._json(404, {"error": "not found"})
         except Exception as e:  # 兜底：带因 500，不让连接静默断（v2 同款）
             return self._json(500, {"error": str(e)})
 
-    # ---- /v3 面 ----
-
-    def _face_v3(self, name, body):
-        stack = self.stack
-        try:
-            if not name:
-                raise ContractError("invalid_argument", "缺工具名")
-            sid, role = self._identify()
-            if name in LEGACY_TO_V3:  # Req: ⑧ 旧名 /v3 面退役（MCP/tools-list
-                canon = LEGACY_TO_V3[name]  # 同撤；legacy HTTP 裸路径照常——
-                return self._json(400, {"error": {  # LEGACY_TO_V3 零改动）
-                    "code": "unknown_action",
-                    "message": f"{name!r} 已退役，正名 {canon}",
-                    "details": {"retired": name, "canonical": canon},
-                    "retryable": False}})
-            if name not in CATALOG or name == "sleep":
-                raise ContractError(
-                    "invalid_argument",
-                    f"{name!r} 非 /v3 服务端工具（sleep 为壳层本地工具）")
-            params = (validate_task_create(body) if name == "task_create"
-                      else validate_params(name, body))
-            result = self._dispatch(name, sid, role, params)
-            # Req: F145 timer 观测投影挂 /v3 正名面（legacy 兼容面形状钉死
-            # ——v2 无 timer，差分/金锚面零扰动）
-            if name == "board" and "task" in params:
-                result["timers"] = stack.timers.projection(params["task"])
-                result["approvals"] = stack.approvals.projection(
-                    params["task"])  # Req: F266 读模型投影（同位同风格）
-            elif name == "doctor":
-                result["timers_overdue"] = stack.timers.overdue_rows()
-                hits = self._legacy_hits_snapshot()  # ⑧ 观察窗投影（/v3 专挂）
-                if hits:  # 有计数才投影（条件键，adapter.doctor 同模式）
-                    result["legacy_route_hits"] = hits
-            return self._json(200, result)
-        except ContractError as e:
-            return self._json(http_status(e.code), {"error": e.to_dict()})
-        except FileNotFoundError as e:
-            return self._json(404, {"error": make_error("not_found", str(e))})
-        except OSError as e:  # v2 同档：读面 OSError→400（非 500）
-            return self._json(400, {"error": make_error("invalid_argument",
-                                                        str(e))})
-        except Exception as e:
-            return self._json(500, {"error": make_error("internal", str(e))})
-
-    # ---- legacy 面（v2 兼容） ----
+    # ---- legacy 面（单面化后唯一 HTTP 面；v2 兼容形状经 F141 适配层） ----
 
     def _face_legacy(self, name, body):
-        stack = self.stack
         if name == "cred_for_sid":  # 插件拉取面先于鉴权（缓存未命中才拉）
             return self._cred_for_sid(body)
         if name == "gate_deny":  # Req: F176 shim 拒绝审计上报面（信息面无鉴权）
@@ -240,12 +210,18 @@ class _V3Handler(BaseHTTPRequestHandler):
             return self._approval_check(body)
         if name == "approval_execute":  # ag-1488c5 代执行写回面（同位：无鉴权）
             return self._approval_execute(body)
+        if name in _RETIRED_TOOLS:  # Req: ⑧ 旧名退役（手拼结构化 400——
+            canon = _RETIRED_TOOLS[name]  # unknown_action 非六档不可走
+            return self._json(400, {"error": {  # error_response，先例同形）
+                "code": "unknown_action",
+                "message": f"{name!r} 已退役，正名 {canon}",
+                "details": {"retired": name, "canonical": canon},
+                "retryable": False}})
         if name not in LEGACY_ROUTES and name not in (
                 "task_nudge", "task_alarm", "root_rotate", "cred_revoke"):
             return self._json(404, {"error": "not found"})
         try:
             sid, role = self._identify()
-            self._count_legacy_hit(name, role)  # ⑧ 观察窗埋点（响应零扰动）
             if name == "task_nudge":
                 return self._json(200, self._task_nudge(sid, role, body))
             if name == "task_alarm":
@@ -266,23 +242,7 @@ class _V3Handler(BaseHTTPRequestHandler):
         except Exception as e:
             return self._json(500, {"error": str(e)})
 
-    def _count_legacy_hit(self, name, role):
-        """Req: ⑧ HTTP 观察窗——legacy 路由命中计数（stack 内存态，重启清零
-        重计）＋lifecycle_log 结构化行（角色匿名形态，sid 不落盘）；文件 I/O
-        在锁外（_gate_deny 同款），响应路径零扰动。"""
-        with _LEGACY_HIT_LOCK:
-            hits = getattr(self.stack, "_legacy_route_hits", None)
-            if hits is None:
-                hits = self.stack._legacy_route_hits = {}
-            hits[name] = hits.get(name, 0) + 1
-        lifecycle_log(self.stack.home, f"legacy_hit route={name} role={role}")
-
-    def _legacy_hits_snapshot(self):
-        with _LEGACY_HIT_LOCK:  # 快照防投影途中并发突变
-            hits = getattr(self.stack, "_legacy_route_hits", None)
-            return dict(hits) if hits else None
-
-    # ---- 公共芯（两面共用的工具分派） ----
+    # ---- 公共芯（工具分派：所有 HTTP 面共享） ----
 
     def _identify(self):
         self.stack.auth.reload()  # 跨写者对账（dispatch 签牌/终态撤牌后先刷缓存）
@@ -309,8 +269,8 @@ class _V3Handler(BaseHTTPRequestHandler):
     def _dispatch(self, name, sid, role, params):
         stack = self.stack
         entry = _TOOL_HANDLERS.get(name)
-        if entry is None:  # 两面入口各自预筛（v3 面＝CATALOG−{sleep}、legacy
-            # 面＝LEGACY_ROUTES＋adapt_request），此处防御兜底
+        if entry is None:  # 入口各自预筛（裸面＝LEGACY_ROUTES＋adapt_request），
+            # 此处防御兜底
             raise ContractError("invalid_argument", f"未知工具: {name}")
         pre_row, handler = entry
         row, tid = None, None
@@ -416,7 +376,12 @@ class _V3Handler(BaseHTTPRequestHandler):
         stack = self.stack
         tasks_map = {t.id: t for t in stack.storage.tasks_all()}
         if "task" in params:
-            return self._board_detail(params["task"], row, tasks_map)
+            # Req: F145/F266 timer/approval 读模型投影（单面化阶段 3：原
+            # /v3 面挂点随面删除迁入共享分发路径，功能保留）
+            out = self._board_detail(params["task"], row, tasks_map)
+            out["timers"] = stack.timers.projection(params["task"])
+            out["approvals"] = stack.approvals.projection(params["task"])
+            return out
         if params.get("view") == "full":
             return board_full(_with_lane(stack, tasks_map),
                               stack.storage.events_all())
@@ -430,7 +395,7 @@ class _V3Handler(BaseHTTPRequestHandler):
     def _do_doctor(self, sid, role, params, row, tid):
         stack = self.stack
         tasks_map = {t.id: t for t in stack.storage.tasks_all()}
-        return doctor_view(
+        out = doctor_view(
             tasks_map, now_ms=stack.clock(),
             env_activity=stack.env_activity,
             on_disk=lambda d: Path(d).is_dir(),
@@ -440,6 +405,10 @@ class _V3Handler(BaseHTTPRequestHandler):
             home=stack.home,
             view_lag=(stack.ledger_view.lag()  # Req: F215 陈旧度注入
                       if stack.ledger_view is not None else None))
+        # Req: F145 overdue 投影（单面化阶段 3：原 /v3 面挂点迁共享分发，
+        # board_tui doctor 页在消费）
+        out["timers_overdue"] = stack.timers.overdue_rows()
+        return out
 
     # Req: F275 staff 板读面（roles=_STAFF）
     def _do_staff_board(self, sid, role, params, row, tid):
@@ -1019,10 +988,10 @@ class _V3Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
 
-# ---- v3 路由表（声明化②，ag-74050d）：动作名→(pre_row, 处理器) 单点表——
-# 分发循环只认本表，键集恰＝CATALOG−{sleep}（sleep 壳层本地，_face_v3 显式
-# 排除）；闭合断言 tests/test_v3_api_closure.py。pre_row＝建任务先于公共
-# 前置（行提取/愈合/鉴权/活性/开工迁移），唯一特例。
+# ---- 路由表（声明化②，ag-74050d）：动作名→(pre_row, 处理器) 单点表——
+# 分发循环只认本表，键集恰＝CATALOG−{sleep}（sleep 壳层本地，裸面
+# LEGACY_ROUTES 数据驱动排除）；闭合断言 tests/test_v3_api_closure.py。
+# pre_row＝建任务先于公共前置（行提取/愈合/鉴权/活性/开工迁移），唯一特例。
 _TOOL_HANDLERS = {
     "task_create": (True, _V3Handler._do_task_create),
     "task_dispatch": (False, _V3Handler._do_task_dispatch),

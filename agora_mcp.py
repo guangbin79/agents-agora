@@ -4,13 +4,14 @@
 独立单文件（Python 3 stdlib ONLY，不进 agorad 包——opencode 拉起的独立
 stdio 进程）。每行一请求一应答；通知（无 id）不应答；stderr 留诊断。
 Req: F218——v3+git 唯一栈（v2 静态面已删，恒 v3 模式）：tools/list 由服务端
-contracts 单源生成（GET /v3/tools：21＋sleep＝22 件；⑧ 旧名退役零广告，
-ag-8015ce）；tools/call 路由 `POST /v3/<name>`（服务端拒旧名＝unknown_action
+contracts 单源生成（GET /tools：21＋sleep＝22 件；⑧ 旧名退役零广告，
+ag-8015ce）；tools/call 路由 `POST /<name>` 裸正名（单面化阶段 3，
+ag-a0cd5b——/v3 面删除；服务端拒旧名＝unknown_action
 附正名提示；`sleep` 壳层本地休眠不走 HTTP）；arguments 内 `_token` 剥除→
 X-Agora-Token 头。服务地址：
 env AGORAD_URL 优先，缺省读 `$AGORA_HOME/.agora/service.json` 的 port
 （lift 惰性拉起后每调用重读）。
-Req: F230——冷启动竞态容错：v3 tools 面首败（连接拒/未发现）＝daemon 未
+Req: F230——冷启动竞态容错：tools 面首败（连接拒/未发现）＝daemon 未
 就绪，自 lift agorad 恰一次（flock 单实例保与插件 lift 并发无害）＋3 次
 退避重试（每试重读 service.json——lift 换口自愈），耗尽才报 -32000。
 错误映射（负数区，message 服务原文）：400→-32602、401→-32001、403→-32003、
@@ -257,16 +258,16 @@ def _maybe_lift():
 
 
 def _fetch_v3_tools(url):
-    """单次 GET /v3/tools：应答形状异常 raise ValueError。"""
-    with urllib.request.urlopen(f"{url}/v3/tools", timeout=30) as r:
+    """单次 GET /tools：应答形状异常 raise ValueError。"""
+    with urllib.request.urlopen(f"{url}/tools", timeout=30) as r:
         data = json.loads(r.read() or b"{}")
     if not isinstance(data, dict) or not isinstance(data.get("tools"), list):
-        raise ValueError(f"/v3/tools 应答形状异常: {str(data)[:80]}")
+        raise ValueError(f"/tools 应答形状异常: {str(data)[:80]}")
     return [t for t in data["tools"] if isinstance(t, dict)]
 
 
 def _v3_tools():
-    """v3 模式 tools/list：服务端 contracts 单源生成面（惰性缓存一次）；
+    """tools/list：服务端 contracts 单源生成面（惰性缓存一次）；
     应答形状异常 raise ValueError（调用方守卫 OSError|ValueError→rid 内
     -32000，不落 serve 兜底的 id:null 应答）。
     Req: F230 冷启动竞态：opencode 会话先于 daemon lift 就绪——首败（连接
@@ -294,7 +295,7 @@ def _v3_tools():
 
 
 def http_call(name, arguments, url=None):
-    """POST v3/<name>：_token/_sid 剥除→头（_sid＝R25-A
+    """POST <name> 裸正名：_token/_sid 剥除→头（_sid＝R25-A
     调用者真实会话 sid，服务绑主会话）；返回 (status, body)。HTTPError 亦为值。
     url＝调用方已解析位（免二次读盘＋校验/路由同源）；缺省自解析。"""
     args = dict(arguments)
@@ -308,7 +309,7 @@ def http_call(name, arguments, url=None):
     if url is None:
         url = resolve_service()
     req = urllib.request.Request(
-        f"{url}/v3/{name}",
+        f"{url}/{name}",
         data=json.dumps(args, ensure_ascii=False).encode(),
         headers=headers, method="POST")
     try:
@@ -334,7 +335,7 @@ def handle(msg):
         try:
             tools = _v3_tools()  # 冷启动容错（Req: F230）：内含自 lift＋退避重试
         except (OSError, ValueError) as e:  # 不可达/形状异常（rid 内报因）
-            return _err(rid, -32000, f"服务不可达（v3 tools）: {e}")
+            return _err(rid, -32000, f"服务不可达（tools）: {e}")
         return {"jsonrpc": "2.0", "id": rid, "result": {"tools": tools}}
     if method == "tools/call":
         return _tools_call(rid, msg.get("params") or {})
@@ -371,8 +372,8 @@ def _tools_call(rid, params):
         status, body = http_call(name, args, url)
     except OSError as e:  # 连接拒/发现失败：lift 线索报因
         return _err(rid, -32000, f"服务不可达: {e}")
-    except ValueError as e:  # v3 tools 应答形状异常（rid 内报因，不落 id:null）
-        return _err(rid, -32000, f"服务不可达（v3 tools）: {e}")
+    except ValueError as e:  # tools 应答形状异常（rid 内报因，不落 id:null）
+        return _err(rid, -32000, f"服务不可达（tools）: {e}")
     print(f"[agora_mcp] {name} -> {status}", file=sys.stderr)
     if status != 200:
         return _err(rid, _ERROR_CODES.get(status, -32000),

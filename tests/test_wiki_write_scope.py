@@ -27,7 +27,7 @@ class TestV3WikiWriteScope(V3Base):  # Req: F264
         self.wiki = Path(self.home.path) / "wiki"
 
     def _w(self, path, body):
-        return self.call("v3/wiki_write", {"path": path, **body}, self.wtok)
+        return self.call("wiki_write", {"path": path, **body}, self.wtok)
 
     def test_s1_worker_handoff_only(self):  # Req: F264（断言 a）
         st, r = self._w("handoff/x.md", {"text": "交接\n"})
@@ -37,9 +37,8 @@ class TestV3WikiWriteScope(V3Base):  # Req: F264
             "交接\n")
         for path in ("orch/x.md", "why/x.md", "reported.md", "drafts/x.md"):
             st, r = self._w(path, {"text": "x"})
-            self.assertEqual((st, r["error"]["code"]), (403, "forbidden"),
-                             path)
-            self.assertIn("worker 仅可写 handoff/", r["error"]["message"],
+            self.assertEqual(st, 403)
+            self.assertIn("worker 仅可写 handoff/", r["error"],
                           path)
             self.assertFalse((self.wiki / path).exists(), path)  # 零落盘
             if path != "reported.md":  # 父目录非 wiki 根才查目录未建
@@ -48,8 +47,7 @@ class TestV3WikiWriteScope(V3Base):  # Req: F264
     def test_s2_normalization_bypass_rejected(self):  # Req: F264（断言 b）
         for path in ("./orch/x.md", "q/../orch/x.md"):
             st, r = self._w(path, {"text": "x"})
-            self.assertEqual((st, r["error"]["code"]), (403, "forbidden"),
-                             path)
+            self.assertEqual(st, 403)
             self.assertFalse((self.wiki / "orch").exists(), path)
 
     def test_s3_append_mode_rejected_bytes_unchanged(self):  # Req: F264（断言 c）
@@ -57,22 +55,22 @@ class TestV3WikiWriteScope(V3Base):  # Req: F264
         page.parent.mkdir(parents=True)
         page.write_bytes(b"base-bytes\n")
         st, r = self._w("orch/x.md", {"text": "inject\n", "mode": "append"})
-        self.assertEqual((st, r["error"]["code"]), (403, "forbidden"))
+        self.assertEqual(st, 403)
         self.assertEqual(page.read_bytes(), b"base-bytes\n")  # 逐字节不变
 
     def test_s4_dispatcher_and_root_unaffected(self):  # Req: F264（断言 d）
         s, b = self.call("cred_for_sid", {"sid": "ses-dsp"}, self.root)
         self.assertEqual((s, b.get("role")), (200, "dispatcher"))
         for tok in (b["token"], self.root):
-            st, r = self.call("v3/wiki_write",
+            st, r = self.call("wiki_write",
                               {"path": "orch/x.md", "text": "x"}, tok)
             self.assertEqual((st, r), (200, {"ok": True}), tok)
 
     def test_s5_worker_read_face_unchanged(self):  # Req: F264（断言 e）
-        st, r = self.call("v3/wiki_write",
+        st, r = self.call("wiki_write",
                           {"path": "orch/x.md", "text": "dsp\n"}, self.root)
         self.assertEqual((st, r), (200, {"ok": True}))
-        st, r = self.call("v3/wiki_read", {"path": "orch/x.md"}, self.wtok)
+        st, r = self.call("wiki_read", {"path": "orch/x.md"}, self.wtok)
         self.assertEqual((st, r["text"]), (200, "dsp\n"))
 
 

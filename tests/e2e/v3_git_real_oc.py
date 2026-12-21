@@ -480,7 +480,7 @@ def s4_approval_chain(e):
                    " kind=note、body 为「开工」的知会后保持空闲。", repo)
     e.dispatch(tid)
     e.wait_state(tid, {"running"}, "worker 开工")
-    st, r = http(e.port, "/v3/approval_request", {
+    st, r = http(e.port, "/approval_request", {
         "task": tid, "business_action": "publish-release",
         "reason": "f213 e2e 审批全链"}, e.token)
     check(st == 200 and r.get("status") == "pending",
@@ -491,7 +491,7 @@ def s4_approval_chain(e):
               for p in (e.plaza / "state/messages").glob("*.md")),
           "S4 审批 WAKE 消息面缺席")
     time.sleep(2)
-    st, r = http(e.port, "/v3/approval_reply", {
+    st, r = http(e.port, "/approval_reply", {
         "approval_id": aid, "decision": "approve", "reason": "同意"},
         e.token)
     check(st == 200, f"S4 批准: {st} {r}")

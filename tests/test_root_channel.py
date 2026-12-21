@@ -123,8 +123,10 @@ class TestHealingPrecheck(_Base):
     def _chain(self, dead=False):
         """OLD 会话建单＋派发的既有链（dispatcher_sid=OLD）；dead＝探活判死。"""
         tok_old, _ = self.stack.auth.issue(OLD, "dispatcher")
-        s, b = self.call("task_create", {"goal": "heal", "project_dir": "/repo",
-                                         "verify_cmd": "true"},
+        s, b = self.call("task_create",
+                         {"goal": "heal",
+                          "execution": {"project_dir": "/repo"},
+                          "verify": {"cmd": "true"}},
                          self.root, sid=OLD)
         self.assertEqual(s, 200, b)
         tid = b["task"]
@@ -187,9 +189,10 @@ class TestHealingPrecheck(_Base):
     def _todo(self, dead=False):
         """OLD 建单不派发（todo，dispatcher_sid=OLD）；dead＝探活判死。"""
         tok_old, _ = self.stack.auth.issue(OLD, "dispatcher")
-        s, b = self.call("task_create", {"goal": "heal-todo",
-                                         "project_dir": "/repo",
-                                         "verify_cmd": "true"},
+        s, b = self.call("task_create",
+                         {"goal": "heal-todo",
+                          "execution": {"project_dir": "/repo"},
+                          "verify": {"cmd": "true"}},
                          self.root, sid=OLD)
         self.assertEqual(s, 200, b)
         tid = b["task"]
@@ -209,7 +212,7 @@ class TestHealingPrecheck(_Base):
         # b：worker 发 question 投给 NEW（不是死号 OLD）
         s, b = self.call("cred_for_sid", {"sid": row.worker_sid})
         self.assertEqual(s, 200, b)
-        s, b = self.call("post", {"task": tid, "kind": "question",
+        s, b = self.call("message_post", {"task": tid, "kind": "question",
                                   "body": "开工知会"}, b["token"])
         self.assertEqual((s, b.get("state", "")), (200, ""))
         self.assertEqual(self.stack.storage.get_task(tid).state, "running")
@@ -282,7 +285,7 @@ class TestCliSessionHeader(unittest.TestCase):
     def test_three_verbs_carry_session_header(self):  # Req: F260 g; F295 c 补 enforce
         for argv, path in ((["dispatch", "ag-f260t1"], "task_dispatch"),
                            (["cancel", "ag-f260t1"], "task_cancel"),
-                           (["reverify", "ag-f260t1"], "reverify"),
+                           (["reverify", "ag-f260t1"], "task_reverify"),
                            (["enforce", "on"], "enforce")):
             with self.subTest(verb=argv[0]):
                 srv = _HdrStubSrv()

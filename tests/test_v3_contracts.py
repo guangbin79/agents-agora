@@ -3,10 +3,9 @@
 锚 agorad/contracts.py（仅 stdlib，test_architecture 守卫）单源：CATALOG＝20
 服务端工具＋sleep 的 ToolSpec（§2 清单；Req: F190 marks）；校验器（bool≠int、str≠object、未知
 字段列名、enum 白名单、显式 null 拒）；错误三向映射与 F128 golden 一致；
-task_create nested DTO 缺省派生＋v2 扁平→nested 纯转换；MCP 桥接 schema 与
+task_create nested DTO 缺省派生；MCP 桥接 schema 与
 golden 逐字段等价。断言清单见 docs/reqs/opencode-agora.md F163（T5 接线外）。
 """
-import copy
 import json
 import unittest
 from pathlib import Path
@@ -222,66 +221,6 @@ class TestTaskCreateNested(unittest.TestCase):
                 {"goal": "g", "delivery": {"deliverable": "out_of_band"}})
             ["delivery"]["deliverable"], "out_of_band")
 
-
-class TestV2ToNested(unittest.TestCase):
-    FLAT = {"goal": "migrate", "title": "T", "verify_cmd": "pytest -q",
-            "review_cmd": "ocr review", "verify_pending": True,
-            "verify_base_exempt": True, "quick": True,
-            "timeout": 300, "deliverable": "external_branch",
-            "target_branch": "v3-runtime", "model": "glm-5.3", "after": "ag-1",
-            "req_id": "F163", "project_dir": "/repo", "client_key": "k1"}
-    NESTED = {
-        "goal": "migrate", "title": "T",
-        "execution": {"model": "glm-5.3", "after": "ag-1", "req_id": "F163",
-                      "project_dir": "/repo", "client_key": "k1",
-                      "quick": True},
-        "verify": {"cmd": "pytest -q", "review_cmd": "ocr review",
-                   "verify_pending": True, "verify_base_exempt": True,
-                   "timeout": 300},
-        "delivery": {"deliverable": "external_branch", "target_branch":
-                     "v3-runtime"}}
-    FLAT["harness"] = "dsh"  # Req: F184 扁平面直通（v2 httpd 面）
-    NESTED["execution"]["harness"] = "dsh"
-    FLAT["group"] = "ag-build"  # Req: F258 任务组扁平面直通（顶层面）
-    NESTED["group"] = "ag-build"
-
-    def test_conversion(self):
-        self.assertEqual(contracts.task_create_v2_to_nested(self.FLAT),
-                         self.NESTED)
-        self.assertEqual(  # 全字段经校验＝规范形（新旗字段类型面同过）
-            contracts.validate_task_create(self.NESTED), self.NESTED)
-
-    def test_absent_goal_omitted(self):  # 缺席键不输出 None（两侧诊断一致）
-        self.assertNotIn("goal", contracts.task_create_v2_to_nested({}))
-
-    def test_pure_function(self):
-        frozen = copy.deepcopy(self.FLAT)
-        out1 = contracts.task_create_v2_to_nested(self.FLAT)
-        self.assertEqual(out1, contracts.task_create_v2_to_nested(self.FLAT))
-        self.assertEqual(self.FLAT, frozen)  # 输入不被改动
-        out1["verify"]["cmd"] = "mutated"   # 输出与输入不共享可变结构
-        self.assertEqual(self.FLAT, frozen)
-        self.assertNotEqual(contracts.task_create_v2_to_nested(self.FLAT)
-                            ["verify"]["cmd"], "mutated")
-
-    def test_unknown_flat_field_rejected(self):
-        with self.assertRaises(contracts.ContractError) as cm:
-            contracts.task_create_v2_to_nested({"goal": "g",
-                                                "verify_cmd2": "x"})
-        self.assertEqual(cm.exception.code, "invalid_argument")
-        self.assertIn("verify_cmd2", cm.exception.message)
-
-    def test_flat_surface_equals_spec(self):
-        self.assertEqual(set(contracts.V2_TASK_CREATE_MAP),
-                         set(contracts.CATALOG["task_create"].request)
-                         - {"goal", "title", "group"})  # group＝顶层（F258）
-
-    def test_roundtrip_validates(self):
-        norm = contracts.validate_task_create(
-            contracts.task_create_v2_to_nested(
-                {"goal": "g", "verify_cmd": "pytest -q"}))
-        self.assertEqual(norm["verify"]["cmd"], "pytest -q")
-        self.assertIsNone(norm["delivery"]["deliverable"])  # Req: F222
 
 
 if __name__ == "__main__":

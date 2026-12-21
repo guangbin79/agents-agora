@@ -265,7 +265,7 @@ class TestLintCli(unittest.TestCase):
 
 
 class WikiStub:
-    """最小服务桩（F243）：/v3/wiki_read、/v3/wiki_write（CAS）、/v3/board
+    """最小服务桩（F243）：/wiki_read、/wiki_write（CAS）、/board
     {"task": tid}。pages={"orch/x.md": 文本}；tasks={tid: 任务行}；reqs 记录
     每个请求的 {"path","body","headers"}；stale_hash=True 时 wiki_read 返回
     过期 hash（模拟并发改动）。url() 给 base。"""
@@ -328,14 +328,14 @@ class WikiStub:
         return f"http://127.0.0.1:{self.port}"
 
     def route(self, path, body):
-        if path in ("wiki_read", "v3/wiki_read"):
+        if path == "wiki_read":
             self.create_attempts = 0  # apply 每轮以读页开场：建单计数归零
             if body["path"] not in self.pages:
                 return 404, {"error": "not found"}
             text = self.pages[body["path"]]
             h = hashlib.sha256(text.encode()).hexdigest()
             return 200, {"text": text, "hash": "0" * 64 if self.stale_hash else h}
-        if path in ("task_create", "v3/task_create"):
+        if path == "task_create":
             key = (body.get("execution") or {}).get("client_key")
             if key in self.idempotent:
                 return 200, {"task": self.idempotent[key]}  # 幂等命中：不计次
@@ -346,7 +346,7 @@ class WikiStub:
             after = (body.get("execution") or {}).get("after")
             self.tasks[tid] = {"state": "todo", "after": [after] if after else []}
             return 200, {"task": tid}
-        if path in ("wiki_write", "v3/wiki_write"):
+        if path == "wiki_write":
             cur = self.pages.get(body["path"], "")
             eh = body.get("expected_hash")
             if eh is not None and eh != hashlib.sha256(cur.encode()).hexdigest():
@@ -358,7 +358,7 @@ class WikiStub:
             else:
                 self.pages[body["path"]] = body["text"]
             return 200, {"ok": True}
-        if path in ("board", "v3/board"):
+        if path == "board":
             if body.get("view"):
                 if self.full_fail_status:
                     return self.full_fail_status, {"error": {"code": "internal", "message": "stub"}}
@@ -370,7 +370,7 @@ class WikiStub:
                     return 404, {"error": "not found"}
                 return 200, {"task": self.tasks[body["task"]],
                              "events": self.events.get(body["task"], [])}
-        if path in ("doctor", "v3/doctor"):
+        if path == "doctor":
             return 200, self.doctor
         return 404, {"error": "not found"}
 
@@ -442,7 +442,7 @@ class TestWriteCli(unittest.TestCase):
         self.addCleanup(self.stub.close)  # Req: F253：close 先停循环再关端口，防服务线程空转残留
 
     def writes(self):
-        return [q for q in self.stub.reqs if q["path"] == "v3/wiki_write"]
+        return [q for q in self.stub.reqs if q["path"] == "wiki_write"]
 
     def test_new_rejects_bad_topic_date_title(self):  # Req: F243（R2 C-S1/S3：页名面校验；R3 ocr：日历/会话 id）
         self.assertEqual(run_cli(["orch", "new", "../x", "--date", "20261204"], self.home).returncode, 2)
@@ -516,7 +516,7 @@ class TestWriteCli(unittest.TestCase):
                      ["note", "p", "--type", "偏离", "x"], ["note", "../x", "--type", "偏离", "x"],
                      ["plan", "p"], ["review", "p", "--note"]):  # Req: F247 plan/review（含 --note）也不写账本
             run_cli(["orch", *args], self.home)
-        self.assertFalse([q for q in self.stub.reqs if q["path"].startswith("v3/task")])
+        self.assertFalse([q for q in self.stub.reqs if q["path"].startswith("task_")])
         empty = Path(tempfile.mkdtemp())                                   # 没有 wiki/ 与 view/
         r = run_cli(["orch", "note", "p", "--type", "偏离", "x"], empty)
         self.assertEqual((r.returncode, "Traceback" in r.stderr), (2, False))
@@ -618,7 +618,7 @@ class TestPlanCli(unittest.TestCase):
         self.assertEqual((r3.returncode, "请评审给出建议裁定" in r3.stdout), (1, True))
         json.loads(run_cli(["orch", "plan", "q", "--json"], home).stdout)
         self.assertEqual(run_cli(["orch", "plan", "q", "--brief", "--json"], home).returncode, 2)  # 评审环 R1：互斥
-        self.assertFalse([q for q in stub.reqs if q["path"].startswith("v3/task")])
+        self.assertFalse([q for q in stub.reqs if q["path"].startswith("task_")])
 
     def test_impact_degraded_note_when_board_down(self):  # Req: F249（可选9）：账本不可达降级注记
         done = ("| d | a | 独立 | ? |", "| a | b | 串行 | ? |", "| a | d | 独立 | ? |", "| b | d | 独立 | ? |")
@@ -718,7 +718,7 @@ class TestApplyCli(unittest.TestCase):
         self.addCleanup(self.stub.close)  # Req: F253：close 先停循环再关端口（R2 B-F2 同形）
 
     def creates(self):
-        return [q for q in self.stub.reqs if q["path"] == "v3/task_create"]
+        return [q for q in self.stub.reqs if q["path"] == "task_create"]
 
     def test_dry_apply_rerun(self):  # Req: F245
         dry = run_cli(["apply", "p", "--json"], self.home)
@@ -785,7 +785,7 @@ class TestApplyCli(unittest.TestCase):
         home = mkhome(stub.port)
         self.addCleanup(stub.close)
         r = run_cli(["apply", "p", "--apply"], home, sid="s")
-        afters = [q["body"]["execution"].get("after") for q in stub.reqs if q["path"] == "v3/task_create"]
+        afters = [q["body"]["execution"].get("after") for q in stub.reqs if q["path"] == "task_create"]
         self.assertEqual((r.returncode, afters), (0, [None, "ag-100001"]))  # 单上 a|b 依赖＝b 等 a：先建 a，b 拿 a 的 tid
         tids = {t["label"]: t["tid"] for t in read_sheet(stub, "p")["tasks"]}
         self.assertEqual(tids, {"a": "ag-100001", "b": "ag-100002"})  # 换成表序建单此断言即红
@@ -798,7 +798,7 @@ class TestApplyCli(unittest.TestCase):
         self.assertEqual(json.loads(run_cli(["apply", "p", "--json"], self.home).stdout), without)  # regress 行不进请求体
         r = run_cli(["apply", "p", "--apply"], self.home, sid="s")                       # 带 regress 行照常建单
         self.assertEqual((r.returncode, [t["tid"] for t in read_sheet(self.stub, "p")["tasks"]]), (0, ["ag-100001"]))
-        self.assertEqual([q for q in self.stub.reqs if q["path"] == "v3/task_create" and "regress" in json.dumps(q["body"])], [])
+        self.assertEqual([q for q in self.stub.reqs if q["path"] == "task_create" and "regress" in json.dumps(q["body"])], [])
 
     def test_apply_req_id_passthrough(self):  # Req: F307 g
         self.stub.pages["orch/p.md"] = page(("| a | R1 | - | m | v.sh | - |",), (), (("a", tail("做 A。（Req: F123）")),))
@@ -959,7 +959,7 @@ class TestBriefing(unittest.TestCase):
         self.assertEqual(len(msgs), 1)                  # ts=nan 的坏件整件跳过
         self.assertEqual((msgs[0]["kind"], msgs[0]["ts"], msgs[0]["body"]), ("note", 10.0, "kind: milestone"))  # 正文未覆写 kind，控制序列已剥
 
-    def test_view_missing_falls_back_to_board_detail(self):  # Req: F247（补遗9：view 缺件回退 /v3/board 明细并取到补字段）
+    def test_view_missing_falls_back_to_board_detail(self):  # Req: F247（补遗9：view 缺件回退 /board 明细并取到补字段）
         stub = WikiStub()
         stub.tasks = {"ag-100001": {"state": "running", "title": "t", "worker_sid": "ses_w", "dispatcher_sid": "ses_d",
                                     "created": 0, "last_seen": 0, "fail_streak": 2}}
@@ -1176,7 +1176,7 @@ class TestWhyAndReview(unittest.TestCase):
         self.assertEqual((m["summary"]["total_duration"], agora._review_total(m["summary"])),
                          (18000, "5h00m"))  # 总历时＝墙钟跨度 0→18000s，非各行求和 32400s
         self.assertIn("（含排队）", agora.render_review(m))
-        # CLI 全链：事件链经 /v3/board {task} 的 events 进入复盘
+        # CLI 全链：事件链经 /board {task} 的 events 进入复盘
         stub = WikiStub(pages={"orch/p.md": page(rows, (), GOALS_OK)})
         stub.tasks = {"ag-100001": {"state": "closed", "created": 0, "updated": 7200},
                       "ag-100002": {"state": "closed", "created": 0, "updated": 10800},
@@ -1193,7 +1193,7 @@ class TestWhyAndReview(unittest.TestCase):
         self.assertNotIn("含排队", row["alpha"])
         self.assertIn("含排队", row["gamma"])
         self.assertIn("总历时 5h00m", r.stdout)
-        # R1 B册：/v3/board 响应非 dict（网关错形）→ 优雅降级退创建时刻，不炸复盘
+        # R1 B册：/board 响应非 dict（网关错形）→ 优雅降级退创建时刻，不炸复盘
         call, disc = agora._call, agora.discover
         agora._call = lambda *a, **k: None
         agora.discover = lambda *a, **k: ("http://stub", "tok")  # 密闭：不依赖本机指针路径
@@ -1226,7 +1226,7 @@ class TestWhyAndReview(unittest.TestCase):
                          ({"merged": 1, "closed": 0, "cancelled": 1, "blocked": 0, "在飞": 1}, None, "2h46m", 1))
         self.assertEqual(m["pairs"], [("alpha", "beta")])
         self.assertTrue(all(k in agora.render_review(m) for k in ("计划波", "被门 rebase", "判为独立")))
-        # 评审环 R1（ocr）：/v3/board 明细行＝秒键形状，duration 照算；created 缺席 → "?"
+        # 评审环 R1（ocr）：/board 明细行＝秒键形状，duration 照算；created 缺席 → "?"
         det = agora.review_model(s, dict(vt, **{"ag-100003": {"state": "running", "created": 300.0}}), 10000)
         self.assertEqual(det["rows"][2]["duration"], "2h41m")  # (10000-300)s
         unk = agora.review_model(s, {"ag-100001": vt["ag-100001"], "ag-100002": vt["ag-100002"],

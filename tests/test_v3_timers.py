@@ -14,10 +14,10 @@
   同事务→fired→Outbox 在线注入。三崩溃窗：firing 前回滚零残留；消息提交
   后按 timer_id 补记 fired 不产第二消息；在线未落账 at-least-once 重投。
 6 取消竞态：pending 可取消；firing/fired 409 不伪造取消；终态自动取消幂等。
-7 /v3 端点真接线（catalog 描述同步）；legacy 面零新增；响应含 timer
+7 timer 端点真接线（catalog 描述同步）；响应含 timer
   id/due_ms/status。
-8 观测：board(task)（/v3 面）pending/overdue/recent 投影；doctor overdue
-  摘要（/v3 面）；timer 消息信封带 timer id。
+8 观测：board(task) pending/overdue/recent 投影；doctor overdue
+  摘要（裸面投影迁共享分发）；timer 消息信封带 timer id。
 9 缺 worker：保持 overdue 可见、扫描零数据库写入、不误 escalate。
 10 索引验证：(status,due_ms) 命中无全表 SCAN；v6 迁移补列；v3-only 面
   不扰差分（equivalence 归全量验收）。
@@ -649,9 +649,10 @@ class _HttpBase(unittest.TestCase):
             return e.code, json.loads(e.read() or b"{}")
 
     def mk(self, goal="g"):
-        s, b = self.call("task_create", {"goal": goal,
-                                         "project_dir": "/repo",
-                                         "verify_cmd": "true"}, self.root)
+        s, b = self.call("task_create",
+                         {"goal": goal,
+                          "execution": {"project_dir": "/repo"},
+                          "verify": {"cmd": "true"}}, self.root)
         self.assertEqual(s, 200, b)
         return b["task"]
 
@@ -665,7 +666,7 @@ class _HttpBase(unittest.TestCase):
 
     def to_running(self, tid):
         wsid, wtok = self.dispatch(tid)
-        s, b = self.call("post", {"task": tid, "kind": "question",
+        s, b = self.call("message_post", {"task": tid, "kind": "question",
                                   "body": "开工"}, wtok)
         self.assertEqual(s, 200, b)
         return wsid, wtok
@@ -685,11 +686,11 @@ class TestGateTerminalAutocancel(_HttpBase):  # 评审环 R2：门体终态路�
         self.runner.script = [(1, "base-red"), (0, "ok"), (0, "ok")]
         tid = self.mk()
         wsid, wtok = self.to_running(tid)
-        s, r = self.call("v3/timer_create",
+        s, r = self.call("timer_create",
                          {"task": tid, "target": "worker",
                           "after_seconds": 10 ** 6}, wtok)
         self.assertEqual(s, 200, r)
-        s, b = self.call("post", {"task": tid, "kind": "done", "body": C},
+        s, b = self.call("message_post", {"task": tid, "kind": "done", "body": C},
                          wtok)
         self.assertEqual((s, b), (200, {"result": "accepted"}))
         self.assertEqual(self.wait_state(tid, ("closed",)), "closed")
@@ -701,7 +702,7 @@ class TestGateTerminalAutocancel(_HttpBase):  # 评审环 R2：门体终态路�
     def test_gate_tail_cancel_consumes_pending_timers(self):
         tid = self.mk()
         wsid, wtok = self.to_running(tid)
-        s, r = self.call("v3/timer_create",
+        s, r = self.call("timer_create",
                          {"task": tid, "target": "worker",
                           "after_seconds": 10 ** 6}, wtok)
         self.assertEqual(s, 200, r)
@@ -715,30 +716,30 @@ class TestGateTerminalAutocancel(_HttpBase):  # 评审环 R2：门体终态路�
 class TestV3Endpoints(_HttpBase):  # 断言7
     def test_timer_create_cancel_wired_with_id_due_status(self):
         tid = self.mk()
-        s, b = self.call("v3/timer_create",
+        s, b = self.call("timer_create",
                          {"task": tid, "target": "dispatcher",
                           "after_seconds": 30, "body": "到点提醒"}, self.root)
         self.assertEqual(s, 200, b)
         self.assertEqual(sorted(b), ["due_ms", "status", "timer"])
         self.assertEqual(b["status"], "pending")
         self.assertEqual(b["due_ms"], self.clock.ms + 30_000)
-        s, b2 = self.call("v3/timer_cancel", {"timer_id": b["timer"]},
+        s, b2 = self.call("timer_cancel", {"timer_id": b["timer"]},
                           self.root)
         self.assertEqual((s, b2["status"]), (200, "cancelled"))
 
     def test_approval_endpoints_wired_not_501(self):
         # Req: F210 flipped with the wiring: the 501 placeholder assertion is voided, replaced with real contract errors (404/4xx)
         tid = self.mk()
-        s, b = self.call("v3/approval_request",
+        s, _ = self.call("approval_request",
                          {"task": tid, "business_action": "x"}, self.root)
         self.assertNotEqual(s, 501)
-        s, b = self.call("v3/approval_reply",
+        s, _ = self.call("approval_reply",
                          {"approval_id": "ap-nope", "decision": "approve"},
                          self.root)
-        self.assertEqual((s, b["error"]["code"]), (404, "not_found"))
+        self.assertEqual(s, 404)
 
     def test_catalog_description_synced(self):
-        s, b = self.call("v3/tools", method="GET")
+        s, b = self.call("tools", method="GET")
         tools = {t["name"]: t for t in b["tools"]}
         for name in ("timer_create", "timer_cancel"):
             self.assertIn(name, tools)
@@ -757,56 +758,52 @@ class TestV3Endpoints(_HttpBase):  # 断言7
 
 
 class TestObservability(_HttpBase):  # 断言8
-    def test_board_detail_timer_projection_on_v3_face_only(self):
+    def test_board_detail_timer_projection_on_bare_face(self):
+        # 阶段 3：投影迁共享分发（原 /v3 专挂钉随面删除翻转——裸面在键）
         tid = self.mk()
-        s, b = self.call("v3/board", {"task": tid}, self.root)
+        s, b = self.call("board", {"task": tid}, self.root)
         self.assertEqual(s, 200, b)
         self.assertEqual(sorted(b["timers"]), ["overdue", "pending", "recent"])
         self.assertEqual(b["timers"]["pending"], [])
-        s, r = self.call("v3/timer_create",
+        s, r = self.call("timer_create",
                          {"task": tid, "target": "dispatcher",
                           "after_seconds": 10}, self.root)
         self.assertEqual(s, 200, r)
         self.clock.advance(30_000)
-        s, b = self.call("v3/board", {"task": tid}, self.root)
+        s, b = self.call("board", {"task": tid}, self.root)
         self.assertEqual(len(b["timers"]["overdue"]), 1)
         self.assertEqual(b["timers"]["pending"], b["timers"]["overdue"])
-        s, legacy = self.call("board", {"task": tid}, self.root)  # legacy 面
-        self.assertEqual(s, 200, legacy)
-        self.assertNotIn("timers", legacy)  # v2 兼容形状零扰动
 
     def test_recent_history_projection(self):
         tid = self.mk()
-        s, r = self.call("v3/timer_create",
+        s, r = self.call("timer_create",
                          {"task": tid, "target": "dispatcher",
                           "after_seconds": 5}, self.root)
         self.assertEqual(s, 200, r)
         self.clock.advance(10_000)
         self.stack.timers.scan()
-        s, b = self.call("v3/board", {"task": tid}, self.root)
+        s, b = self.call("board", {"task": tid}, self.root)
         self.assertEqual(b["timers"]["pending"], [])
         self.assertEqual(b["timers"]["recent"][0]["id"], r["timer"])
         self.assertEqual(b["timers"]["recent"][0]["status"], "fired")
         self.assertIsNotNone(b["timers"]["recent"][0]["fired_ms"])
 
-    def test_doctor_overdue_summary_on_v3_face(self):
+    def test_doctor_overdue_summary_on_bare_face(self):
+        # 阶段 3：overdue 投影迁共享分发（board_tui doctor 页消费面）
         tid = self.mk()
-        s, b = self.call("v3/doctor", {}, self.root)
+        s, b = self.call("doctor", {}, self.root)
         self.assertEqual(s, 200, b)
         self.assertEqual(b["timers_overdue"], [])
-        s, r = self.call("v3/timer_create",
+        s, r = self.call("timer_create",
                          {"task": tid, "target": "dispatcher",
                           "after_seconds": 5}, self.root)
         self.clock.advance(205_000)
-        s, b = self.call("v3/doctor", {}, self.root)
+        s, b = self.call("doctor", {}, self.root)
         self.assertEqual(b["timers_overdue"], [[r["timer"], 200]])
-        s, legacy = self.call("doctor", {}, self.root)  # legacy 面零扰动
-        self.assertEqual(s, 200, legacy)
-        self.assertNotIn("timers_overdue", legacy)
 
     def test_message_envelope_carries_timer_id(self):
         tid = self.mk()
-        s, r = self.call("v3/timer_create",
+        s, r = self.call("timer_create",
                          {"task": tid, "target": "dispatcher",
                           "after_seconds": 5, "body": "该收尾了"}, self.root)
         self.assertEqual(s, 200, r)

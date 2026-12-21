@@ -1044,9 +1044,10 @@ class TestV3StackCli(unittest.TestCase):
             return e.code, json.loads(e.read() or b"{}")
 
     def mk_task(self, goal="g"):
-        st, r = self.http("/task_create", {"goal": goal, "title": "t",
-                                           "project_dir": "/repo",
-                                           "verify_cmd": "true"})
+        st, r = self.http("/task_create",
+                          {"goal": goal, "title": "t",
+                           "execution": {"project_dir": "/repo"},
+                           "verify": {"cmd": "true"}})
         self.assertEqual(st, 200, r)
         return r["task"]
 
