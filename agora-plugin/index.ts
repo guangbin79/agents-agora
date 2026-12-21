@@ -50,6 +50,24 @@ export interface OcCtx {
   options?: { model?: unknown };
 }
 
+/** 写目标提取：batch_edit 多目标（edits[].path 逐条入判定面——单看顶层 path 会
+ * 漏越界尾文件，dsh-shim targetsOf 同旨）；其余工具单目标（filePath||path，原语义）。 */
+export function targetsOf(tool: string, input: unknown): string[] {
+  const a = (input && typeof input === "object" && !Array.isArray(input)
+    ? input : {}) as Record<string, unknown>;
+  if (tool === "batch_edit" && Array.isArray(a.edits)) {
+    const out = (a.edits as unknown[])
+      .map((e) => (e && typeof e === "object" && typeof (e as { path?: unknown }).path === "string"
+        ? (e as { path: string }).path : ""))
+      .filter((p) => p !== "");
+    // dsh-shim 同款回落：条目全无效时判顶层 filePath||path（ocr R1：空提取 fail-open 修复）。
+    if (out.length) return out;
+  }
+  const p = (typeof a.filePath === "string" && a.filePath) ||
+    (typeof a.path === "string" && a.path) || "";
+  return p ? [p] : [];
+}
+
 let enforceOverride: boolean | null = null; // 测试/特殊接线显式旗；生产置 null 走服务持旗拉取
 
 export function setEnforce(on: boolean | null): void {
@@ -135,10 +153,8 @@ export default {
         // 下轮 edit 重探自愈（免重启恢复，兑现 lift.ts LIFT_RECOVER 承诺）。
         resetLift();
       }
-      const target =
-        (typeof input.filePath === "string" && input.filePath) ||
-        (typeof input.path === "string" && input.path) ||
-        "";
+      const targets = targetsOf(event.tool, input);
+      const target = targets[0] ?? "";
       let cred = getCredential(event.sessionID);
       let credSrc = !cred?.token || !cred.envDir ? "miss" : "cache"; // 与拉取未命中判定同口径（半条缓存＝miss，分诊不误报 cache）
       let pull: PullResult | null = null;
@@ -187,7 +203,13 @@ export default {
             ctxModelOpts ?? normalizeModelOptions(readConfigModelOptions(undefined, cwd)));
         }
       }
-      let hint = shouldBlock(event.tool, target, cwd, cred, on, pull?.reason ?? null);
+      // BEDIT1：逐目标判，首个 hint 即拒（多文件批编辑不漏越界尾文件，dsh-shim 同旨）。
+      let hint: string | null = null;
+      let hitTarget = "";
+      for (const t of targets) {
+        hint = shouldBlock(event.tool, t, cwd, cred, on, pull?.reason ?? null);
+        if (hint) { hitTarget = t; break; }
+      }
       // Req: F225 危险工具门第二腿（写闸姊妹腿）：写闸拒因优先（env 边界），
       // 无写面拒因才进危险门。纯判定（dangerGate）先行——无引用即拒（零 HTTP）；
       // 携引用→服务权威核验（approved∧hash 匹配才放行；无本地缓存每调用现查）。
@@ -238,7 +260,7 @@ export default {
         // 语义。端口复用 lift 既有机制（与 /cred_for_sid 同源）；lift 败态零上报
         // （不可达无从发，恢复后首次拒绝照常首发）。
         reportDeny(lift?.ok ? lift.port : null, {
-          sid: event.sessionID, tool: event.tool, target, reason: hint,
+          sid: event.sessionID, tool: event.tool, target: hitTarget || target, reason: hint,
         });
         throw new Error(lift && !lift.ok ? `${hint}（${LIFT_RECOVER}；拒因：${lift.reason}）` : hint);
       }
