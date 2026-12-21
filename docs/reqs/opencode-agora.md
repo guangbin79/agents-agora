@@ -350,6 +350,7 @@ v2 全新开发，无数据迁移：任务状态从零开始。`~/plaza` wiki �
 - F444 脚本驱动矩阵补齐——跨项目 X1-X4（v2 multi_instance 移植）（2026-12-19，ag-d60438） → entries/F444.md
 - F445 v4 技能清单⑤缩围落地——串行定义修正＋切换盘点节＋client_key 注脚（2026-12-19） → entries/F445.md
 - F446 oc 显式配置鉴权失败禁滑宿主 serve——_refresh 调用期 URL 守卫（2026-12-19，ag-283903） → entries/F446.md
+- F447 壳层模型回填（传输无关）（2026-12-21） → entries/F447.md
 - ag-1488c5 审批 outcome 回流闭环——派发方代执行写回 pending→executed＋登记方回流（2026-12-08，HXNativeApp 三案三现） → entries/ag-1488c5.md
 - ag-419ad3 board_tui 桶归属口径对齐服务端——失败桶漂移修复（2026-11-30） → entries/ag-419ad3.md
 - ag-49312d 合并门基线语义——本地严格落后取 origin 基线＋push 直通（收编，2026-11-03，主树累计评审 H-5，8e41a21） → entries/ag-49312d.md
