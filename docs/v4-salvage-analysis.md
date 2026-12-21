@@ -7,13 +7,13 @@ v5 定位：**持续优化态，不订目标**。本文把 v4 分支（f428cb2�
 | 项 | 优先级 | 状态 | 落点 | 溯源号 |
 |---|---|---|---|---|
 | ① dsh/pi 适配器原生化 | P0 | 已落地（F428 单，main 707af72） | access/dsh.py pi.py＋serverv3 env_dir＋宿主 yml | v4 F409/F417 撤销、内核并入 |
-| ② action API 单源三步 | P1 | 待派 | contracts.py CATALOG＋serverv3＋CLI | §六① |
+| ② action API 单源三步 | P1 | 已落地（第 1 步描述单源＝4071ae4/ca51304；第 2/3 步被单面化改造替代吸收——裸面正名全集＋MCP 壳/CLI 换道裸正名，4b43e12/4b5eb10/430a967） | contracts.py CATALOG＋serverv3＋CLI | §六① |
 | ③ 分层＋事务逻辑层逐服务收口 | P1～P2 | 待派 | agorad/application/ | §六② |
 | ④ 模型规则 | — | 已退役（宿主半＝插件 options 面已落地 F423/F425；daemon 端判冗余；残段兜底常量见 P2 备注） | — | v4 F432 |
 | ⑤ 技能清单（缩围） | P1 | 已落地（#3 串行定义修正＋#1 盘点节＋client_key 注脚；#2 已由 reconcile/F64/client_key 覆盖不搬；#4 前提不成立并入 #3 半句） | skills/agora-ops＋agora-dispatch | v4 F434/F437 |
 | ⑥ 部署简化包 | P2 | 待派 | install.sh＋卸载器＋wheel/pipx | v4 F413/F414/F416 |
 | ⑦ 枚举报错带可选值 | P2 | 待派（依赖②第三步同源） | 各校验点 | v4 F423 |
-| ⑧ v2 legacy 路由面退役 | P2 | 待派（前置常驻调用方盘点） | adapter.LEGACY_ROUTES＋旧 MCP 名三件 | — |
+| ⑧ v2 legacy 路由面退役 | P2 | 已退役完成——MCP 别名段＋HTTP 裸路径/翻译层段＋issue-agent 迁移全部落地，生产实证单面运行；观察窗终值 legacy_route_hits＝marks 22616／board 2396／check_mail 600（git 史留档） | adapter.LEGACY_ROUTES＋旧 MCP 名三件 | — |
 | ⑨ F433 pi-shim 夹具卫生核对 | P3 | 防御核对（产品弃 docker 后重定性；适用则摘 53b2342 hunk） | pi-shim | v4 F433 |
 | ⑩ keep-alive 早错误断连 | P3 | 防御核对 | serverv3 | v4 F405 |
 | ⑪ OffGuard 预算收杀 | P3 | 防御核对（原生化后孤儿进程面重核） | access 两文件 | v4 F418 |
