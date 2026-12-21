@@ -955,14 +955,20 @@ class Gitx:
 
     def _repo_tool_checkout(self, gitdir: str, tip: str):
         """ag-4c6136 repo-tool 检出解析：gitdir 形如 <root>/.repo/projects/
-        <name>.git → 候选检出 <root>/<name>；仅当 readlink -f 候选/.git
-        实体即本 gitdir 且候选 HEAD 钉在 CAS 快照 tip 才接受；任何不匹配
-        返回 None（调用方保持 failed——不猜）。"""
+        <name>.git → 候选检出 <root>/<name>；ag-e144eb manifests 特例：gitdir
+        ＝<root>/.repo/manifests.git → 候选 <root>/.repo/manifests（.git 为指
+        向 ../manifests.git 的 symlink）。仅当 realpath 候选/.git 即本 gitdir
+        且候选 HEAD 钉 CAS 快照 tip 才接受；两形状皆不匹配（含
+        .repo/project-objects/ 等其他 .git）返回 None（不猜，禁扩大解析面）。"""
+        cand = None
         marker = "/.repo/projects/"
         i = gitdir.find(marker)
-        if i <= 0 or not gitdir.endswith(".git"):
+        if i > 0 and gitdir.endswith(".git"):
+            cand = gitdir[:i] + "/" + gitdir[i + len(marker):-len(".git")]
+        elif gitdir.endswith("/.repo/manifests.git"):
+            cand = gitdir[:-len(".git")]
+        if cand is None:
             return None
-        cand = gitdir[:i] + "/" + gitdir[i + len(marker):-len(".git")]
         try:
             if os.path.realpath(f"{cand}/.git") != gitdir:
                 return None

@@ -1118,6 +1118,66 @@ class TestRepoToolWorktree(unittest.TestCase):
         self.assertEqual(self._ref("main"), tip)  # 他写者推进保全不回滚
 
 
+class TestRepoToolManifests(unittest.TestCase):
+    """ag-e144eb manifests 特例：gitdir＝<root>/.repo/manifests.git（无
+    projects 段），.repo/manifests/.git 为指向 ../manifests.git 的 symlink
+    （ag-6b7ead 实证：解析 None → 门报 local_target_busy）。候选＝
+    <root>/.repo/manifests，双验全过才接受，其余形状仍 None。"""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.man = self.tmp / "root" / ".repo" / "manifests"
+        self.man.mkdir(parents=True)
+        self._git(["init", "-b", "main"], cwd=self.man)
+        self._git(["config", "user.email", "t@t"], cwd=self.man)
+        self._git(["config", "user.name", "t"], cwd=self.man)
+        self._git(["commit", "--allow-empty", "-m", "init manifest"],
+                  cwd=self.man)
+        self.base = self._git(["rev-parse", "HEAD"],
+                              cwd=self.man).stdout.strip()
+        # ag-6b7ead 形态：.git 移入 .repo/manifests.git，检出处留符号链接
+        self.gitdir = self.man.parent / "manifests.git"
+        shutil.move(str(self.man / ".git"), str(self.gitdir))
+        (self.man / ".git").symlink_to(self.gitdir)
+        self.gx = Gitx()
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def _git(self, args, cwd, check=True):
+        r = subprocess.run(["git", *args], cwd=str(cwd),
+                           capture_output=True, text=True, check=False)
+        if check and r.returncode != 0:
+            raise AssertionError(f"git {args}: {r.stderr}")
+        return r
+
+    def _tip(self):
+        env = Path(self.gx.build_env(self.man, "gt-mf", branch="main"))
+        self._git(["commit", "--allow-empty", "-m", "work"], cwd=env)
+        return self._git(["rev-parse", "HEAD"], cwd=env).stdout.strip()
+
+    def _ref(self):
+        return self._git(["rev-parse", "refs/heads/main"],
+                         cwd=self.gitdir).stdout.strip()
+
+    def test_manifests_layout_resolves_and_ff_advances(self):
+        tip = self._tip()
+        self.assertEqual(  # gitdir 被 porcelain 报为持支检出同样解析
+            self.gx.advance_local_target(str(self.gitdir), "main", tip,
+                                         self.base), "synced")
+        self.assertEqual(self._ref(), tip)  # 真实检出内 ff 推进落 ref
+
+    def test_manifests_head_mismatch_returns_none(self):
+        # 候选 HEAD 钉 CAS 快照 tip 不过＝None（DriftGitx 先例同源面）
+        self.assertIsNone(
+            self.gx._repo_tool_checkout(str(self.gitdir), "f" * 40))
+
+    def test_non_manifests_gitdir_returns_none(self):
+        # 非 repo-tool 两形状（.repo 外普通 gitdir）一律 None：不扩大解析面
+        self.assertIsNone(
+            self.gx._repo_tool_checkout(str(self.tmp / "plain.git"), "f" * 40))
+
+
 class TestGitProcessGroup(unittest.TestCase):
     """P0-2（ag-9c4cbb）：_git 组自治（start_new_session＋超时 killpg 全组——
     孤儿孙进程不持管道挂死 communicate）＋门看门狗登记簿接线。"""
