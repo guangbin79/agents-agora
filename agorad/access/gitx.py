@@ -117,13 +117,19 @@ class Gitx:
         s = re.sub(r"[\x00-\x20\x7f~^:?*\[\\]", "_", s)
         return re.sub(r"\.{2,}", ".", s).lstrip(".-") or "repo"
 
-    def _git(self, args, cwd, check=True, timeout=None, input_data=None):
+    def _git(self, args, cwd, check=True, timeout=None, input_data=None,
+             env_over=None):
         """git plumbing 统一执行点。P0-2（ag-9c4cbb）：start_new_session 自立
         进程组＋超时 killpg 全组——孤儿孙进程（ssh/传输）不再持管道挂死
         communicate()（旧 subprocess.run(timeout=) 只杀直接子进程的 wedge 形态）；
         超时按 gitx 失败契约抛 RuntimeError。spawn_tracker 在位时登记 pgid，
-        归门看门狗兜底收杀（timeout=None 的挂死亦可达）。"""
+        归门看门狗兜底收杀（timeout=None 的挂死亦可达）。
+        env_over＝子进程 env 键覆写（git 取值序 GIT_EDITOR 压过 -c core.editor
+        ——操作者 env 的 GIT_EDITOR=false 会打断 rebase --continue 无交互
+        假设，编辑器类键在此单点钉死）。"""
+        env = {**os.environ, **env_over} if env_over else None
         proc = subprocess.Popen(["git", *args], cwd=str(cwd),
+                                env=env,
                                 stdin=subprocess.PIPE
                                 if input_data is not None else None,
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE,
@@ -1030,10 +1036,13 @@ class Gitx:
                         f"unmerged paths: {(r.stderr or r.stdout).strip()[:400]}")
             if resolver is not None and paths and resolver(paths):
                 # Req: F224 解已在工作树：staging/continue 归本面（resolver 只
-                # 写内容不碰 git）；core.editor=true 免停无交互编辑器
+                # 写内容不碰 git）；core.editor=true 免停无交互编辑器——
+                # GIT_EDITOR env 压过 -c（git 取值序），同位钉 env 保确定性
                 self._git(["add", "--", *paths], cwd=integration)
                 r = self._git(["-c", "core.editor=true", "rebase", "--continue"],
-                              cwd=integration, check=False)
+                              cwd=integration, check=False,
+                              env_over={"GIT_EDITOR": "true",
+                                        "GIT_SEQUENCE_EDITOR": "true"})
                 continue
             if conflicts is not None:  # Req: F105 abort 前取证（abort 即失态）
                 conflicts.extend(paths)
