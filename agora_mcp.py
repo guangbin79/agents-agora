@@ -16,6 +16,9 @@ Req: F230——冷启动竞态容错：v3 tools 面首败（连接拒/未发现�
 错误映射（负数区，message 服务原文）：400→-32602、401→-32001、403→-32003、
 404→-32004、409→-32009、500→-32603；未知工具/缺牌壳内直错；服务不可达→
 -32000（默认拒，安全方向）。
+Req: F447——壳层模型回填（传输无关；opencode 2.6.6 插件层结构性失效）：task_create
+建单前裸探 /cred_for_sid 定角色（200 worker 跳/404 回填/余安全跳），语义与两档配置
+读取同 agora-plugin/core/model.ts 现行权威（无档＝禁用＝零行为差）。
 """
 import json
 import os
@@ -65,6 +68,150 @@ def resolve_service():
 _V3_TOOLS = None
 _TOOLS_RETRY_BACKOFF = (0.5, 1.0, 2.0)  # Req: F230 冷启动退避重试（backoff retry 覆盖 lift 就绪窗口）
 _LIFTED = False  # Req: F230——本壳进程至多自 lift 一次（lift.ts ensureOnce memo 同款）
+
+
+def strip_jsonc(s):
+    """jsonc 注释剥离（F425 串感知同款移植：串段原样含转义，注释仅串外剥——值内 // 不误伤）。"""
+    out = []
+    i, n = 0, len(s)
+    while i < n:
+        c = s[i]
+        if c == '"':  # 串段原样拷贝含转义
+            j = i + 1
+            while j < n and s[j] != '"':
+                j += 2 if s[j] == "\\" else 1
+            out.append(s[i:min(j + 1, n)])
+            i = j + 1
+        elif c == "/" and s[i + 1:i + 2] == "/":  # 行注释：剥至行界（\n 留给结构）
+            i = s.find("\n", i)
+            if i < 0:
+                break
+        elif c == "/" and s[i + 1:i + 2] == "*":  # 块注释：剥至 */
+            e = s.find("*/", i + 2)
+            i = n if e < 0 else e + 2
+        else:
+            out.append(c)
+            i += 1
+    return "".join(out)
+
+
+def normalize_model_options(raw):
+    """非对象/两档全空→None；档值 trim、空→缺；单档缺失仅存档（model.ts 同款）。"""
+    if not isinstance(raw, dict):
+        return None
+    out = {k: raw[k].strip() for k in ("default", "complex")
+           if isinstance(raw.get(k), str) and raw[k].strip()}
+    return out or None
+
+
+def read_config_model_options(read=None, cwd=None):
+    """F447 配置读取（独立纯函数可测）：项目级 cwd/.opencode/opencode.jsonc→.json
+    覆盖全局级 XDG_CONFIG_HOME‖~/.config 下 opencode/opencode.json→.jsonc；各层
+    plugins dict 项 package basename=="agora" 即匹配取 options.model（坏形落下一层）；
+    裸解析败→串感知剥注释重试；坏 JSON/读失败→跳层不抛；无档＝禁用＝零行为差。
+    cwd 缺省壳进程 cwd（项目层仅当壳 cwd=项目根，serve/异 cwd 部署退全局）。"""
+    read = read or (lambda p: Path(p).read_text(encoding="utf-8"))
+    cwd = os.getcwd() if cwd is None else cwd
+    base = os.environ.get("XDG_CONFIG_HOME") or str(Path.home() / ".config")
+    paths = (Path(cwd) / ".opencode" / "opencode.jsonc",
+             Path(cwd) / ".opencode" / "opencode.json",
+             Path(base) / "opencode" / "opencode.json",
+             Path(base) / "opencode" / "opencode.jsonc")
+    for path in paths:
+        try:
+            text = read(str(path))
+            try:
+                cfg = json.loads(text)
+            except ValueError:
+                cfg = json.loads(strip_jsonc(text))  # jsonc 重试，仍败跳层
+        except (OSError, ValueError):
+            continue
+        plugins = cfg.get("plugins") if isinstance(cfg, dict) else None
+        if not isinstance(plugins, list):
+            continue
+        hit = next((e for e in plugins if isinstance(e, dict)
+                    and isinstance(e.get("package"), str)
+                    and os.path.basename(e["package"].rstrip("/")) == "agora"),
+                   None)
+        if hit is None:
+            continue
+        options = hit.get("options")
+        tiers = normalize_model_options(
+            options.get("model") if isinstance(options, dict) else None)
+        if tiers:
+            return tiers  # 首匹配坏形→本层无档，落下一层
+    return None
+
+
+_MODEL_OPTS = None  # Req: F447 壳 startup 读一次（惰性 memo，main() 预热）
+_MODEL_OPTS_LOADED = False
+
+
+def model_options():
+    """两档配置（startup 读一次 memo）：None＝回填禁用。"""
+    global _MODEL_OPTS, _MODEL_OPTS_LOADED
+    if not _MODEL_OPTS_LOADED:
+        _MODEL_OPTS_LOADED = True
+        _MODEL_OPTS = read_config_model_options()
+    return _MODEL_OPTS
+
+
+def probe_worker_role(sid, url, timeout=2.0):
+    """裸 POST /cred_for_sid 角色探测（契约已核）：严禁携 X-Agora-Token——携
+    有效牌会分流 _cred_issue 对非 worker 签发 dispatcher 牌恒 200→回填静默全灭。
+    纯状态码判定：200＝在飞 worker；404＝非 worker；其余/超时/异常→None
+    （安全向跳过）。无牌 404 每发落一条 cred_pull 审计行（tid=None，低频可接受）。"""
+    req = urllib.request.Request(
+        f"{url}/cred_for_sid", method="POST",
+        headers={"Content-Type": "application/json"},
+        data=json.dumps({"sid": sid}, ensure_ascii=False).encode())
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return r.status
+    except urllib.error.HTTPError as e:
+        return e.code
+    except Exception:
+        return None
+
+
+def resolve_model_fill(args, opts):
+    """就地回填 args["execution"]["model"]（model.ts resolveModelFill 权威）：
+    execution 缺失→创建；在场非对象→跳过（现行守卫）；harness 显式非
+    opencode（dsh/pi）→跳过；model 缺省/空→default 档、"default"/"complex"→
+    换对应档（档缺失不填不动）；全名透传。"""
+    if not opts:  # model.ts 同款首行守卫（backfill_model 已前置，双保险）
+        return False
+    raw = args.get("execution")
+    has = raw is not None
+    if has and not isinstance(raw, dict):
+        return False
+    exec_ = raw if has else {}
+    harness = exec_.get("harness")
+    if isinstance(harness, str) and harness != "opencode":
+        return False
+    model = exec_.get("model")
+    if model in (None, "") or model == "default":
+        tier = opts.get("default")
+    elif model == "complex":
+        tier = opts.get("complex")
+    else:
+        return False  # 全名透传（关键字无对应档已在 tier=None 落 false）
+    if not tier:
+        return False
+    exec_["model"] = tier
+    if not has:
+        args["execution"] = exec_
+    return True
+
+
+def backfill_model(args, url):
+    """F447 task_create 回填面（http_call 前改 args）：_sid 缺席/无档→跳过；
+    探测 404＝非 worker→回填；200＝在飞 worker/其余→安全向跳过。"""
+    opts = model_options()
+    sid = args.get("_sid")
+    if not opts or not sid or probe_worker_role(sid, url) != 404:
+        return
+    resolve_model_fill(args, opts)
 
 
 def _agorad_script():
@@ -219,6 +366,8 @@ def _tools_call(rid, params):
         url = resolve_service()  # 名集校验用缓存面、调用用本次读（异读无害：contracts 服务端单源）
         if name not in {t.get("name") for t in tools}:
             return _err(rid, -32602, f"未知工具: {name}")  # 服务端名集壳内直错（不烧服务 404）
+        if name == "task_create":  # Req: F447 壳层模型回填（http_call 前改 args）
+            backfill_model(args, url)
         status, body = http_call(name, args, url)
     except OSError as e:  # 连接拒/发现失败：lift 线索报因
         return _err(rid, -32000, f"服务不可达: {e}")
@@ -293,6 +442,7 @@ def write_pointer():
 
 def main():
     write_pointer()
+    model_options()  # Req: F447 startup 预热两档配置（惰性 memo 首读）
     serve()
     return 0
 

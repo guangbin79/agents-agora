@@ -6,6 +6,8 @@
 Req: F213/F218 A 类锚 v3 面：V3StackShellTest 经 V3Stack（git 唯一
 后端）＋serverv3 legacy 根路由驱动壳契约——v2 段（McpShellTest 族，
 make_server 静态 _TOOLS 面）已随 v2/SQLite 栈删除。
+Req: F447 壳层模型回填面：ModelBackfillTest 纯函数（配置层序/jsonc/fill
+全语义/角色探测形状）＋V3StackShellTest F447 族（真栈驱动角色三分支）。
 """
 import json
 import os
@@ -21,6 +23,7 @@ import agora_mcp
 from agorad import compose, contracts, serverv3
 from agorad.access.oc import Oc
 from tests.stub_opencode import StubOpencode
+from tests.test_agora_wait import _dead_port  # Req: F447 死端口先例同源
 
 
 def ok_runner(cwd, cmd, timeout=None, ceiling=None):
@@ -74,6 +77,181 @@ class FakeGitx:
         return "aaa111"
 
 
+class ModelBackfillTest(unittest.TestCase):
+    """Req: F447 壳层模型回填纯函数面：配置层序/jsonc 剥离/坏 JSON/无档
+    ＋fill 全语义分支（含 execution 在场非对象守卫）＋角色探测裸请求形状
+    与死端口安全向。模块级两档缓存各测内显式钉住（进程全局态隔离）。"""
+
+    OPTS = {"default": "prov/def-m", "complex": "prov/cpx-m"}
+
+    def setUp(self):
+        saved = (agora_mcp._MODEL_OPTS, agora_mcp._MODEL_OPTS_LOADED)
+        agora_mcp._MODEL_OPTS = None  # 禁用基线；需回填的用例自 prime
+        agora_mcp._MODEL_OPTS_LOADED = True
+        self.addCleanup(setattr, agora_mcp, "_MODEL_OPTS", saved[0])
+        self.addCleanup(setattr, agora_mcp, "_MODEL_OPTS_LOADED", saved[1])
+
+    def _tmpd(self):
+        d = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, d, True)
+        return d
+
+    def _write(self, path, text):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+
+    def _agora_cfg(self, default):
+        return json.dumps({"plugins": [{"package": "/x/plugins/agora",
+                                        "options": {"model": default}}]})
+
+    # ---- 配置读取：层序＝项目级覆盖全局级、层内 .jsonc→.json ----
+
+    def test_config_project_overrides_global_and_jsonc_first(self):
+        base, cwd = self._tmpd(), self._tmpd()
+        self._write(base / "opencode" / "opencode.json",
+                    self._agora_cfg({"default": "g/def"}))
+        self._write(cwd / ".opencode" / "opencode.jsonc",
+                    self._agora_cfg({"default": "p/def"}))
+        with mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": str(base)}):
+            self.assertEqual(agora_mcp.read_config_model_options(cwd=str(cwd)),
+                             {"default": "p/def"})
+        (cwd / ".opencode" / "opencode.jsonc").unlink()  # 层内 jsonc 优先于 json
+        self._write(cwd / ".opencode" / "opencode.json",
+                    self._agora_cfg({"default": "p-json/def"}))
+        with mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": str(base)}):
+            self.assertEqual(agora_mcp.read_config_model_options(cwd=str(cwd)),
+                             {"default": "p-json/def"})
+
+    def test_config_jsonc_strip_value_slash_safe(self):
+        cwd = self._tmpd()
+        self._write(cwd / ".opencode" / "opencode.jsonc", (
+            "{\n  // 行注释\n  /* 块注释 */\n  \"plugins\": [{\"package\":"
+            " \"/p/agora\", \"options\": {\"model\":"
+            " {\"default\": \"prov//keep\"}}}]\n}\n"))
+        self.assertEqual(agora_mcp.read_config_model_options(cwd=str(cwd)),
+                         {"default": "prov//keep"})  # 值内 // 不误伤
+
+    def test_config_bad_json_skips_layer_and_trims_tiers(self):
+        base, cwd = self._tmpd(), self._tmpd()
+        self._write(cwd / ".opencode" / "opencode.json", "{not json")
+        self._write(base / "opencode" / "opencode.json", self._agora_cfg(
+            {"default": "  g/def  ", "complex": "   "}))  # trim＋空档丢弃
+        with mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": str(base)}):
+            self.assertEqual(agora_mcp.read_config_model_options(cwd=str(cwd)),
+                             {"default": "g/def"})
+
+    def test_config_no_config_no_agora_entry_disabled(self):
+        base, cwd = self._tmpd(), self._tmpd()  # 两侧皆空＝无档＝禁用（隔离真机配置）
+        with mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": str(base)}):
+            self.assertIsNone(
+                agora_mcp.read_config_model_options(cwd=str(cwd)))
+            self._write(cwd / ".opencode" / "opencode.json", json.dumps(
+                {"plugins": ["bare-str", {"package": "/x/plugins/other",
+                                          "options": {"model": {"default": "o"}}}]}))
+            self.assertIsNone(
+                agora_mcp.read_config_model_options(cwd=str(cwd)))
+
+    def test_config_bad_model_shape_falls_to_next_layer(self):
+        base, cwd = self._tmpd(), self._tmpd()  # 首匹配坏形→本层无档落下一层
+        self._write(cwd / ".opencode" / "opencode.json", self._agora_cfg(
+            "not-a-dict"))
+        self._write(base / "opencode" / "opencode.json",
+                    self._agora_cfg({"default": "g/def"}))
+        with mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": str(base)}):
+            self.assertEqual(agora_mcp.read_config_model_options(cwd=str(cwd)),
+                             {"default": "g/def"})
+
+    # ---- fill 全语义（model.ts resolveModelFill 分支镜像） ----
+
+    def test_fill_missing_or_null_execution_creates_default(self):
+        args = {"goal": "g"}
+        self.assertTrue(agora_mcp.resolve_model_fill(args, self.OPTS))
+        self.assertEqual(args["execution"], {"model": "prov/def-m"})
+        args = {"goal": "g", "execution": None}  # null 同缺失→创建
+        self.assertTrue(agora_mcp.resolve_model_fill(args, self.OPTS))
+        self.assertEqual(args["execution"], {"model": "prov/def-m"})
+
+    def test_fill_execution_non_object_guard(self):
+        for bad in (["x"], "junk", 42):  # 在场非对象→跳过原样不动
+            args = {"execution": bad}
+            self.assertFalse(agora_mcp.resolve_model_fill(args, self.OPTS))
+            self.assertEqual(args["execution"], bad)
+
+    def test_fill_harness_explicit_non_opencode_skips(self):
+        for h in ("dsh", "pi"):  # 容器 worker 模型语义不同面
+            args = {"execution": {"harness": h}}
+            self.assertFalse(agora_mcp.resolve_model_fill(args, self.OPTS))
+            self.assertNotIn("model", args["execution"])
+        args = {"execution": {"harness": "opencode"}}  # 显式 opencode 照填
+        self.assertTrue(agora_mcp.resolve_model_fill(args, self.OPTS))
+        self.assertEqual(args["execution"]["model"], "prov/def-m")
+
+    def test_fill_keyword_switch_and_full_name_passthrough(self):
+        args = {"execution": {"model": "default"}}
+        self.assertTrue(agora_mcp.resolve_model_fill(args, self.OPTS))
+        self.assertEqual(args["execution"]["model"], "prov/def-m")
+        args = {"execution": {"model": "complex"}}
+        self.assertTrue(agora_mcp.resolve_model_fill(args, self.OPTS))
+        self.assertEqual(args["execution"]["model"], "prov/cpx-m")
+        args = {"execution": {"model": "prov/full-name"}}  # 全名透传不动
+        self.assertFalse(agora_mcp.resolve_model_fill(args, self.OPTS))
+        self.assertEqual(args["execution"]["model"], "prov/full-name")
+
+    def test_fill_empty_model_and_missing_tier_noop(self):
+        args = {"execution": {"model": ""}}  # 空串同缺省→default 档
+        self.assertTrue(agora_mcp.resolve_model_fill(args, self.OPTS))
+        self.assertEqual(args["execution"]["model"], "prov/def-m")
+        args = {"execution": {"model": "complex"}}  # 关键字无对应档→不动
+        self.assertFalse(agora_mcp.resolve_model_fill(args, {"default": "d"}))
+        self.assertEqual(args["execution"]["model"], "complex")
+        args = {"execution": {}}  # default 档缺失→不填不动
+        self.assertFalse(agora_mcp.resolve_model_fill(args, {"complex": "c"}))
+        self.assertEqual(args["execution"], {})
+
+    def test_fill_disabled_without_opts(self):
+        args = {"execution": {}}
+        self.assertFalse(agora_mcp.resolve_model_fill(args, None))
+        self.assertEqual(args["execution"], {})
+
+    # ---- 角色探测：裸 POST 形状＋死端口安全向 ----
+
+    def test_probe_bare_request_shape_no_token_header(self):
+        with mock.patch("urllib.request.urlopen") as u:
+            m = mock.MagicMock()
+            m.__enter__.return_value = m
+            m.status = 404
+            u.return_value = m
+            self.assertEqual(
+                agora_mcp.probe_worker_role("ses-x", "http://h"), 404)
+        req = u.call_args[0][0]
+        self.assertTrue(req.full_url.endswith("/cred_for_sid"))
+        self.assertEqual(json.loads(req.data.decode()), {"sid": "ses-x"})
+        self.assertNotIn("X-agora-token", req.headers)  # 携有效牌恒 200→回填静默全灭
+
+    def test_probe_and_backfill_dead_port_safe_skip(self):
+        dead = f"http://127.0.0.1:{_dead_port()}"
+        self.assertIsNone(agora_mcp.probe_worker_role("ses-x", dead))
+        agora_mcp._MODEL_OPTS = dict(self.OPTS)
+        args = {"_token": "t", "_sid": "ses-x", "goal": "g"}
+        agora_mcp.backfill_model(args, dead)  # 不可达→安全向零改动
+        self.assertNotIn("execution", args)
+
+    def test_backfill_wiring_probe_404_fill_and_200_skip(self):
+        agora_mcp._MODEL_OPTS = dict(self.OPTS)
+        args = {"_token": "t", "_sid": "ses-x", "goal": "g"}
+        with mock.patch.object(agora_mcp, "probe_worker_role",
+                               return_value=404) as pr:
+            agora_mcp.backfill_model(args, "http://mock")
+        pr.assert_called_once_with("ses-x", "http://mock")
+        self.assertEqual(args["execution"], {"model": "prov/def-m"})
+        args = {"_token": "t", "_sid": "ses-x", "goal": "g",
+                "execution": {"model": "full/name"}}
+        with mock.patch.object(agora_mcp, "probe_worker_role",
+                               return_value=200):
+            agora_mcp.backfill_model(args, "http://mock")
+        self.assertEqual(args["execution"], {"model": "full/name"})
+
+
 class V3StackShellTest(unittest.TestCase):
     """Req: F213 A 类锚 v3 面吸收（§3.2 条6）：壳契约经 v3 栈（V3Stack
     git 后端＋serverv3 legacy 根路由）驱动——错误档映射/透传/发现面与
@@ -101,6 +279,12 @@ class V3StackShellTest(unittest.TestCase):
                          kwargs={"poll_interval": 0.02}, daemon=True).start()
         os.environ["AGORAD_URL"] = (
             f"http://127.0.0.1:{self.serv.server_address[1]}")
+        # Req: F447 夹具：两档缓存钉禁用基线（既有用例零行为差；F447 族自 prime）
+        bf = (agora_mcp._MODEL_OPTS, agora_mcp._MODEL_OPTS_LOADED)
+        agora_mcp._MODEL_OPTS = None
+        agora_mcp._MODEL_OPTS_LOADED = True
+        self.addCleanup(setattr, agora_mcp, "_MODEL_OPTS", bf[0])
+        self.addCleanup(setattr, agora_mcp, "_MODEL_OPTS_LOADED", bf[1])
 
     def tearDown(self):
         try:
@@ -271,6 +455,50 @@ class V3StackShellTest(unittest.TestCase):
         self.assertIn("result", r)
         tid = self.result_of(r)["task"]
         self.assertEqual(self.row(tid).dispatcher_sid, "ses-mcp")
+
+    # ---- Req: F447 壳层模型回填（真栈驱动角色三分支） ----
+
+    def test_f447_non_worker_404_backfill_default_and_switch(self):
+        # 角色①404＝非 worker→回填：缺省填 default 档；"complex" 换 complex 档
+        agora_mcp._MODEL_OPTS = {"default": "prov/def-m",
+                                 "complex": "prov/cpx-m"}
+        r = self.call_tool("task_create", {
+            "_token": self.root, "_sid": "ses-f447", "goal": "g",
+            "execution": {"project_dir": "/repo"},
+            "verify": {"cmd": "true"}})
+        tid = self.result_of(r)["task"]
+        self.assertEqual(self.row(tid).model, "prov/def-m")
+        r = self.call_tool("task_create", {
+            "_token": self.root, "_sid": "ses-f447", "goal": "g2",
+            "execution": {"project_dir": "/repo", "model": "complex"},
+            "verify": {"cmd": "true"}})
+        self.assertEqual(self.row(self.result_of(r)["task"]).model,
+                         "prov/cpx-m")
+
+    def test_f447_worker_200_probe_skips_fill(self):
+        # 角色②200＝在飞 worker→跳过：model 缺省仍 None（dispatch 后 worker
+        # sid 在飞＝_worker_hit 命中）
+        dep = self.mk()
+        self.call_tool("task_dispatch", {"_token": self.root, "task": dep})
+        wsid = self.row(dep).worker_sid
+        agora_mcp._MODEL_OPTS = {"default": "prov/def-m"}
+        r = self.call_tool("task_create", {
+            "_token": self.root, "_sid": wsid, "goal": "g",
+            "execution": {"project_dir": "/repo"},
+            "verify": {"cmd": "true"}})
+        self.assertIn("result", r)
+        self.assertIsNone(self.row(self.result_of(r)["task"]).model)
+
+    def test_f447_dead_port_probe_safe_skip_call_honest_fail(self):
+        # 角色③死端口不可达→安全向跳过（探测 None≠404 零回填）；调用面按
+        # 既有 -32000 如实报因（死端口先例 test_root_channel _dead_port）
+        agora_mcp._MODEL_OPTS = {"default": "prov/def-m"}
+        os.environ["AGORAD_URL"] = f"http://127.0.0.1:{_dead_port()}"
+        r = self.call_tool("task_create", {
+            "_token": self.root, "_sid": "ses-f447", "goal": "g",
+            "execution": {"project_dir": "/repo"},
+            "verify": {"cmd": "true"}})
+        self.assertEqual(r["error"]["code"], -32000)
 
 
 class ColdStartRaceTest(unittest.TestCase):
