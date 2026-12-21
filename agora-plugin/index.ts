@@ -9,6 +9,7 @@
  * Req: F225 危险工具门第二腿（写闸姊妹腿）——危险类目调用须携经服务核验的
  * 批准引用（协议式：hash 绑定走 /approval_check 权威查询，判定核心在 core/）。
  */
+import { resolve } from "node:path";
 import { onShellCreate, type ShellCreatePayload } from "./core/envPath";
 import { getCredential, peekCredentialRole, pullCredential, readRootToken, type PullResult } from "./core/cred";
 import { onInject } from "./core/inject";
@@ -51,21 +52,24 @@ export interface OcCtx {
 }
 
 /** 写目标提取：batch_edit 多目标（edits[].path 逐条入判定面——单看顶层 path 会
- * 漏越界尾文件，dsh-shim targetsOf 同旨）；其余工具单目标（filePath||path，原语义）。 */
-export function targetsOf(tool: string, input: unknown): string[] {
+ * 漏越界尾文件，dsh-shim targetsOf 同旨）；其余工具单目标（filePath||path，原语义）。
+ * base＝会话工作区根（可缺省）：相对路径且 base 非空时以 resolve 绝对化（兼规范化 ..）；
+ * 绝对路径与 base 缺省原样返回（fail-open 不变）。 */
+export function targetsOf(tool: string, input: unknown, base?: string): string[] {
   const a = (input && typeof input === "object" && !Array.isArray(input)
     ? input : {}) as Record<string, unknown>;
+  const abs = (p: string) => (base && !p.startsWith("/") ? resolve(base, p) : p);
   if (tool === "batch_edit" && Array.isArray(a.edits)) {
     const out = (a.edits as unknown[])
       .map((e) => (e && typeof e === "object" && typeof (e as { path?: unknown }).path === "string"
         ? (e as { path: string }).path : ""))
       .filter((p) => p !== "");
     // dsh-shim 同款回落：条目全无效时判顶层 filePath||path（ocr R1：空提取 fail-open 修复）。
-    if (out.length) return out;
+    if (out.length) return out.map(abs);
   }
   const p = (typeof a.filePath === "string" && a.filePath) ||
     (typeof a.path === "string" && a.path) || "";
-  return p ? [p] : [];
+  return p ? [abs(p)] : [];
 }
 
 let enforceOverride: boolean | null = null; // 测试/特殊接线显式旗；生产置 null 走服务持旗拉取
@@ -153,7 +157,21 @@ export default {
         // 下轮 edit 重探自愈（免重启恢复，兑现 lift.ts LIFT_RECOVER 承诺）。
         resetLift();
       }
-      const targets = targetsOf(event.tool, input);
+      // BEDIT1：batch_edit 相对路径先以会话工作区根绝对化再判定——server cwd 视角 ≠
+      // 会话工作区，相对目标误按服务端 cwd 解析致 inGitRepo 失准的放行伪象；原生
+      // edit/write 不走此解析（既有行为不动）。兜底链同 syntax-check.ts：
+      // session.location.directory → session.directory → 空（相对原样，fail-open）。
+      let targets = targetsOf(event.tool, input);
+      if (event.tool === "batch_edit" && targets.some((t) => !t.startsWith("/"))) {
+        try {
+          const s = event.sessionID ? await ctx.session.get({ sessionID: event.sessionID }) : null;
+          const base = s?.location?.directory
+            || (s as { directory?: string } | undefined)?.directory || "";
+          targets = targetsOf(event.tool, input, base);
+        } catch {
+          // 会话读取失败→base 空＝相对路径原样进判定面（fail-open 不变）
+        }
+      }
       const target = targets[0] ?? "";
       let cred = getCredential(event.sessionID);
       let credSrc = !cred?.token || !cred.envDir ? "miss" : "cache"; // 与拉取未命中判定同口径（半条缓存＝miss，分诊不误报 cache）
