@@ -1,0 +1,53 @@
+{
+ "wheel": {
+  "name": "agents_agora-1.0.0-py3-none-any.whl",
+  "files": 71,
+  "agorad_py": 45,
+  "version": "1.0.0"
+ },
+ "catalog": {
+  "tools": 22,
+  "equal": true,
+  "serverInfo": "agora",
+  "version": "1.0.0"
+ },
+ "lifecycle": {
+  "task_id": "ag-6b29e4b79c0ee6",
+  "state": "closed",
+  "commit": "7d413239c71fd3710d50edd3b49d977cfc38bc59",
+  "verify_rc": 0,
+  "events": 28
+ },
+ "payload": {
+  "payload_sha256": "a9a3e6976d457d8f287b092107dfae0d17bc43cf53908d032be0709a92311422",
+  "v3_shape": true,
+  "no_fingerprint": true
+ },
+ "upgrade": {
+  "old_pid": 2105540,
+  "new_pid": 2106596,
+  "serverInfo": "agora",
+  "tools": 22
+ },
+ "proc_audit_upgrade": {
+  "fixture_processes": 1,
+  "violations": []
+ },
+ "uninstall": {
+  "footprint_removed": true,
+  "home_kept": true,
+  "lock_free": true,
+  "mcp_deregistered": true,
+  "units_deleted": true
+ },
+ "revival": {
+  "no_revival": true,
+  "strays": []
+ },
+ "unverified": "真实 opencode serve＋真实模型 leg：按任务契约以仓内 stub 零模型运行，真服务腿如实报未验证",
+ "proc_audit_final": {
+  "fixture_processes": 0,
+  "violations": []
+ },
+ "sentinel": "before==after（真 HOME 两单元 sha256/is-active/is-enabled 只读快照逐值全等）"
+}
