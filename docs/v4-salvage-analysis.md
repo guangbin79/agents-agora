@@ -8,7 +8,7 @@ v5 定位：**持续优化态，不订目标**。本文把 v4 分支（f428cb2�
 |---|---|---|---|---|
 | ① dsh/pi 适配器原生化 | P0 | 已落地（F428 单，main 707af72） | access/dsh.py pi.py＋serverv3 env_dir＋宿主 yml | v4 F409/F417 撤销、内核并入 |
 | ② action API 单源三步 | P1 | 已落地（第 1 步描述单源＝4071ae4/ca51304；第 2/3 步被单面化改造替代吸收——裸面正名全集＋MCP 壳/CLI 换道裸正名，4b43e12/4b5eb10/430a967） | contracts.py CATALOG＋serverv3＋CLI | §六① |
-| ③ 分层＋事务逻辑层逐服务收口 | P1～P2 | 待派 | agorad/application/ | §六② |
+| ③ 分层＋事务逻辑层逐服务收口 | P1～P2 | 已落地（F450 serverv3 首单＋F451 服务层 114 窗全量；2026-12-21 操作者新裁「范本在案直接全迁」推翻机会主义条款） | agorad/application/ | §六② |
 | ④ 模型规则 | — | 已退役（宿主半＝插件 options 面已落地 F423/F425；daemon 端判冗余；残段兜底常量见 P2 备注） | — | v4 F432 |
 | ⑤ 技能清单（缩围） | P1 | 已落地（#3 串行定义修正＋#1 盘点节＋client_key 注脚；#2 已由 reconcile/F64/client_key 覆盖不搬；#4 前提不成立并入 #3 半句） | skills/agora-ops＋agora-dispatch | v4 F434/F437 |
 | ⑥ 部署简化包 | P2 | 待派 | install.sh＋卸载器＋wheel/pipx | v4 F413/F414/F416 |
@@ -121,3 +121,4 @@ git-only journal 单一权威、/api/v4 action-only 面、纯 stdlib client_v4�
 - 2026-12-19 重排：总表导航＋排序原则定稿＋判定记录六章原文存档（一行不丢），判定语义零改动。
 - 2026-12-19 ④模型规则改判退役（宿主半 F423/F425 插件面已落地、daemon 端冗余、残段入 P2 备注）。
 - 2026-12-19 ⑤技能清单缩围落地（#3 修正＋#1 新增＋client_key 注脚；#2/#4 不搬，判定见零代码节缩围注）。
+- 2026-12-21 ③ 全量收口落地（F450＝ag-4d8ced serverv3 五窗首单 merged 1563544；F451＝ag-e4a4cd 服务层 114 窗全量上移 application 九件 *_cases＋SerialRepo 窗机制迁 gitstore＋守卫收严终态，merged 855a385）：操作者裁定「范本在案，直接全迁」推翻 §五 机会主义逐单条款；终态规则＝.uow( 全 agorad 仅 gitstore.py＋application/。
