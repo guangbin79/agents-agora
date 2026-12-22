@@ -67,15 +67,15 @@ done
 # 先中和 EXIT trap（cleanup 的 AGORA_HOME 键会 sed -i 扫尾日志文件，不中和则零写入必红）。
 REF_SRC="${AGORA_AGORAD_SRC:-$REPO/agorad}"  # pkg 模式判据源＝agora-install 注入的 site-packages 载荷
 refuse="$(python3 - "$AGORA_HOME" "$REF_SRC" <<'PY'
-import sys
-sys.path.insert(0, sys.argv[2])
+import os, sys
+sys.path.insert(0, os.path.dirname(sys.argv[2]))  # 包目录的父级（repo 仓根／pkg site-packages）——cwd 无关
 from agorad.installer import install_refusal
 print("\n".join(install_refusal(sys.argv[1])))
 PY
 )"
 if [ -n "$refuse" ]; then
   trap - EXIT  # 拒装零写入：中和 cleanup 对目标目录的扫尾（此处 AD_PID/LOG 恒空，安全）
-  fail "install: $AGORA_HOME 携非本版残留，拒绝原地安装（未写入任何文件）
+  fail "install: $AGORA_HOME 携非本版残留，拒绝原地安装（目标目录零写入；HOME 侧 .agora-home 指针为既有写点不挪——v4 F413 同款）
   出路① 把该目录改名挪开（旧目录保留可回退）；
   出路② 把 AGORA_HOME 指到全新目录后重跑安装。
   判据命中：
@@ -171,8 +171,8 @@ if command -v systemctl >/dev/null 2>&1; then
   # enable --now 重拉即生效。
   if [ -e "$HOME/.config/systemd/user/agorad.service" ] || [ -e "$HOME/.config/systemd/user/agorad.path" ]; then
     if systemctl --user is-active --quiet agorad.service 2>/dev/null || systemctl --user is-active --quiet agorad.path 2>/dev/null; then
-      systemctl --user stop agorad.path 2>/dev/null || true
-      systemctl --user stop agorad.service 2>/dev/null || true
+      systemctl --user stop agorad.path 2>/dev/null || true   # 总线瞬断不挡安装：stop 败则退化为复用既有实例语义（步骤 9），重启由 enable --now 重拉承接
+      systemctl --user stop agorad.service 2>/dev/null || true  # 同上；序不可换在先（path 先停防 PathExists 重拉）
     fi
   fi
   [ -e "$HOME/.config/systemd/user/agorad.service" ] || cat > "$HOME/.config/systemd/user/agorad.service" <<EOF
@@ -298,13 +298,12 @@ PY
   else
     probe_run+=(python3 "$REPO/agora_mcp.py")
   fi
-  probe_out="$(printf '%s\n' "$probe_req" | "${probe_run[@]}" 2>/dev/null)" \
-    || fail "install: 安装探针败（MCP 壳无应答——壳/发现通道异常，日志 $AD_LOG 留痕）"
-  python3 - "$probe_out" <<'PY' || fail "install: 安装探针败（tools/call board 应答异常）"
-import json, sys
-resp = json.loads(sys.argv[1])
-assert isinstance(resp.get("result"), dict) and "error" not in resp, resp.get("error", resp)
-PY
+  probe_out="$(printf '%s\n' "$probe_req" | "${probe_run[@]}")" \
+    || fail "install: 安装探针败（MCP 壳无应答——壳侧 stderr 见上方输出，daemon 侧日志 $AD_LOG）"
+  printf '%s\n' "$probe_out" | python3 -c 'import json, sys
+resp = json.loads(sys.stdin.read())
+assert isinstance(resp.get("result"), dict) and "error" not in resp, resp.get("error", resp)' \
+    || fail "install: 安装探针败（tools/call board 应答异常）"
   echo "install: 探针 ok（board 经 MCP 壳带鉴权可达）"
 fi
 

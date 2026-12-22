@@ -193,6 +193,10 @@ class CriterionMatrix(unittest.TestCase):
             legacy3 = fresh / "legacy3"
             self.seed(legacy3, service={"pid": 1, "port": 2, "started": 3.0})
             self.assertTrue(install_refusal(legacy3))  # v2 三键残留拒
+            jnull = fresh / "jnull"
+            (jnull / ".agora").mkdir(parents=True)
+            (jnull / ".agora/service.json").write_text("null")
+            self.assertTrue(install_refusal(jnull))  # JSON null 形拒（read 旗不遮蔽，评审环 R1）
         finally:
             shutil.rmtree(fresh, ignore_errors=True)
 
@@ -318,6 +322,17 @@ class ProbeSourceLock(unittest.TestCase):
         seg = self.src[self.src.index("probe_req="):self.src.index("探针 ok")]
         self.assertNotIn("$ROOT_TOKEN", seg.split("<<'PY'", 1)[1].split("PY\n", 1)[1] if "<<'PY'" in seg else seg)
         self.assertNotIn("echo \"$probe_req\"", self.src)  # 请求（含牌）零 stdout
+
+    def test_refusal_import_is_cwd_independent(self):
+        # 判据源 sys.path 挂包目录的父级——repo 仓根／pkg site-packages，cwd 无关（评审环 R1）
+        self.assertIn("sys.path.insert(0, os.path.dirname(sys.argv[2]))", self.src)
+
+    def test_probe_section_precedes_registration(self):  # Req: F452③ 后置源级锁
+        def idx(marker):
+            return next(i for i, l in enumerate(self.src.splitlines())
+                        if l.startswith(marker))
+        self.assertLess(idx("# ---- 11) 安装探针"), idx("# ---- 12) MCP 注册"))
+        self.assertLess(idx("# ---- 12) MCP 注册"), idx("# ---- 15) skills 复制"))
 
 
 if __name__ == "__main__":

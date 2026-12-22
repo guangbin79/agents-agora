@@ -33,14 +33,16 @@ def install_refusal(home):
     reasons = []
     dot = os.path.join(home, ".agora")
     doc = None
+    read = False
     try:
         with open(os.path.join(dot, "service.json"), encoding="utf-8") as f:
             doc = json.load(f)
+            read = True
     except FileNotFoundError:
         pass  # 无 service.json＝键集判不触发（其余判据照查）
     except (OSError, ValueError):
         reasons.append("service.json 不可读/非法 JSON（无法验明本版形）")
-    if doc is not None and not is_v3_service_json(doc):
+    if read and not is_v3_service_json(doc):  # read 旗而非 None 哨兵：JSON null 形亦判非本版（评审环 R1）
         reasons.append("service.json 键集非本版形（须恰 8 键且 api_version==3）")
     if os.path.exists(os.path.join(dot, "root.json")):
         reasons.append("root.json 在位（v4 凭据形态残留）")
