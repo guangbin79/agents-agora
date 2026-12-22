@@ -12,13 +12,13 @@ v5 定位：**持续优化态，不订目标**。本文把 v4 分支（f428cb2�
 | ④ 模型规则 | — | 已退役（宿主半＝插件 options 面已落地 F423/F425；daemon 端判冗余；残段兜底常量见 P2 备注） | — | v4 F432 |
 | ⑤ 技能清单（缩围） | P1 | 已落地（#3 串行定义修正＋#1 盘点节＋client_key 注脚；#2 已由 reconcile/F64/client_key 覆盖不搬；#4 前提不成立并入 #3 半句） | skills/agora-ops＋agora-dispatch | v4 F434/F437 |
 | ⑥ 部署简化包 | P2 | 已落地（F452 install.sh 加固 @41a3138＋F453 卸载器＋F415 确认闸 @ed94bac＋F454 release harness 承接回归 @b8fae6f；三单 ag-e4434f/ag-dd7508/ag-828a3c，2026-12-22 编排收口） | install.sh＋agorad/uninstaller.py＋tests/release/ | v4 F413/F414/F415/F416 |
-| ⑦ 枚举报错带可选值 | P2 | 待派（依赖②第三步同源） | 各校验点 | v4 F423 |
+| ⑦ 枚举报错带可选值 | P2 | 已落地（F456 单） | 各校验点 | v4 F423 |
 | ⑧ v2 legacy 路由面退役 | P2 | 已退役完成——MCP 别名段＋HTTP 裸路径/翻译层段＋issue-agent 迁移全部落地，生产实证单面运行；观察窗终值 legacy_route_hits＝marks 22616／board 2396／check_mail 600（git 史留档） | adapter.LEGACY_ROUTES＋旧 MCP 名三件 | — |
 | ⑨ F433 pi-shim 夹具卫生核对 | P3 | 防御核对（产品弃 docker 后重定性；适用则摘 53b2342 hunk） | pi-shim | v4 F433 |
 | ⑩ keep-alive 早错误断连 | P3 | 防御核对 | serverv3 | v4 F405 |
 | ⑪ OffGuard 预算收杀 | P3 | 防御核对（原生化后孤儿进程面重核） | access 两文件 | v4 F418 |
 | ⑫ rotate_root 发现断 | P3 | 防御核对 | — | v4 F404 |
-| ⑬ 安装残留拒装语义 | P3 | 防御核对 | install.sh | v4 F413 半条 |
+| ⑬ 安装残留拒装语义 | P3 | 已落地（F452② 吸收） | install.sh | v4 F413 半条 |
 | ⑭ F438 liveness 概念 | — | 待评估（v3 化） | — | v4 F438 |
 | ⑮ F425 自动开工 | — | 已成立（serverv3:336-341 更宽，无需平移；可选负例钉测试） | serverv3 | v4 F425 |
 | ⑯ 容器挂载收窄 | — | 已撤销（产品弃 docker，内核并入①） | — | v4 F409/F417 |
@@ -123,3 +123,4 @@ git-only journal 单一权威、/api/v4 action-only 面、纯 stdlib client_v4�
 - 2026-12-19 ⑤技能清单缩围落地（#3 修正＋#1 新增＋client_key 注脚；#2/#4 不搬，判定见零代码节缩围注）。
 - 2026-12-21 ③ 全量收口落地（F450＝ag-4d8ced serverv3 五窗首单 merged 1563544；F451＝ag-e4a4cd 服务层 114 窗全量上移 application 九件 *_cases＋SerialRepo 窗机制迁 gitstore＋守卫收严终态，merged 855a385）：操作者裁定「范本在案，直接全迁」推翻 §五 机会主义逐单条款；终态规则＝.uow( 全 agorad 仅 gitstore.py＋application/。
 - 2026-12-22 ⑥ 部署简化包落地（三单编排 deploy-simplify-20261222，总历时 4h45m）：F452 去 bun＋残留拒装＋注册后置＋安装探针＋systemd 守卫（installer.py 判据单源）；F453 agora-uninstall 无复活卸载器＋F415 确认闸平移（二审拦下闸缺位）；F454 wheel/pipx 干净环境全链 harness 兼全量回归承接（RECORD 对账＋脱敏归档，out/ 入库系设计）。溯源号修正＝v4 F415（确认闸）随 F453 一并引入。
+- 2026-12-22 ⑦ 枚举报错带可选值落地（F456 单）：盘点实核单源面/存量散点已合规，真缺口唯链边拒因一处补值集；⑬ 残留拒装改判已落地（F452②吸收，总表行滞后修正）。

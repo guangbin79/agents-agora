@@ -1066,11 +1066,19 @@ class TestGroupCrossChainNote(_Base):  # Req: F258 任务组跨链通知面（A2
         self.assertEqual(self._msgs(lone), [])  # conflict 零落库
 
     def test_cross_chain_done_verify_answer_still_rejected(self):
-        for kind in ("answer", "verify", "verify_reject", "done"):
+        for kind in ("answer", "verify", "verify_reject"):
             s, b = self.call("message_post", {"task": self.tid_b,
                                                  "kind": kind, "body": "x"},
                              self.wtok_a)
             self.assertEqual(s, 400, kind)
+            self.assertIn("跨链仅 kind=note/question",
+                          b["error"])  # Req: F456 拒因尾附值集
+        s, b = self.call("message_post", {"task": self.tid_b,
+                                             "kind": "done", "body": "x"},
+                         self.wtok_a)
+        self.assertEqual(s, 400)
+        self.assertIn("done 仅任务 worker",
+                      b["error"])  # Req: F456 done 走 role 拒因分支，钉住防漂移
         self.assertEqual([m.kind for m in self._msgs(self.tid_b)
                           if m.kind != "credential"],
                          [])  # 全程零落库零注入（credential=首派凭据指针 F296）

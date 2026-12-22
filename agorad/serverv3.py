@@ -585,7 +585,12 @@ class _V3Handler(BaseHTTPRequestHandler):
                 # Req: F167 链边授权（v2 Router._resolve NotChainEdge 恢复）：
                 # 非 done/peer kind 限任务链边——worker 牌限本任务（up 边严格
                 # 相等）、dispatcher 牌限归属链（含血统）；跨链 400 零落库零注入
-                raise ContractError("invalid_argument", f"{sid}->{tid}: 非链边")
+                # Req: F456 拒因尾附值集（跨链合法 kind 集＋同组前提，与 F258
+                # 注释同源口径；「/」分隔随报错文案家法）——调用方是模型，一轮自愈
+                raise ContractError(
+                    "invalid_argument",
+                    f"{sid}->{tid}: 非链边（跨链仅 kind=note/question"
+                    " 且须同组）")
             to = (row.dispatcher_sid if role == "worker"
                   else row.worker_sid)
             if not to:
