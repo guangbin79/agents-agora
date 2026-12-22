@@ -10,6 +10,16 @@ ok()   { echo "ok  - $1"; PASS=$((PASS+1)); }
 bad()  { echo "FAIL- $1"; FAIL=$((FAIL+1)); }
 chk()  { local d="$1"; shift; if "$@" >/dev/null 2>&1; then ok "$d"; else bad "$d"; fi; }
 
+systemd_state() {  # 真机哨兵（Req: F452⑥）：测试全程零触真机单元——前后快照全等
+  local f
+  for f in "$HOME/.config/systemd/user/agorad.service" "$HOME/.config/systemd/user/agorad.path"; do
+    if [ -e "$f" ]; then sha256sum "$f"; else echo "absent $f"; fi
+  done
+  systemctl --user is-active agorad.path 2>&1
+  systemctl --user is-enabled agorad.path 2>&1
+}
+SENTINEL="$(systemd_state)"
+
 run_install() { env -u AGORA_PORT -u AGORA_OC_URL -u AGORA_OC_PASSWORD HOME="$1" AGORA_HOME="$2" PATH="$SHIM:$PATH" bash "$REPO/install.sh"; }
 # 服务态继承毒（gt-ag-fed303 verify 实证）：agorad 服务进程 env 携 AGORA_PORT（固定口被
 # 自身占用）/AGORA_OC_URL/AGORA_OC_PASSWORD，verify 子进程全继承——daemon 绑死端口
@@ -18,7 +28,7 @@ FIX=""
 
 teardown() {
   local d p
-  for d in "${A1:-}" "${A2:-}" "${A2B:-}" "${A4:-}" "${A5:-}"; do  # 按夹具 service.json pid 补杀，避免孤儿 agorad（gt-71b6af；A2B 新模型 install 不杀自拉实例，ag-3ee03d）
+  for d in "${A1:-}" "${A2:-}" "${A2B:-}" "${A4:-}" "${A5:-}" "${A5B:-}"; do  # 按夹具 service.json pid 补杀，避免孤儿 agorad（gt-71b6af；A2B 新模型 install 不杀自拉实例，ag-3ee03d）
     [ -n "$d" ] || continue
     p="$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1])).get("pid",""))' "$d/.agora/service.json" 2>/dev/null)" || continue
     [ -n "$p" ] && kill "$p" 2>/dev/null
@@ -40,6 +50,8 @@ cat > "$SHIM/systemctl" <<'SHIMEOF'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "$AGORA_HOME/.sysctl-calls.log"
 case " $* " in
+  *" is-active --quiet "*)
+    [ -e "$AGORA_HOME/.sysctl-active" ] && exit 0 || exit 3 ;;  # Req: F452⑤ 在线守卫开关
   *" enable --now agorad.path "*)
     d="$HOME/.config/systemd/user/default.target.wants"; mkdir -p "$d" && ln -sf ../agorad.path "$d/agorad.path"
     if [ ! -e "$AGORA_HOME/.agora/service.json" ] && [ -e "$HOME/.local/state/opencode/service.json" ] && [ -f "$AGORA_HOME/.agora/agorad/main.py" ]; then  # 已有实例不重复拉起；stdout 牌行经取牌即抹过滤
@@ -87,6 +99,10 @@ chk "启动失败转储抹牌行（流式 sed，task-bb4ad2）" grep -qF "sed '/
 chk "cleanup 连 .1 一起抹（前轮信号中断残留，task-bb4ad2）" grep -qF 'for f in "$LOG" "$LOG.1"' "$REPO/install.sh"
 chk ".bak 残牌无条件扫尾在位（AD_LOG 键，与 step6 同源防漂移，task-bb4ad2）" grep -qF 'rm -f "$AD_LOG.bak" "$AD_LOG.1.bak"' "$REPO/install.sh"
 chk "P2-13 载荷指纹落盘且==源仓 HEAD" bash -c '[ "$(sed -n 1p "$1/.agora/agorad/PAYLOAD_VERSION")" = "$2" ] && [ "$(sed -n 2p "$1/.agora/agorad/PAYLOAD_VERSION")" = "$(git -C "$2" rev-parse HEAD)" ]' _ "$A1" "$REPO"
+chk "依赖检查零 bun（install.sh＋README 两语 grep -wn 全零，Req: F452①）" bash -c '! grep -wnq bun "$1/install.sh" "$1/README.md" "$1/README.zh-CN.md"' _ "$REPO"
+chk "安装探针 ok（MCP 壳带鉴权 board，注册前置闸，Req: F452③④）" bash -c '[[ "$1" == *"探针 ok"* ]]' _ "$out"
+chk "v4 _meta 键形禁入（v3 牌通道单面，Req: F452④）" bash -c '! grep -q "_meta" "$1"' _ "$REPO/install.sh"
+chk "守卫负控：无 .sysctl-active 开关零 stop 调用（Req: F452⑤）" bash -c '[ ! -e "$1/.sysctl-active" ] && ! grep -q "stop agorad" "$1/.sysctl-calls.log"' _ "$A1"
 
 chk "零调度面源级锁：install.sh 无 crontab/AGORA_CHECKUP 触点（ag-a0812b）" bash -c '! grep -qE "crontab|AGORA_CHECKUP" "$1"' _ "$REPO/install.sh"
 chk "体检脚本随装且与仓内一致、可执行（ag-a0812b）" bash -c 'cmp -s "$1/scripts/agora-checkup.py" "$2/bin/agora-checkup.py" && [ -x "$2/bin/agora-checkup.py" ]' _ "$REPO" "$A1"
@@ -292,8 +308,24 @@ out3=$(HOME="$H3" AGORA_HOME="$A3" PATH="$FIX/shim:/usr/bin:/bin" \
        bash "$REPO/install.sh" 2>&1)
 rc3=$?
 chk "缺依赖退出非零 (Req: F1)" [ "$rc3" -ne 0 ]
-chk "缺依赖提示含缺件名 (Req: F1)" bash -c '[[ "$1" == *"缺依赖"* && "$1" == *"bun"* ]]' _ "$out3"
+chk "缺依赖提示含缺件名（bun 已退役，缺位＝opencode，Req: F452①）" bash -c '[[ "$1" == *"缺依赖"* && "$1" == *"opencode"* ]]' _ "$out3"
 chk "缺依赖早退（骨架未建）(Req: F1)" bash -c '[[ ! -e "$1/.agora" ]]' _ "$A3"
+
+# ---------- 场景 3b：残留拒装（Req: F452②）——非本版残留目录非零退出＋零写入 ----------
+newfix
+H3B="$FIX/home"; A3B="$FIX/plaza"; mkdir -p "$A3B/.agora/agorad"
+printf '{"backend":"v4","api_version":4,"url":"http://127.0.0.1:1","port":1,"pid":1,"version":"4.0.0","started_at_ms":1}\n' > "$A3B/.agora/service.json"  # v4 七键形（键集非本版）
+printf '{"token":"v4-residue"}\n' > "$A3B/.agora/root.json"  # 异版凭据残留
+printf '#!/bin/sh\n' > "$A3B/.agora/agorad/main.py"  # 异版载荷（无 serverv3.py）
+printf 'AGORA_ROOT_TOKEN: seeded-3b\n留档行 keep\n' > "$A3B/.agora/install-agorad.log.1"  # EXIT trap 若未中和必改写
+printf 'b\n' > "$A3B/.agora/install-agorad.log.bak"; printf 'c\n' > "$A3B/.agora/install-agorad.log.1.bak"
+manifest() { (cd "$1" && find . -type f -print0 | sort -z | xargs -0 sha256sum); }
+m3b_before="$(manifest "$A3B")"
+out3b=$(run_install "$H3B" "$A3B" 2>&1); rc3b=$?
+chk "残留拒装非零退出 (Req: F452②)" [ "$rc3b" -ne 0 ]
+chk "拒装出路①：目录改名挪开 (Req: F452②)" bash -c '[[ "$1" == *"改名挪开"* ]]' _ "$out3b"
+chk "拒装出路②：AGORA_HOME 指全新目录 (Req: F452②)" bash -c '[[ "$1" == *"全新目录"* ]]' _ "$out3b"
+chk "拒装零写入：清单哈希前后全等（含 trap 扫尾中和）(Req: F452②)" bash -c '[ "$1" = "$2" ]' _ "$m3b_before" "$(manifest "$A3B")"
 
 # ---------- 场景 4：带 OC password 安装（展开值不作赋值前缀回归）----------
 newfix
@@ -307,6 +339,7 @@ chk "带 password 安装 root.token 在位 (Req: F1)" [ -s "$A4/.agora/root.toke
 newfix
 H5="$FIX/home"; A5="$FIX/plaza"; PKGROOT="$FIX/pkgroot"; BIN5="$FIX/bin"
 mkdir -p "$H5" "$PKGROOT/agora-plugin" "$PKGROOT/skills/agora-dispatch" "$PKGROOT/skills/agora-ops" "$BIN5" "$H5/.local/bin" "$BIN5/fakevenv"
+printf '#!/usr/bin/env bash\nexec python3 "%s" "$@"\n' "$REPO/agora_mcp.py" > "$BIN5/agora-mcp"; chmod +x "$BIN5/agora-mcp"  # 探针入口替身（真机形态＝pipx console script，Req: F452④）
 ln -sf "$BIN5/fakevenv/agora-board" "$H5/.local/bin/agora-board"  # 模拟 pipx 同路径活链接（round-2 B 册回归锚）
 mkdir -p "$H5/.local/state/opencode"; printf '{"url":"http://127.0.0.1:4096"}\n' > "$H5/.local/state/opencode/service.json"  # serve-up seed（ag-3ee03d）
 for f in index scope; do  # 顶层接线层＋scope（wheel 数据面同清单）
@@ -345,6 +378,44 @@ ln -sf "$A5/.agora/board_tui.py" "$H5/.local/bin/agora-board"  # repo 残留形�
 env -u AGORA_PORT -u AGORA_OC_URL -u AGORA_OC_PASSWORD HOME="$H5" AGORA_HOME="$A5" AGORA_PKG_ROOT="$PKGROOT" AGORA_AGORAD_SRC="$REPO/agorad" \
   PATH="$SHIM:$BIN5:$PATH" bash "$PKGROOT/install.sh" >/dev/null 2>&1 || bad "pkg 二装退出 0 (Req: F31)"
 chk "pkg: repo 残留形态链接被收敛（round-2 B 册回归锚）" bash -c '[ ! -L "$1" ]' _ "$H5/.local/bin/agora-board"
+chk "pkg: 探针 ok（agora-mcp 入口带鉴权可达，Req: F452④）" bash -c '[[ "$1" == *"探针 ok"* ]]' _ "$out5"
+
+# ---------- 场景 5b：systemd 在线守卫序（Req: F452⑤）——is-active 真 → 先 path 后 service ----------
+newfix
+H5B="$FIX/home"; A5B="$FIX/plaza"
+mkdir -p "$A5B" "$H5B/.config/systemd/user" "$H5B/.local/state/opencode"
+printf '{"url":"http://127.0.0.1:4096"}\n' > "$H5B/.local/state/opencode/service.json"  # serve-up seed
+printf '[Unit]\n' > "$H5B/.config/systemd/user/agorad.service"; printf '[Unit]\n' > "$H5B/.config/systemd/user/agorad.path"  # 单元在位 seed
+: > "$A5B/.sysctl-active"  # is-active 开关（假总线）
+run_install "$H5B" "$A5B" >/dev/null 2>&1 || bad "守卫场景安装退出 0 (Req: F452⑤)"
+chk "守卫序：is-active → stop path → stop service → reload → enable（Req: F452⑤）" bash -c '
+  l="$1"; n() { grep -nxe "$2" "$l" | head -1 | cut -d: -f1; }
+  ia="$(n x "--user is-active --quiet agorad.service")"; sp="$(n x "--user stop agorad.path")"
+  ss="$(n x "--user stop agorad.service")"; r="$(n x "--user daemon-reload")"; e="$(n x "--user enable --now agorad.path")"
+  [ -n "$ia" ] && [ -n "$sp" ] && [ -n "$ss" ] && [ -n "$r" ] && [ -n "$e" ] &&
+  [ "$ia" -lt "$sp" ] && [ "$sp" -lt "$ss" ] && [ "$ss" -lt "$r" ] && [ "$r" -lt "$e" ]' _ "$A5B/.sysctl-calls.log"
+chk "守卫不删单元＋探针注册全链绿（Req: F452⑤③）" bash -c '
+  [ -e "$1/.config/systemd/user/agorad.service" ] && python3 -c "
+import json,sys
+cfg=json.load(open(sys.argv[1]))
+assert \"agora\" in cfg.get(\"mcp\",{})" "$2"' _ "$H5B" "$H5B/.config/opencode/opencode.json"
+
+# ---------- 场景 6：systemctl 完全缺席（Req: F452⑤）——exit 0＋零 agorad.* 单元落盘 ----------
+newfix
+H6="$FIX/home"; A6="$FIX/plaza"; NOSHIM="$FIX/noshim"; mkdir -p "$H6" "$NOSHIM"
+for d in /usr/bin /bin; do  # PATH 影子目录：全量工具链接、确无真 systemctl（v4 同款）
+  for f in "$d"/*; do
+    b="$(basename "$f")"
+    [ "$b" = "systemctl" ] && continue
+    [ -e "$NOSHIM/$b" ] || ln -s "$f" "$NOSHIM/$b" 2>/dev/null || true
+  done
+done
+ln -sf "$(command -v opencode)" "$NOSHIM/opencode"
+mkdir -p "$H6/.local/state/opencode"; printf '{"url":"http://127.0.0.1:4096"}\n' > "$H6/.local/state/opencode/service.json"  # legacy 拉起 seed
+out6=$(HOME="$H6" AGORA_HOME="$A6" PATH="$NOSHIM" bash "$REPO/install.sh" 2>&1); rc6=$?
+chk "systemctl 缺席安装退出 0（legacy 全链绿）(Req: F452⑤)" [ "$rc6" -eq 0 ]
+chk "systemctl 缺席零 agorad.* 单元落盘 (Req: F452⑤)" bash -c '[[ ! -e "$1/.config/systemd/user/agorad.service" && ! -e "$1/.config/systemd/user/agorad.path" ]]' _ "$H6"
+chk "systemctl 缺席零 systemctl 调用＋探针 ok (Req: F452⑤④)" bash -c '[[ "$1" == *"探针 ok"* ]] && [[ ! -e "$2/.sysctl-calls.log" ]]' _ "$out6" "$A6"
 
 # Req: F426 评审轮 r2：纯 F423 旧路径 entry（主导升级形态，无新径 entry 共存）——
 # 迁移自身须满足 exists-check 防缺省 entry 二次追加；回归形（exists-check 前置/
@@ -368,6 +439,7 @@ kill "$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1])).get("pid"
 chk "信号死因留痕（SIGTERM 记入稳定日志，gt-e38e41）" grep -q "agorad exit signal=SIGTERM" "$A1/.agora/install-agorad.log"
 
 # ---------- 汇总 ----------
+chk "真机哨兵前后全等（测试零触真机单元，Req: F452⑥）" bash -c '[ "$1" = "$2" ]' _ "$SENTINEL" "$(systemd_state)"
 echo "----------------------------------------"
 echo "pass=$PASS fail=$FAIL"
 [ "$FAIL" -eq 0 ]

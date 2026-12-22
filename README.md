@@ -32,7 +32,7 @@ The difference in one line: **the LLM holds the steering wheel; the machine hold
 
 ## Quick Start
 
-Prerequisites: [opencode](https://opencode.ai) v2 (`curl -fsSL https://opencode.ai/v2/install | bash`), [bun](https://bun.sh) (`curl -fsSL https://bun.sh/install | bash`), `git`, `python3` ≥ 3.10 (stdlib only — zero pip dependencies). Dispatching dsh/pi harness tasks additionally needs docker plus the worker image (built from `dsh-shim/` / `pi-shim/`).
+Prerequisites: [opencode](https://opencode.ai) v2 (`curl -fsSL https://opencode.ai/v2/install | bash`), `git`, `python3` ≥ 3.10 (stdlib only — zero pip dependencies). Dispatching dsh/pi harness tasks additionally needs docker plus the worker image (built from `dsh-shim/` / `pi-shim/`).
 
 ```bash
 git clone https://github.com/guangbin79/agents-agora.git
@@ -209,7 +209,7 @@ Deployment note: the plugin and service payloads are copies — after upgrading 
 | Cross-repo dependencies | manual sequencing | yes | `after:` chains, parallel when unrelated |
 | Merge | manual | varies | automatic, only when both gates are green |
 | Audit trail | none | partial | append-only git journal, every state change |
-| Install footprint | — | heavy runtimes | python3 stdlib + git + bun |
+| Install footprint | — | heavy runtimes | python3 stdlib + git |
 
 ## Configuration
 

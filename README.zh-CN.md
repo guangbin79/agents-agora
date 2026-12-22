@@ -30,7 +30,7 @@ agora：  └─ 在隔离的 git worktree 里派一个 worker
 
 ## 快速开始
 
-前置：[opencode](https://opencode.ai) v2（`curl -fsSL https://opencode.ai/v2/install | bash`）、[bun](https://bun.sh)（`curl -fsSL https://bun.sh/install | bash`）、`git`、`python3` ≥ 3.10（仅标准库，零 pip 依赖）。派发 dsh/pi harness 任务另需 docker 与对应 worker 镜像（`dsh-shim/`／`pi-shim/` 自建）。
+前置：[opencode](https://opencode.ai) v2（`curl -fsSL https://opencode.ai/v2/install | bash`）、`git`、`python3` ≥ 3.10（仅标准库，零 pip 依赖）。派发 dsh/pi harness 任务另需 docker 与对应 worker 镜像（`dsh-shim/`／`pi-shim/` 自建）。
 
 ```bash
 git clone https://github.com/guangbin79/agents-agora.git
@@ -208,7 +208,7 @@ mkdir -p .review-loop && printf '%s\n' "$sha" > .review-loop/.last-reviewed
 | 跨仓依赖 | 手动排序 | 有 | `after:` 链，无关仓并行 |
 | 合并 | 手动 | 视实现 | 双闸绿才自动 |
 | 审计链 | 无 | 部分 | 只追加 git journal，每次状态变更 |
-| 安装足迹 | — | 重运行时 | python3 stdlib＋git＋bun |
+| 安装足迹 | — | 重运行时 | python3 stdlib＋git |
 
 ## 配置
 

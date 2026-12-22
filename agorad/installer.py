@@ -6,12 +6,49 @@ pipx install agents-agora 后本命令定位安装记录内 wheel 数据面 shar
 repo 模式（env 缺省）行为零变，pkg 分支仅由本命令的两个 env 触发。
 """
 
+import json
 import os
 import site
 import subprocess
 import sys
 from importlib import metadata
 from pathlib import Path, PurePosixPath
+
+# ---- 残留拒装判据（Req: F452②，单源：install.sh 拒装与后续卸载器共用）----
+# 键集与 serverv3._write_service_json 写面 8 键对账；消费面只新增，不改写面。
+SERVICE_JSON_V3_KEYS = {"pid", "port", "started", "version", "oc_version",
+                        "api_version", "storage_version", "backend"}
+
+
+def is_v3_service_json(doc):
+    """本版形判据：恰 8 键且 api_version==3（键集不符即非本版残留）。"""
+    return (isinstance(doc, dict) and set(doc) == SERVICE_JSON_V3_KEYS
+            and doc.get("api_version") == 3)
+
+
+def install_refusal(home):
+    """非本版形状残留判据：返回拒装原因列表，空＝放行（全新／空 .agora／本版形）。
+    覆盖：service.json 键集非本版形（含坏形 JSON）／v4 凭据残留（root.json）／
+    异版载荷目录（main.py 在位而无 serverv3.py）。"""
+    reasons = []
+    dot = os.path.join(home, ".agora")
+    doc = None
+    try:
+        with open(os.path.join(dot, "service.json"), encoding="utf-8") as f:
+            doc = json.load(f)
+    except FileNotFoundError:
+        pass  # 无 service.json＝键集判不触发（其余判据照查）
+    except (OSError, ValueError):
+        reasons.append("service.json 不可读/非法 JSON（无法验明本版形）")
+    if doc is not None and not is_v3_service_json(doc):
+        reasons.append("service.json 键集非本版形（须恰 8 键且 api_version==3）")
+    if os.path.exists(os.path.join(dot, "root.json")):
+        reasons.append("root.json 在位（v4 凭据形态残留）")
+    payload = os.path.join(dot, "agorad")
+    if (os.path.isdir(payload) and os.path.exists(os.path.join(payload, "main.py"))
+            and not os.path.exists(os.path.join(payload, "serverv3.py"))):
+        reasons.append("载荷目录异版（有 main.py 而无 serverv3.py）")
+    return reasons
 
 
 def find_share_dir(entries):
