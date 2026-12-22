@@ -133,6 +133,8 @@ class TestParse(unittest.TestCase):
                          ["ag-abc123", "ag-def456"])  # 旧代 6 hex 照旧识别，顺序保留
         self.assertEqual(agora.tids_in_text("坏尾 ag-000003e8zzzzzz"),
                          [])  # 新代含非 hex 尾整段拒绝（前后顾守卫 F250 语义零漂移）
+        self.assertEqual(agora.tids_in_text("黏连 ag-abc123000003e8"),
+                         ["ag-abc123000003e8"])  # 旧代紧贴 8 hex＝14 hex 形状，按新代识别（双代并认结构性语义）
 
     def test_crlf_bom_spaces_escapes_unicode(self):  # Req: F242
         row = "| alpha | 仓 A | src/甲 b.cpp \\|x  | m/flash | scripts/va.sh  | - |"
