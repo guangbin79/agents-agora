@@ -11,7 +11,7 @@ v5 定位：**持续优化态，不订目标**。本文把 v4 分支（f428cb2�
 | ③ 分层＋事务逻辑层逐服务收口 | P1～P2 | 已落地（F450 serverv3 首单＋F451 服务层 114 窗全量；2026-12-21 操作者新裁「范本在案直接全迁」推翻机会主义条款） | agorad/application/ | §六② |
 | ④ 模型规则 | — | 已退役（宿主半＝插件 options 面已落地 F423/F425；daemon 端判冗余；残段兜底常量见 P2 备注） | — | v4 F432 |
 | ⑤ 技能清单（缩围） | P1 | 已落地（#3 串行定义修正＋#1 盘点节＋client_key 注脚；#2 已由 reconcile/F64/client_key 覆盖不搬；#4 前提不成立并入 #3 半句） | skills/agora-ops＋agora-dispatch | v4 F434/F437 |
-| ⑥ 部署简化包 | P2 | 待派 | install.sh＋卸载器＋wheel/pipx | v4 F413/F414/F416 |
+| ⑥ 部署简化包 | P2 | 已落地（F452 install.sh 加固 @41a3138＋F453 卸载器＋F415 确认闸 @ed94bac＋F454 release harness 承接回归 @b8fae6f；三单 ag-e4434f/ag-dd7508/ag-828a3c，2026-12-22 编排收口） | install.sh＋agorad/uninstaller.py＋tests/release/ | v4 F413/F414/F415/F416 |
 | ⑦ 枚举报错带可选值 | P2 | 待派（依赖②第三步同源） | 各校验点 | v4 F423 |
 | ⑧ v2 legacy 路由面退役 | P2 | 已退役完成——MCP 别名段＋HTTP 裸路径/翻译层段＋issue-agent 迁移全部落地，生产实证单面运行；观察窗终值 legacy_route_hits＝marks 22616／board 2396／check_mail 600（git 史留档） | adapter.LEGACY_ROUTES＋旧 MCP 名三件 | — |
 | ⑨ F433 pi-shim 夹具卫生核对 | P3 | 防御核对（产品弃 docker 后重定性；适用则摘 53b2342 hunk） | pi-shim | v4 F433 |
@@ -122,3 +122,4 @@ git-only journal 单一权威、/api/v4 action-only 面、纯 stdlib client_v4�
 - 2026-12-19 ④模型规则改判退役（宿主半 F423/F425 插件面已落地、daemon 端冗余、残段入 P2 备注）。
 - 2026-12-19 ⑤技能清单缩围落地（#3 修正＋#1 新增＋client_key 注脚；#2/#4 不搬，判定见零代码节缩围注）。
 - 2026-12-21 ③ 全量收口落地（F450＝ag-4d8ced serverv3 五窗首单 merged 1563544；F451＝ag-e4a4cd 服务层 114 窗全量上移 application 九件 *_cases＋SerialRepo 窗机制迁 gitstore＋守卫收严终态，merged 855a385）：操作者裁定「范本在案，直接全迁」推翻 §五 机会主义逐单条款；终态规则＝.uow( 全 agorad 仅 gitstore.py＋application/。
+- 2026-12-22 ⑥ 部署简化包落地（三单编排 deploy-simplify-20261222，总历时 4h45m）：F452 去 bun＋残留拒装＋注册后置＋安装探针＋systemd 守卫（installer.py 判据单源）；F453 agora-uninstall 无复活卸载器＋F415 确认闸平移（二审拦下闸缺位）；F454 wheel/pipx 干净环境全链 harness 兼全量回归承接（RECORD 对账＋脱敏归档，out/ 入库系设计）。溯源号修正＝v4 F415（确认闸）随 F453 一并引入。
