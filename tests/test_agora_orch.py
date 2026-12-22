@@ -126,6 +126,14 @@ class TestParse(unittest.TestCase):
         self.assertEqual(agora.tids_in_text("留痕：已另建修复单 ag-xxxxxx，实际接 ag-abc123、非 hex ag-abc12z"),
                          ["ag-abc123"])
 
+    def test_tid_regex_accepts_time_prefixed_generation(self):  # Req: F455 双代并认：新代 14 hex＋旧代 6 hex，前后顾守卫不变
+        self.assertEqual(agora.tids_in_text("接 ag-000003e8abc123（新代）"),
+                         ["ag-000003e8abc123"])  # 新代 14 hex 识别
+        self.assertEqual(agora.tids_in_text("先 ag-abc123 后 ag-def456"),
+                         ["ag-abc123", "ag-def456"])  # 旧代 6 hex 照旧识别，顺序保留
+        self.assertEqual(agora.tids_in_text("坏尾 ag-000003e8zzzzzz"),
+                         [])  # 新代含非 hex 尾整段拒绝（前后顾守卫 F250 语义零漂移）
+
     def test_crlf_bom_spaces_escapes_unicode(self):  # Req: F242
         row = "| alpha | 仓 A | src/甲 b.cpp \\|x  | m/flash | scripts/va.sh  | - |"
         txt = "\ufeff" + page((row,), (), GOALS_OK[:1]).replace("\n", "\r\n")

@@ -429,7 +429,7 @@ def run_status(a):
 # --- 编排计划助手（orch 族，F242）：解析与 lint 纯离线；plan/apply 等按实施计划逐任务接力 ---
 
 _LABEL_RE = r"[a-z0-9][a-z0-9-]{0,39}"
-_TID_RE = r"ag-[0-9a-f]{6}"  # 真实账本 view 件名全为小写十六进制（F250）：占位符 ag-xxxxxx 不算任务号
+_TID_RE = r"ag-[0-9a-f]{6}(?:[0-9a-f]{8})?"  # F455 双代并认：旧代 6 hex＋新代时间前缀代 14 hex；占位符 ag-xxxxxx 不算任务号（F250）
 _TASK_COLS = ("label", "repo", "paths", "model", "verify", "tid")
 _REL_COLS = ("a", "b", "关系", "理由")
 _REL_KINDS = ("依赖", "串行", "独立")
