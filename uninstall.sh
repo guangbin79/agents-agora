@@ -5,7 +5,7 @@
 set -euo pipefail
 REPO="$(cd "$(dirname "$0")" && pwd)"
 [ -f "$REPO/agorad/uninstaller.py" ] || {
-  echo "uninstall: 卸载器缺失（$REPO/agorad/uninstaller.py）——请在仓根或分发数据面运行" >&2
+  echo "uninstall: 卸载器缺失（$REPO/agorad/uninstaller.py）——请在仓根运行；pkg 分发用户请用 console script：agora-uninstall" >&2
   exit 1
 }
 exec env PYTHONPATH="$REPO${PYTHONPATH:+:$PYTHONPATH}" python3 -c 'import sys

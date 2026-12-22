@@ -5,7 +5,8 @@ daemon-reload（无 systemctl 跳过；单元仅带安装器指纹行才删）�
 agorad.lock 窗口（拉起撞锁即 0 退出不服务）→删足迹（path 触发与 MCP 壳冷启动两条拉起路径随之关闭——spawn 目标
 同为此载荷位）→摘 mcp.agora→条件移指针→释锁终检锁与端口，被占即响亮失败。裸名 systemctl；home/expanduser 只在
 函数体内解析，不在 import 时捕获。v3 与 v4 形态差异：凭据 root.token（JSON 形）非 root.json；足迹含 repo 模式
-board_tui.py 载荷与其 bin 链接（readlink 等于载荷路径才删）；无 worker-share。
+board_tui.py 载荷与其 bin 链接（readlink 等于载荷路径才删）；无 worker-share。skills 目录（纯 markdown 剧本）
+非复活路径不进足迹（README 注明可手动删）。
 """
 import argparse
 import fcntl
@@ -77,7 +78,7 @@ def _read_service_json(home):
     except (OSError, ValueError):
         return None, None
 
-    def _int(key):
+    def _int(key, lo, hi):
         v = d.get(key)
         if isinstance(v, bool) or not isinstance(v, (int, float)):
             return None
@@ -85,8 +86,8 @@ def _read_service_json(home):
             iv = int(v)
         except (ValueError, OverflowError):
             return None
-        return iv if -2 ** 63 < iv < 2 ** 63 else None  # 超出 C 域＝坏形；负/0 留给 kill 闸响亮拒
-    return _int("pid"), _int("port")
+        return iv if lo <= iv < hi else None  # pid 域＝int32（os.kill 限）；port 域＝0..65535（getaddrinfo 限）；越域＝坏形 None；负/0 pid 留给 kill 闸响亮拒
+    return _int("pid", -2 ** 31, 2 ** 31), _int("port", 0, 65536)
 
 def _pid_gone(pid, seconds):
     deadline = time.monotonic() + seconds
@@ -154,16 +155,30 @@ def _load_oc_json(user_home):  # 契约 (6) 前置校验（非法即拒、拒则
         return None
     try:
         doc = json.loads(p.read_text(encoding="utf-8"))
-        assert isinstance(doc, dict), "顶层须为 JSON 对象"
-    except (OSError, ValueError, AssertionError) as e:
+    except (OSError, ValueError) as e:
         raise Fail(f"{p} 不可读/非法 JSON（{e}）——拒改，请手修后重试")
+    if not isinstance(doc, dict):  # 显式检查（assert 在 python -O 下剥除——外输入校验不得走 assert）
+        raise Fail(f"{p} 顶层须为 JSON 对象——拒改，请手修后重试")
     return doc
 
 def _deregister_mcp(user_home, doc):
-    """契约 (6)：外科手术摘 mcp.agora，他 server 原样保留（写法同 install.sh）。"""
-    mcp = doc.get("mcp") if doc else None  # doc None＝opencode.json 缺席，无注册可摘
-    if isinstance(mcp, dict) and "agora" in mcp:
-        del mcp["agora"]
+    """契约 (6)：外科手术摘 mcp.agora 与 install.sh 手笔的 plugins entry（package==插件目录，
+    同款匹配器防误伤他 entry），其余原样保留（写法同 install.sh；一次写盘）。"""
+    changed = False
+    if doc:  # doc None＝opencode.json 缺席，无注册可摘
+        mcp = doc.get("mcp")
+        if isinstance(mcp, dict) and "agora" in mcp:
+            del mcp["agora"]
+            changed = True
+        plugins = doc.get("plugins")
+        plugin_dir = str(Path(user_home, ".config", "opencode", "plugins", "agora"))
+        if isinstance(plugins, list):
+            kept = [e for e in plugins
+                    if not (isinstance(e, dict) and e.get("package") == plugin_dir)]
+            if len(kept) != len(plugins):
+                doc["plugins"] = kept
+                changed = True
+    if changed:
         Path(user_home, ".config", "opencode", "opencode.json").write_text(json.dumps(doc, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
 def _drop_pointer(user_home, home):

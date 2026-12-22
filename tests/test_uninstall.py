@@ -275,7 +275,10 @@ def test_live_service_stopped_and_no_revival(tmp_path, monkeypatch, sysctl_shim_
     (home / ".config/opencode").mkdir(parents=True)
     (home / ".config/opencode/opencode.json").write_text(json.dumps(
         {"theme": "dark",
-         "mcp": {"other": {"type": "local", "command": ["echo", "hi"]}}}))
+         "mcp": {"other": {"type": "local", "command": ["echo", "hi"]}},
+         "plugins": [{"package": str(home / ".config/opencode/plugins/agora"),
+                      "options": {"model": {}}},
+                     {"package": str(home / ".config/opencode/plugins/other")}]}))
     (plaza / ".agora/worker-home/t").mkdir(parents=True)
     (plaza / ".agora/worker-home/t/token").write_text("staged-token-copy")
     _run_install(home, plaza)
@@ -305,6 +308,7 @@ def test_live_service_stopped_and_no_revival(tmp_path, monkeypatch, sysctl_shim_
         cfg = json.loads((home / ".config/opencode/opencode.json").read_text())
         assert "agora" not in cfg["mcp"]
         assert cfg["mcp"]["other"]["command"] == ["echo", "hi"]   # 他 server 保留
+        assert cfg["plugins"] == [{"package": str(home / ".config/opencode/plugins/other")}]  # install 手笔 entry 摘除，他 entry 原样
         assert cfg["theme"] == "dark"
         calls = log.read_text().splitlines()[log_len:]
         ip = next(i for i, l in enumerate(calls) if "disable --now agorad.path" in l)
@@ -506,7 +510,8 @@ def test_service_json_malformed_tolerated(tmp_path, monkeypatch, sysctl_shim_dir
     _home, plaza = _mkfix(tmp_path, monkeypatch, sysctl_shim_dir)
     (plaza / ".agora/agorad").mkdir(parents=True)
     for raw in ("[]", '{"pid": NaN, "port": 1}', f'{{"pid": {2 ** 63}, "port": 1}}',
-                '{"pid": "str", "port": true}'):
+                '{"pid": "str", "port": true}', f'{{"pid": {2 ** 40}, "port": 1}}',
+                '{"pid": 4194304, "port": -1}'):
         (plaza / ".agora/service.json").write_text(raw)
         assert _u().main([]) == 0, raw
     assert not (plaza / ".agora/agorad").exists()

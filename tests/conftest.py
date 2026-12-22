@@ -18,7 +18,7 @@ case " $* " in
     exit 3 ;;
   *" is-enabled "*)
     set -- $*
-    [ -L "$HOME/.config/systemd/user/default.target.wants/$3" ] && exit 0
+    [ -L "$HOME/.config/systemd/user/default.target.wants/${*: -1}" ] && exit 0
     exit 1 ;;
   *" enable --now agorad.path "*)
     d="$HOME/.config/systemd/user/default.target.wants"; mkdir -p "$d" && ln -sf ../agorad.path "$d/agorad.path"
