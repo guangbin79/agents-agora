@@ -276,18 +276,12 @@ mkdir -p .review-loop && printf '%s\n' "$sha" > .review-loop/.last-reviewed
 
 **怎么卸载？**
 
-PyPI 路线先 `pipx uninstall agents-agora`；下面的残留清理对两条安装路线通用。
-
 ```bash
-rm -rf ~/.config/opencode/plugins/agora ~/.config/opencode/skills/agora-dispatch \
-       ~/.config/opencode/skills/agora-dispatch-gate \
-       ~/.config/opencode/skills/agora-ops ~/.local/bin/agora ~/.local/bin/agora-board \
-       ~/.agents-agora-plaza ~/.agora-home
-# 再把 ~/.config/opencode/opencode.json 里 mcp 段的 "agora" 条目与 plugins 数组的
-# agora（plugins/agora）条目删掉
+./uninstall.sh        # 仓路线——在仓根运行
+agora-uninstall       # PyPI 路线（pipx console script）；`pipx uninstall agents-agora` 只删代码本体
 ```
 
-（`~/.agents-agora-plaza` 是缺省 `AGORA_HOME`——若你配置了自定义路径，请删那个目录而非 `~/.agents-agora-plaza`。）
+确认闸防误跑——一次无意的卸载会停掉在跑的服务，这正是它存在的原因。非交互调用在任何动作之前拒绝，除非环境变量 `AGORA_UNINSTALL_CONFIRM` 恰等于解析 home 的 realpath；拒因会打印确切的命令形（`AGORA_UNINSTALL_CONFIRM=<realpath> agora-uninstall`）。交互运行提示一次：原样输入打印的 realpath 即继续，其余输入一律拒绝。无按路径豁免（临时/测试目录同闸）。闸只防误触发——不是针对同用户蓄意操作的安全边界。卸载会停服务并移除 systemd 单元、MCP 注册、bin 链接、插件、载荷与服务元数据——此后任何路径都拉不起服务。`AGORA_HOME` 缺省保留（你的 `root.token` 凭据与 `.agora/worker-home/` token 副本都在）；加 `--purge-home` 连 home 一起清——home 只从 env/指针/缺省发现链重新解析，绝不接受手打的路径。卸载不回收任务 env、也不停 worker 容器——那是 daemon 回收器的职责：卸载前让在飞任务到达终态，残留容器手动停。（拷到 `~/.config/opencode/skills/agora-*` 的 skills 是纯 markdown 剧本，无执行面、非复活路径——想删可手动删。）
 
 **没有 review-loop 能用吗？** verify 照跑照拦，但 `done` 需要锚：没有就拒收退回 worker 并附补建指引。实现[开放标准](docs/review-loop.md)即解锁自动合并。
 
