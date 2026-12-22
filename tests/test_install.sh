@@ -28,7 +28,7 @@ FIX=""
 
 teardown() {
   local d p
-  for d in "${A1:-}" "${A2:-}" "${A2B:-}" "${A4:-}" "${A5:-}" "${A5B:-}"; do  # 按夹具 service.json pid 补杀，避免孤儿 agorad（gt-71b6af；A2B 新模型 install 不杀自拉实例，ag-3ee03d）
+  for d in "${A1:-}" "${A2:-}" "${A2B:-}" "${A4:-}" "${A5:-}" "${A5B:-}" "${A5C:-}"; do  # 按夹具 service.json pid 补杀，避免孤儿 agorad（gt-71b6af；A2B 新模型 install 不杀自拉实例，ag-3ee03d）
     [ -n "$d" ] || continue
     p="$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1])).get("pid",""))' "$d/.agora/service.json" 2>/dev/null)" || continue
     [ -n "$p" ] && kill "$p" 2>/dev/null
