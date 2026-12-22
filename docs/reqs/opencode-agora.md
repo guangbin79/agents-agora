@@ -356,6 +356,7 @@ v2 全新开发，无数据迁移：任务状态从零开始。`~/plaza` wiki �
 - F450 serverv3 直开窗收口 application 层＋增量开窗守卫（2026-12-21） → entries/F450.md
 - F451 服务层 114 处 UoW 开窗全量上移 application 层＋守卫收严终态（2026-12-21） → entries/F451.md
 - F452 部署简化第一单——去 bun、残留拒装、注册后置、安装探针与 systemd 在线守卫（2026-12-22，ag-e4434f） → entries/F452.md
+- F455 tid 时间前缀代——跨池撞 ID 结构性消除（2026-12-22） → entries/F455.md
 - ag-1488c5 审批 outcome 回流闭环——派发方代执行写回 pending→executed＋登记方回流（2026-12-08，HXNativeApp 三案三现） → entries/ag-1488c5.md
 - ag-419ad3 board_tui 桶归属口径对齐服务端——失败桶漂移修复（2026-11-30） → entries/ag-419ad3.md
 - ag-49312d 合并门基线语义——本地严格落后取 origin 基线＋push 直通（收编，2026-11-03，主树累计评审 H-5，8e41a21） → entries/ag-49312d.md
