@@ -171,9 +171,9 @@ describe("shouldBlock 判定链", () => {
     expect(shouldBlock("edit", join(repo, "a.md"), envDir, { token: "", sid: "s-e", role: "worker", envDir }, true)).toBe(NO_CRED_HINT);
   });
 
-  test("主会话（root 牌）对仓库代码写入同拦——保留 DISPATCH_HINT 原文", () => {
+  test("主会话（root 牌）直改放行——2026-12-23 裁定「允许 shell＋git」写闸收缩 worker 隔离面", () => {
     // Req: F1
-    expect(shouldBlock("edit", join(repo, "a.md"), plain, rootCred, true)).toBe(DISPATCH_HINT);
+    expect(shouldBlock("edit", join(repo, "a.md"), plain, rootCred, true)).toBeNull();
   });
 
   test("读引导：read/bash 直读 state/tasks.jsonl 与 messages/→拒＋工具面引导", () => {
@@ -218,10 +218,10 @@ describe("shouldBlock 判定链", () => {
     expect(shouldBlock("bash", ledger, plain, null, true, "not_worker")).toBeNull(); // bash 同面
   });
 
-  test("F27 收殓 write 面 main_write 三态：not_worker→DISPATCH_HINT；worker 凭据判定不回归；不可达/节流 fail-closed", () => {
+  test("F27 路由退役（2026-12-23 裁定）：not_worker 直改放行；worker 凭据判定不回归；不可达/节流 fail-closed", () => {
     // Req: F27
-    expect(shouldBlock("write", join(repo, "a.md"), plain, null, true, "not_worker")).toBe(DISPATCH_HINT); // 主会话直改：正确指引＝派任务
-    expect(shouldBlock("edit", join(repo, "a.md"), plain, null, true, "not_worker")).toBe(DISPATCH_HINT); // edit 同面
+    expect(shouldBlock("write", join(repo, "a.md"), plain, null, true, "not_worker")).toBeNull(); // 主会话直改合法化
+    expect(shouldBlock("edit", join(repo, "a.md"), plain, null, true, "not_worker")).toBeNull(); // edit 同面
     // 拉取 200 命中：worker 牌已填缓存，走既有 env 判定（零漂移）
     expect(shouldBlock("write", join(envDir, "a.md"), envDir, worker, true, "ok")).toBeNull();
     expect(shouldBlock("edit", join(repo, "a.md"), plain, worker, true, "ok")).toBe(wrongDoorHint(envDir, plain));
@@ -546,15 +546,11 @@ describe("index 插件入口（T5 实证：{id, setup(ctx)}＋tool/session hook�
       // 未命中→拉取命中→填缓存→cwd∈env 放行（s-boot* 前缀＝wire 桩回任务 env cwd）
       await hooks["tool.execute.before"]({ tool: "edit", sessionID: "s-boot-pull-w", input: { filePath: join(envDir, "a.md") } });
       expect(getCredential("s-boot-pull-w")?.token).toBe("tok-pull");
-      // 404 未命中→主会话路由 DISPATCH_HINT（F27 收殓，不是 NO_CRED_HINT 死路文案）；
+      // 404 未命中→主会话直改放行（2026-12-23 裁定「允许 shell＋git」，路由不降级不再拒）；
       // 同 sid 立即重试→节流窗内不再拉
-      await expect(
-        hooks["tool.execute.before"]({ tool: "edit", sessionID: "s-boot-pull-none", input: { filePath: join(repo, "a.md") } }),
-      ).rejects.toThrow(/任务面派发/);
+      await hooks["tool.execute.before"]({ tool: "edit", sessionID: "s-boot-pull-none", input: { filePath: join(repo, "a.md") } });
       expect(pulls).toEqual(["s-boot-pull-w", "s-boot-pull-none"]);
-      await expect(
-        hooks["tool.execute.before"]({ tool: "edit", sessionID: "s-boot-pull-none", input: { filePath: join(repo, "a.md") } }),
-      ).rejects.toThrow(/任务面派发/); // 窗内回放 not_worker：路由不降级
+      await hooks["tool.execute.before"]({ tool: "edit", sessionID: "s-boot-pull-none", input: { filePath: join(repo, "a.md") } }); // 窗内回放 not_worker：依旧放行
       expect(pulls.length).toBe(2); // 节流：同 sid 窗内零新拉
     } finally {
       if (savedUrl === undefined) delete process.env.AGORA_OC_URL;
@@ -603,12 +599,10 @@ describe("index 插件入口（T5 实证：{id, setup(ctx)}＋tool/session hook�
       await hooks["tool.execute.before"]({ tool: "edit", sessionID: "s-boot-half", input: { filePath: join(envDir, "a.md") } });
       expect(getCredential("s-boot-half")?.token).toBe("tok-half"); // 拉取补全缓存
       expect(pulls).toEqual(["s-boot-half"]);
-      // 404 形态：半条缓存＋服务侧无在飞绑定→写面仍走 DISPATCH_HINT 主会话路由（不回归）
+      // 404 形态：半条缓存＋服务侧无在飞绑定→写面直改放行（2026-12-23 裁定，pull 分流保留）
       credMode = "404";
       cacheCredential({ token: "", sid: "s-boot-half404", role: "worker", tid: "t-half", envDir });
-      await expect(
-        hooks["tool.execute.before"]({ tool: "edit", sessionID: "s-boot-half404", input: { filePath: join(repo, "a.md") } }),
-      ).rejects.toThrow(/任务面派发/);
+      await hooks["tool.execute.before"]({ tool: "edit", sessionID: "s-boot-half404", input: { filePath: join(repo, "a.md") } });
       expect(pulls).toEqual(["s-boot-half", "s-boot-half404"]); // 判定放宽后 404 亦先拉取分流
     } finally {
       if (savedUrl === undefined) delete process.env.AGORA_OC_URL;
@@ -620,7 +614,7 @@ describe("index 插件入口（T5 实证：{id, setup(ctx)}＋tool/session hook�
     }
   });
 
-  test("F25 逆半条缓存自愈：credential 牌已入而 envDir 缺（BOOT 撞 location 冷注册表，ag-442743 实证）→写判定触发拉取→同调用放行；404 仍 DISPATCH_HINT", async () => {
+  test("F25 逆半条缓存自愈：credential 牌已入而 envDir 缺（BOOT 撞 location 冷注册表，ag-442743 实证）→写判定触发拉取→同调用放行；404 直改放行（2026-12-23 裁定）", async () => {
     // Req: F25
     const hooks = wire();
     setEnforce(null); // 服务持旗拉取形态
@@ -658,12 +652,10 @@ describe("index 插件入口（T5 实证：{id, setup(ctx)}＋tool/session hook�
       await hooks["tool.execute.before"]({ tool: "edit", sessionID: "s-boot-half-inv", input: { filePath: join(envDir, "a.md") } });
       expect(getCredential("s-boot-half-inv")?.envDir).toBe(envDir);
       expect(pulls).toEqual(["s-boot-half-inv"]);
-      // 404 形态：无在飞绑定→拉取分流后仍拒，路由 DISPATCH_HINT（非 NO_CRED_HINT 死路文案）
+      // 404 形态：无在飞绑定→拉取分流后直改放行（2026-12-23 裁定「允许 shell＋git」）
       credMode = "404";
       cacheCredential({ token: "tok-half-inv", sid: "s-boot-half-inv404", role: "worker", tid: "t-half" });
-      await expect(
-        hooks["tool.execute.before"]({ tool: "edit", sessionID: "s-boot-half-inv404", input: { filePath: join(repo, "a.md") } }),
-      ).rejects.toThrow(/任务面派发/);
+      await hooks["tool.execute.before"]({ tool: "edit", sessionID: "s-boot-half-inv404", input: { filePath: join(repo, "a.md") } });
       expect(pulls).toEqual(["s-boot-half-inv", "s-boot-half-inv404"]);
     } finally {
       if (savedUrl === undefined) delete process.env.AGORA_OC_URL;
@@ -787,7 +779,7 @@ describe("index 插件入口（T5 实证：{id, setup(ctx)}＋tool/session hook�
     }
   });
 
-  test("F27 拒因分诊：NO_CRED_HINT 按拉取拒因附文案（服务异常/等节流）；404 写面走 main_write 路由", async () => {
+  test("F27 拒因分诊：NO_CRED_HINT 按拉取拒因附文案（服务异常/等节流）；404 写面直改放行（2026-12-23 裁定）", async () => {
     // Req: F27
     const hooks = wire();
     setEnforce(null);
@@ -814,7 +806,7 @@ describe("index 插件入口（T5 实证：{id, setup(ctx)}＋tool/session hook�
       await expect(hooks["tool.execute.before"](editArgs("s-tri-u"))).rejects.toThrow(/不可达\/异常/);
       await expect(hooks["tool.execute.before"](editArgs("s-tri-u"))).rejects.toThrow(/不可达\/异常/); // 窗内回放 unreachable：判据不降级（评审 high 修复）
       code = 404;
-      await expect(hooks["tool.execute.before"](editArgs("s-tri-n"))).rejects.toThrow(/任务面派发/); // not_worker＝主会话：DISPATCH_HINT，非 NO_CRED_HINT 附文
+      await hooks["tool.execute.before"](editArgs("s-tri-n")); // not_worker＝主会话：2026-12-23 裁定直改放行（旧 DISPATCH_HINT 路由退役）
     } finally {
       if (savedUrl === undefined) delete process.env.AGORA_OC_URL;
       else process.env.AGORA_OC_URL = savedUrl;

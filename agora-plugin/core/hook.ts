@@ -153,14 +153,13 @@ export function shouldBlock(
   }
   if (cred?.token && cred.envDir && under(cred.envDir, cwd)
       && under(cred.envDir, target)) return null;
-  // 拒因分流：缓存命中 root 牌＝防御位（生产不入缓存）维持 DISPATCH_HINT；无凭据按拉取
-  // 判据路由（F27 收殓残留 finding，裁定 A 镜像）——404（not_worker）＝主会话直改→
-  // DISPATCH_HINT（「静待重注入」对主会话是死路，正确指引是派任务）；200 命中已填缓存
-  // 走上行 worker env 判定；不可达/节流＝未知身份维持 NO_CRED_HINT fail-closed。
-  // 服务不可达默认拒由 index 在 lift 败态时拼 LIFT_RECOVER 附着，不在此分支。
-  if (cred?.role === "root") return DISPATCH_HINT;
+  // 拒因分流（2026-12-23 用户裁定改道：主会话直改合法化——「允许 shell＋git」，写闸收缩为
+  // worker 隔离面）：root/拉取证实非在飞会话直改放行（旧 DISPATCH_HINT 路由＝F27 裁定 A
+  // 就此退役，常量保留供测试与文档）；worker 跨 env 仍 wrongDoor 拦（隔离不动）；身份不明
+  // 维持 NO_CRED_HINT fail-closed。服务不可达默认拒由 index 在 lift 败态时拼 LIFT_RECOVER 附着。
+  if (cred?.role === "root") return null;
   if (!cred?.token || !cred.envDir) {
-    if (pull === "not_worker") return DISPATCH_HINT; // F27 裁定 A 镜像：救活写面死条文路由
+    if (pull === "not_worker") return null;
     return NO_CRED_HINT;
   }
   return wrongDoorHint(cred.envDir, cwd, target);
