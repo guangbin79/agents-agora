@@ -11,8 +11,6 @@ import { homedir } from "node:os";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import type { Cred, PullReason } from "./cred.ts";
 
-export const DISPATCH_HINT =
-  "被拦：本机 git 仓直改仅限委托的隔离环境（cwd∈任务 env）。请经 agora 任务面派发（task_create/task_dispatch）持凭据作业；直接改仓仅限豁免面。";
 export const NO_CRED_HINT =
   "被拦：无凭据缓存——可经真实 prompt 通道重注 BOOT+credential 自愈（配方见任务页），或 post(kind=question) 求派发方。";
 export const READ_HINT =
@@ -123,9 +121,8 @@ export function wrongDoorHint(envDir: string, cwd: string, targetPath?: string):
  * pull＝本次拉取拒因（F27，缺省 null）：404（not_worker）＝服务侧无在飞 worker 绑定本会话，
  * 单用户模型下即主会话（root 牌从不入插件缓存，404 是主会话的唯一可判据——裁定 A）。
  * readish 面：404→按「主会话例外」放行；worker 凭据/不可达/节流→READ_HINT（fail-closed）。
- * write 面（F27 收殓残留 finding，裁定 A 镜像）：404→DISPATCH_HINT（主会话直改的正确指引
- * ＝派任务，替代生产不可达的 root 缓存死条文路由）；200→已填缓存按 worker env 判定；
- * 不可达/节流→NO_CRED_HINT（fail-closed，未知身份不给主会话指引）。
+ * write 面（2026-12-23 裁定改道：主会话直改合法化「允许 shell＋git」）：404（not_worker）→放行；
+ * 200→已填缓存按 worker env 判定；不可达/节流→NO_CRED_HINT（fail-closed，未知身份不放行）。
  */
 export function shouldBlock(
   tool: string,
@@ -155,7 +152,7 @@ export function shouldBlock(
       && under(cred.envDir, target)) return null;
   // 拒因分流（2026-12-23 用户裁定改道：主会话直改合法化——「允许 shell＋git」，写闸收缩为
   // worker 隔离面）：root/拉取证实非在飞会话直改放行（旧 DISPATCH_HINT 路由＝F27 裁定 A
-  // 就此退役，常量保留供测试与文档）；worker 跨 env 仍 wrongDoor 拦（隔离不动）；身份不明
+  // 就此退役，常量已删）；worker 跨 env 仍 wrongDoor 拦（隔离不动）；身份不明
   // 维持 NO_CRED_HINT fail-closed。服务不可达默认拒由 index 在 lift 败态时拼 LIFT_RECOVER 附着。
   if (cred?.role === "root") return null;
   if (!cred?.token || !cred.envDir) {

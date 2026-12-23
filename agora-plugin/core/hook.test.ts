@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import {
-  agoraHome, approvalHint, APPROVAL_UNREACHABLE_HINT, approvalDenyHint, dangerGate, DISPATCH_HINT,
+  agoraHome, approvalHint, APPROVAL_UNREACHABLE_HINT, approvalDenyHint, dangerGate,
   GATE_SCOPE_HINT, NO_CRED_HINT, READ_HINT, shouldBlock, wrongDoorHint,
 } from "./hook.ts";
 import {

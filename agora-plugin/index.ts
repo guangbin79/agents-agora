@@ -266,7 +266,7 @@ export default {
           process.stderr.write(`[agora-plugin] deny tool=${event.tool} sid=${event.sessionID} target=${logged} hint=${hint}\n`);
         }
         // F27 拒因分诊（信息量增量，语义不变）：write 面 NO_CRED_HINT 剩不可达/节流两态
-        // ——404（not_worker）已由裁定 A 镜像路由进 DISPATCH_HINT，真非 worker 附文退役。
+        // ——404（not_worker）已由 2026-12-23 裁定改为直改放行，真非 worker 附文退役。
         if (hint === NO_CRED_HINT && pull && pull.reason !== "ok") {
           const why = pull.reason === "throttled"
             ? "拉取节流中（30s 窗，稍候重试）"
