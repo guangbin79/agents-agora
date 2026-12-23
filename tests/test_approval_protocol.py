@@ -5,9 +5,9 @@ required field: task），但教 worker 怎么调的文案只教 business_action
 spec。断言清单（任务页 ag-485141）：
   a. 首派 BOOT（opencode 与 dsh 两宿主，真实 TaskService 捕获）：危险工具
      行含 `task=<该任务 tid>`，且与 approval_request 同一物理行。
-  b. agora-plugin/core/hook.ts 的 APPROVAL_HINT 赋值串含 `task=`。
+  b. agora-plugin/core/hook.ts 的 approvalHint 模板串含 `task=`。
   c. dsh-shim 与 pi-shim 仍含 replaceAll 派生改写（shim 文案由
-     APPROVAL_HINT 派生，源头改它们自动跟上——禁各写一份）。
+     approvalHint 派生，源头改它们自动跟上——禁各写一份）。
   d. 既有要素不丢：BOOT 仍含 input._approval／AGORA_APPROVAL=／
      ②发完即结束回合。
 """
@@ -95,12 +95,12 @@ class TestBootApprovalTaskParam(unittest.TestCase):
 
 
 class TestApprovalHintAndShims(unittest.TestCase):
-    """断言 b/c：APPROVAL_HINT 含 task=＋shim 派生改写仍在（Req: F288）。"""
+    """断言 b/c：approvalHint 模板串含 task=＋shim 派生改写仍在（Req: F288；ag-6b2b346 常量改插值函数）。"""
 
     def test_approval_hint_has_task_param(self):  # Req: F288 断言 b
         src = _src("agora-plugin/core/hook.ts")
-        start = src.index("export const APPROVAL_HINT")
-        end = src.index('";', start)
+        start = src.index("export const approvalHint")
+        end = src.index("`;", start)
         self.assertIn("task=", src[start:end])
 
     def test_shims_keep_derived_rewrite(self):  # Req: F288 断言 c

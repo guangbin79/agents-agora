@@ -38,7 +38,7 @@ class TestSourceLevelLock(unittest.TestCase):
         self.assertIn("approvalRefOf", src)
         self.assertIn("specOf", src)
         self.assertIn("notifyApprovalExecuted", src)
-        # W-1 拒因宿主改写：APPROVAL_HINT 写死 opencode 面名，deny 须按宿主重写
+        # W-1 拒因宿主改写：拒因已插值本次真名，deny 宿主面仍须改写 approval_request 前缀
         self.assertIn("replaceAll(", src)
         self.assertIn('"agora_approval_request", "mcp__agora__approval_request"',
                       src)

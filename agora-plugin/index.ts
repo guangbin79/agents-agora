@@ -235,7 +235,7 @@ export default {
       if (!hint && on) {
         const cmd = commandOf(event.tool, input);
         const approvalRef = cmd !== null ? approvalRefOf(input, cmd) : null;
-        const dv = dangerGate(cred, dangerous, approvalRef, pull?.reason ?? null);
+        const dv = dangerGate(cred, dangerous, approvalRef, pull?.reason ?? null, event.tool);
         if (dv.kind === "deny") {
           hint = dv.hint;
         } else if (dv.kind === "verify") {

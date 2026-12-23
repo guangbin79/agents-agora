@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import {
-  agoraHome, APPROVAL_HINT, APPROVAL_UNREACHABLE_HINT, approvalDenyHint, dangerGate, DISPATCH_HINT,
+  agoraHome, approvalHint, APPROVAL_UNREACHABLE_HINT, approvalDenyHint, dangerGate, DISPATCH_HINT,
   GATE_SCOPE_HINT, NO_CRED_HINT, READ_HINT, shouldBlock, wrongDoorHint,
 } from "./hook.ts";
 import {
@@ -238,17 +238,20 @@ describe("F225 危险工具门（写闸姊妹腿）——dangerGate 纯函数＋
 
   test("姊妹判定：worker＋危险无引用→拒＋协议引导；有引用→verify；非 worker/类目外→放行；身份未知 fail-closed", () => {
     // Req: F225
-    expect(dangerGate(worker2, "push", null, null)).toEqual({ kind: "deny", hint: APPROVAL_HINT });
-    expect(dangerGate(worker2, "delete", null, null)).toEqual({ kind: "deny", hint: APPROVAL_HINT });
-    expect(dangerGate(worker2, "push", "ap-1", null)).toEqual({ kind: "verify", approval: "ap-1" });
-    expect(dangerGate(null, "push", null, null)).toEqual({ kind: "deny", hint: APPROVAL_UNREACHABLE_HINT }); // 未知身份 fail-closed（写闸同哲学）
-    expect(dangerGate(null, "push", null, "not_worker")).toEqual({ kind: "pass" }); // 拉取证实主会话
-    expect(dangerGate(null, "push", null, "unreachable")).toEqual({ kind: "deny", hint: APPROVAL_UNREACHABLE_HINT });
-    expect(dangerGate(rootCred, "push", null, null)).toEqual({ kind: "pass" }); // 主会话不受辖（批准方）
-    expect(dangerGate(dispatcher, "push", null, null)).toEqual({ kind: "pass" });
-    expect(dangerGate(worker2, null, null, null)).toEqual({ kind: "pass" }); // 类目外零打扰
+    expect(dangerGate(worker2, "push", null, null, "shell")).toEqual({ kind: "deny", hint: approvalHint("shell") });
+    expect(dangerGate(worker2, "delete", null, null, "shell")).toEqual({ kind: "deny", hint: approvalHint("shell") });
+    expect(dangerGate(worker2, "push", "ap-1", null, "shell")).toEqual({ kind: "verify", approval: "ap-1" });
+    expect(dangerGate(null, "push", null, null, "shell")).toEqual({ kind: "deny", hint: APPROVAL_UNREACHABLE_HINT }); // 未知身份 fail-closed（写闸同哲学）
+    expect(dangerGate(null, "push", null, "not_worker", "shell")).toEqual({ kind: "pass" }); // 拉取证实主会话
+    expect(dangerGate(null, "push", null, "unreachable", "shell")).toEqual({ kind: "deny", hint: APPROVAL_UNREACHABLE_HINT });
+    expect(dangerGate(rootCred, "push", null, null, "shell")).toEqual({ kind: "pass" }); // 主会话不受辖（批准方）
+    expect(dangerGate(dispatcher, "push", null, null, "shell")).toEqual({ kind: "pass" });
+    expect(dangerGate(worker2, null, null, null, "shell")).toEqual({ kind: "pass" }); // 类目外零打扰
     // Req: F288 协议文案须含必填 task 参数（worker 照抄不再吃 400）
-    expect(APPROVAL_HINT).toContain("task=");
+    expect(approvalHint("shell")).toContain("task=");
+    // Req: ag-6b2b346 拒因插值本次真名——示例名不腐烂（shell_execute 三轮重登事故）
+    expect(approvalHint("shell")).toContain("shell");
+    expect(approvalHint("shell")).not.toContain("shell_execute");
   });
 
   test("approvalDenyHint 拒因分流：不可达/状态非 approved/hash 不匹配三态文案", () => {
@@ -264,6 +267,12 @@ describe("F225 危险工具门（写闸姊妹腿）——dangerGate 纯函数＋
       detail: { tool_registered: "shell_execute", tool_incoming: "bash",
         keys_registered: ["command"], keys_incoming: ["command"], value_diff_keys: [] },
     }, "ap-1")).toContain("登记 tool=shell_execute，本次=bash"); // tool 名对照
+    // Req: ag-6b2b346 失配拒因插值本次真名（tool 名＝${tool_incoming}）
+    expect(approvalDenyHint({
+      status: "approved", match: false,
+      detail: { tool_registered: "shell_execute", tool_incoming: "shell",
+        keys_registered: ["command"], keys_incoming: ["command"], value_diff_keys: [] },
+    }, "ap-1")).toContain("tool 名＝shell");
     expect(approvalDenyHint({
       status: "approved", match: false,
       detail: { tool_registered: "shell_execute", tool_incoming: "shell_execute",

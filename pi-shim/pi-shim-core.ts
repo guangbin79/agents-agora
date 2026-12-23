@@ -219,10 +219,10 @@ export default function (pi: PiApi): void {
       if (!hint && on) {
         const cmd = commandOf(tool, input)
         const approvalRef = cmd !== null ? approvalRefOf(input, cmd) : null
-        const dv = dangerGate(cred, dangerous, approvalRef, pull?.reason ?? null)
+        const dv = dangerGate(cred, dangerous, approvalRef, pull?.reason ?? null, tool)
         if (dv.kind === "deny") {
-          // F263/W-1：APPROVAL_HINT 写死 opencode 面工具名——pi 工具面为
-          // mcp__agora__ 前缀（BOOT 分流同口径），拒因按宿主改写防扑空。
+          // F263/W-1：拒因已插值本次工具真名（approvalHint(tool)），此处仅宿主面
+          // 改写 approval_request 前缀——pi 工具面为 mcp__agora__ 前缀（BOOT 分流同口径）。
           hint = dv.hint.replaceAll(
             "agora_approval_request", "mcp__agora__approval_request")
         } else if (dv.kind === "verify") {
