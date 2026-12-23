@@ -281,7 +281,7 @@ class _Base(unittest.TestCase):
 class TestTaskIdFormat(_Base):  # Req: F455 tid 时间前缀代——跨池撞 ID 结构性消除
     def test_new_tid_shape_and_clock_seconds(self):
         tid = self.svc._new_tid()
-        self.assertRegex(tid, r"^ag-[0-9a-f]{14}$")
+        self.assertRegex(tid, r"^ag-[0-9a-f]{8}-[0-9a-f]{6}$")  # Req: F457 人读分段：时间部与随机尾连字符隔开
         self.assertEqual(int(tid[3:11], 16), 1000)  # FakeClock 缺省 ms=1_000_000 → 秒 1000
 
     def test_same_second_generations_unique(self):

@@ -136,6 +136,12 @@ class TestParse(unittest.TestCase):
         self.assertEqual(agora.tids_in_text("黏连 ag-abc123000003e8"),
                          ["ag-abc123000003e8"])  # 旧代紧贴 8 hex＝14 hex 形状，按新代识别（双代并认结构性语义）
 
+    def test_tid_regex_accepts_hyphenated_generation(self):  # Req: F457 三代并认：8hex-6hex 分段提取整段不劈截
+        self.assertEqual(agora.tids_in_text("接 ag-000003e8-abc123（三代）"),
+                         ["ag-000003e8-abc123"])  # 三代分段识别
+        self.assertEqual(agora.tids_in_text("坏尾 ag-000003e8-zzzzzz 黏连 ag-000003e8-abc1239"),
+                         [])  # 非 hex 尾整段拒绝；三代尾黏 hex 照旧整段拒绝（前后顾守卫零漂移）
+
     def test_crlf_bom_spaces_escapes_unicode(self):  # Req: F242
         row = "| alpha | 仓 A | src/甲 b.cpp \\|x  | m/flash | scripts/va.sh  | - |"
         txt = "\ufeff" + page((row,), (), GOALS_OK[:1]).replace("\n", "\r\n")

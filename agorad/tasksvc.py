@@ -1215,10 +1215,11 @@ class TaskService:
 
     def _new_tid(self):
         # Req: F455 时间前缀代：8 hex 秒级时间戳（%08x 恒宽，排序面保序至 2106）
-        # ＋6 hex 随机尾（兜同秒并发）＝14 hex；跨池撞车需同秒＋同尾双命中。
+        # ＋6 hex 随机尾（兜同秒并发）；跨池撞车需同秒＋同尾双命中。
+        # Req: F457 人读分段：时间部与随机尾连字符隔开（三代 ID 并存，熵与撞车口径不变）。
         ids = {t.id for t in self._store.tasks_all()}
         while (tid := f"ag-{self._clock() // 1000:08x}"
-                      + secrets.token_hex(3)) in ids:
+                      f"-{secrets.token_hex(3)}") in ids:
             pass
         return tid
 
