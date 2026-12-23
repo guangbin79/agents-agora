@@ -99,7 +99,7 @@ agora-install
 
 | 构件 | 职责 |
 |---|---|
-| `agorad/` | 内核：Python stdlib 服务，持有状态权威（只追加 git journal `state/journal.git`＋派生 `view/`）、verify/合并双门、消息路由、崩溃恢复、审计。内部：`transport/`＝F99/F123 命令预检，`gitstore.py`＝journal 引擎，`gateverify.py`/`gatedelivery.py`＝闸体，`serverv3.py`＝HTTP/MCP 面。 |
+| `agorad/` | 内核：Python stdlib 服务，持有状态权威（只追加 git journal `state/journal.git`＋派生 `view/`）、verify/合并双门、消息路由、崩溃恢复、审计。内部：`verify_hygiene.py`＝F99/F123 命令预检，`gitstore.py`＝journal 引擎，`gateverify.py`/`gatedelivery.py`＝闸体，`serverv3.py`＝HTTP/MCP 面。 |
 | `agora-plugin/` | opencode 会话插件：写闸＋凭据引导——worker 的每次编辑都被钉在其任务 worktree 内。 |
 | `dsh-shim/` / `pi-shim/` | 容器化 worker harness（docker）：BOOT → 凭据 → 闸内干活 → 容器内提交 → done。 |
 | `agora_mcp.py`、`skills/`、`board_tui.py` | 主会话接触面：MCP 工具面、派发 skills、独立看板。 |

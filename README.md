@@ -102,7 +102,7 @@ Task lifecycle: `create → dispatch → worker codes → verify (service-run) �
 
 | Piece | Role |
 |---|---|
-| `agorad/` | The kernel: Python stdlib service holding state authority (append-only git journal `state/journal.git` + derived `view/`), the verify/merge gates, message routing, crash recovery, audit. Inside: `transport/` = F99/F123 command prechecks, `gitstore.py` = journal engine, `gateverify.py`/`gatedelivery.py` = gate bodies, `serverv3.py` = HTTP/MCP face. |
+| `agorad/` | The kernel: Python stdlib service holding state authority (append-only git journal `state/journal.git` + derived `view/`), the verify/merge gates, message routing, crash recovery, audit. Inside: `verify_hygiene.py` = F99/F123 command prechecks, `gitstore.py` = journal engine, `gateverify.py`/`gatedelivery.py` = gate bodies, `serverv3.py` = HTTP/MCP face. |
 | `agora-plugin/` | opencode session plugin: write gate + credential bootstrap — every worker edit is pinned to its task worktree. |
 | `dsh-shim/` / `pi-shim/` | Containerized worker harnesses (docker): BOOT → credentials → gated work → in-container commit → done. |
 | `agora_mcp.py`, `skills/`, `board_tui.py` | What the main session touches: the MCP tool surface, dispatch skills, the standalone board. |
