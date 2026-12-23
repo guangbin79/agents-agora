@@ -1,7 +1,7 @@
 # opencode-agora 项目知识索引
 
 > 2026-10-27 首次归档（三天全弧：需求→设计→三计划→实装→狗粮）
-> Last updated: 2026-12-12（F310 遗留项处置弧沉淀：F295–F300 已修标号与部署事实、失败经验补三条、unpublished 逐任务升级描述标过时）
+> Last updated: 2026-12-23（新增 modules/design-intent.md：外部 AI 评测暴露三类首读失败的收口页——信任模型防误读/分层地图/F 编号读法/节点化抽象对照）
 
 ## 架构决策
 
@@ -87,3 +87,4 @@
 | dispatcher-orch-cli | 编排计划助手全弧知识（F242–F250）：orch 族零写账本／apply 唯一建单入口／briefing 只读三面分治、关系三值失败语义（F285 接线恢复标注）、幂等键＋after 建后不可补、输出预算、失败经验十一条（pkill 误伤门内 verify F292；paths 表漏列连带测试文件／created_ms 全写路径刷新核查／在飞需求号撞车处置 F310）、运维要点（Req: F251/F293/F310） | ./docs/agents/knowledge/modules/dispatcher-orch-cli.md | ./docs/agents/knowledge/modules/ |
 | interface-surfaces | 接口面全貌与 2026-12-10/11/12 三次审计弧（Req: F273/F293/F310）：MCP 25 工具（21 服务端＋sleep＋3 旧名）／HTTP 三面／CLI 16 动词／TUI／插件与 shim／文件与配置面清单（会话牌 30 天回收 F298、unpublished 聚合封顶 3 次 F299）、三标尺＋审计取证四件、Bug 经验 27 条（F259–F272＋F274/F276–F279＋F285–F288＋F296/F298–F300）、派发方裁定 5 条、未收口清单（低优先 13 条部分已修＋遗留项处置弧收口：F295–F300 已修标号、余死代码 15 处等仍未处理＋部署推送事实派发方实测） | ./docs/agents/knowledge/modules/interface-surfaces.md | ./docs/agents/knowledge/modules/ |
 | dispatch-decomposition | 派发分解失衡收口全弧（2026-12-11/12，Req: F308）：单层扁平派发、orch 硬纪律＋regress 承接单（F307）、quick 退役（F306）、goal 写什么＋契约放权、验收命令左移（F294/F305）、verify 分层与只读收口；443 单账本证据表与教训五条 | ./docs/agents/knowledge/modules/dispatch-decomposition.md | ./docs/agents/knowledge/modules/ |
+| design-intent | 设计意图先读页（2026-12-23，外部 AI 评测收口）：心智模型三行、单机信任模型防误读、分层地图阅读顺序、F 编号读法、内核已预留的节点化抽象（journal 复制/三级凭据/awaiting_external 握手/交付锁） | ./docs/agents/knowledge/modules/design-intent.md | ./docs/agents/knowledge/modules/ |
