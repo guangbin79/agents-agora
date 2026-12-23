@@ -222,7 +222,8 @@ class MessagingService:
         多一次必达机会——见 docs/reqs/entries/F207.md 有意差异声明）。
         外缝异常不抛：邮件面尽力而为，不得断裂终态门链。
         shortcut: 终态提交后、mailer 调用前崩溃窗内邮件丢失不补偿（内存键
-        重启即失；UoW 禁外呼故缝位与 v2 同形），需 durable mail outbox 再升级"""
+        重启即失；UoW 禁外呼故缝位与 v2 同形），需 durable mail outbox
+        再升级——when: 出现真实丢信实例或终态通知升格为必达 SLA"""
         if self._mailer is None or to not in TERMINAL_MAIL:
             return
         if self._abnormal_only and to in ("merged", "closed"):

@@ -487,7 +487,9 @@ class TaskService:
             return t.last_seen_ms or t.created_ms or 0, "confirmed_dead"
         try:
             data = self._oc.session(wsid)
-        except Exception:  # shortcut: 裸 except 兜 oc 探测全部失败形态（F28 同款）
+        # shortcut: 裸 except 兜 oc 探测全部失败形态（F28 同款）
+        # when: oc 客户端异常面定型（窄异常类可达）后改窄 except
+        except Exception:
             return None, "oc_down"
         if data is None:
             return None, "session_dead"
@@ -840,7 +842,9 @@ class TaskService:
             return False, False
         try:
             data = self._oc.session(wsid)
-        except Exception:  # shortcut: 裸 except 兜 oc 探测全部失败形态，fail-open 放行
+        # shortcut: 裸 except 兜 oc 探测全部失败形态，fail-open 放行
+        # when: oc 客户端异常面定型（窄异常类可达）后改窄 except（fail-open 偏置不变）
+        except Exception:
             return False, True
         if data is None:
             return False, False
