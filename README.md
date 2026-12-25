@@ -81,7 +81,7 @@ The same reasons you might not want this:
 - A wrong `verify.cmd` at creation can stall a task — it fails safe: workers can't edit verify, so the worst case is a stuck task, never a bad merge
 - Your main session's context is the orchestration bottleneck — that's why `agora-board` exists: five-bucket state at a glance without spending conversation window
 - Every scheduling decision is a model call — if your work pre-decomposes into a clean static graph, a zero-token orchestrator is cheaper and more reproducible
-- Multi-harness container workers (dsh/pi) carry lifecycle weight: per-task worker homes, docker images to build and keep git-fresh, and a model API key riding the agorad process env
+- Multi-harness container workers (dsh/pi) carry lifecycle weight: per-task worker homes inside the env (`.dsh-worker-home` / `.pi-worker-home`), docker images to build and keep git-fresh, and a model API key (`GLM_API_KEY`) riding the agorad process env
 
 ## How It Works
 

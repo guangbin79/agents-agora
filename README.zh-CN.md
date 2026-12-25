@@ -81,7 +81,7 @@ agora-install
 - 建单时 `verify.cmd` 写错会卡死任务——安全方向失败：worker 改不了 verify，最坏是卡任务、绝不是脏合并
 - 主会话上下文是编排瓶颈——所以才有 `agora-board`：五桶状态一眼尽收，不烧对话窗口
 - 每个调度决策都是一次模型调用——任务能预先分解成干净静态图的场景，零 token 编排器更便宜也更可复现
-- 多 harness 容器 worker（dsh/pi）带生命周期负担：每任务 worker home、需自建并保持 git 面新鲜的 docker 镜像、agorad 进程 env 携模型 API key
+- 多 harness 容器 worker（dsh/pi）带生命周期负担：env 内每任务 worker home（`.dsh-worker-home`／`.pi-worker-home`）、需自建并保持 git 面新鲜的 docker 镜像、agorad 进程 env 携模型 API key（`GLM_API_KEY`）
 
 ## 工作原理
 
