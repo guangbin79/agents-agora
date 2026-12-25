@@ -39,3 +39,7 @@
 
 1. **旧名 MCP 零依赖**：两仓 `mcp__agora__` 前缀与 post/check_mail/reverify 的 MCP 名调用零命中（全量 grep，含源码/配置/脚本/测试）→ **⑧ MCP 旧名退役可删**，不破任何下游。
 2. **旧名 HTTP 裸路径有真实依赖**：issue-agent 全部 13 条路由走 legacy 裸路径面（客户端＋monitor＋orchestrator＋health_digest＋tests），其中 /post、/check_mail、/reverify 是旧名三件的 HTTP 形 → **② 路由收敛受影响面＝上表 13 条**；收敛须保留 legacy 面或先迁移 issue-agent 改打 `/v3/<正名>`，删任一裸路径即断 issue-agent 全链（建单/派发/收件/交付/门审回排）。
+
+## Wiki 页写语义——CAS、原子追加与路径规则
+
+（自 README「工作原理」节收编的调用面语义，供下游消费方对照。）`$AGORA_HOME/wiki/` 下的 wiki 页（`tasks/` 服务独占前缀之外）经 `wiki_write`/`wiki_read` 开放。缺省写＝整页覆写；`mode:"append"`＝服务端原子追加（存储写锁内读-拼-写，原文无尾换行先补 `\n`）；`wiki_read` 返回页文本与 `hash`（sha256）——作 `expected_hash` 回传即得 CAS 防覆写：不匹配 409 拒写并回实况哈希，页面零改动（F180）。客户端「整页读→拼→写回」竞态（F106 事故形态）由服务端收口。wiki_write 的 path 以 wiki 根为基——勿带 `wiki/` 前缀（此类写被服务端拒收；带前缀会双层嵌套落 `wiki/wiki/`，F219）。
