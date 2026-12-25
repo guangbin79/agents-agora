@@ -8,7 +8,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { mailQuestion, QUESTION_HINT, questionGate, setMailRunner } from "./hook.ts";
+import { flatQuestion, mailQuestion, QUESTION_HINT, questionGate, setMailRunner } from "./hook.ts";
 import { cacheCredential, type Cred } from "./cred.ts";
 import { default as entry } from "../index.ts";
 
@@ -66,6 +66,23 @@ describe("questionGate 纯判定", () => {
     // Req: ag-4f03df
     expect(QUESTION_HINT).toContain("post(kind=question)");
     expect(QUESTION_HINT).toContain("结束回合");
+  });
+});
+
+describe("flatQuestion 渲染（2026-12-25 邮件不可读事故防线）", () => {
+  test("问题＋header＋全部选项 label/description 人读单行；无 options 空段不炸", () => {
+    const out = flatQuestion(qInput);
+    expect(out).toContain("方案选择");
+    expect(out).toContain("A 还是 B");
+    expect(out).toContain("1) A");
+    expect(out).toContain("2) B");
+    expect(out.indexOf("\n")).toBe(-1);
+    expect(flatQuestion({ questions: [{ question: "q", options: [] }] })).toContain("q");
+  });
+
+  test("意外形状回退 JSON dump（入参不信形状）", () => {
+    expect(flatQuestion({ foo: 1 })).toBe('{"foo":1}');
+    expect(flatQuestion(null)).toBe("{}");
   });
 });
 

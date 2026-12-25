@@ -264,6 +264,24 @@ export function approvalDenyHint(
   return `被拦：批准 ${approval} 与本次调用 spec 不匹配（hash 绑定）${diff ? "——" + diff : ""}——须按登记 spec 逐字重发（tool 名＝${d?.tool_incoming ?? "本次调用的工具名原文"}）；动作已变则重新走 approval_request。`;
 }
 
+/** question 入参拍平渲染：raw JSON dump 人读不了（2026-12-25 脏 DBF 裁决邮件实测），改渲染
+ * 「[n]（header）问题 选项: 1) label：desc；…」；正文恰一行防伪造邮件结构的约束不变（行界压平仍在 mailQuestion）。
+ * 形状意外时回退 JSON dump——入参来自工具调用，不信形状。 */
+export function flatQuestion(input: unknown): string {
+  const qs = (input as { questions?: unknown })?.questions;
+  if (!Array.isArray(qs)) return JSON.stringify(input ?? {});
+  const flat = qs
+    .map((q, i) => {
+      const o = q as { question?: string; header?: string; options?: Array<{ label?: string; description?: string }> };
+      const opts = (o.options ?? [])
+        .map((op, j) => `${j + 1}) ${op.label ?? ""}${op.description ? `：${op.description}` : ""}`)
+        .join("；");
+      return `[${i + 1}]${o.header ? `（${o.header}）` : ""}${o.question ?? ""} 选项: ${opts}`;
+    })
+    .join(" ‖ ");
+  return flat || JSON.stringify(input);
+}
+
 /** 邮件外呼缝：默认真 subprocess（30s 超时同 health.send_email 口径），测试注入 fake runner。 */
 export type MailRunner = (cmd: string[], inputText: string) => Promise<void>;
 let mailRunner: MailRunner | null = null;
@@ -272,7 +290,7 @@ export function setMailRunner(r: MailRunner | null): void {
 }
 
 const MAIL_TIMEOUT_MS = 30_000;
-const MAIL_SUMMARY_MAX = 400; // 问题摘要拍平截断上限（与超时同处声明，单点对齐策略）
+const MAIL_SUMMARY_MAX = 2000; // 拍平截断上限（与超时同处声明，单点对齐策略）；400 实测截掉选项尾（2026-12-25 脏 DBF 裁决邮件断在「先查 applie」），抬至 2000
 
 const defaultRunner: MailRunner = (cmd, text) =>
   new Promise((resolve, reject) => {
@@ -289,8 +307,8 @@ const defaultRunner: MailRunner = (cmd, text) =>
   });
 
 /** 分支 b 主会话邮件联动（ag-4f03df）：读与 agorad 同一份 $AGORA_HOME/.agora/email.json
- * （{to, command}），问题摘要（sid/tid＋问题文本 JSON 拍平截断——F49 同款行界压平，恰一行
- * 正文防伪造邮件结构）经 stdin 交 command。缺配置静默跳过、外呼失败吞异常（尽力而为，
+ * （{to, command}），问题摘要（sid/tid＋问题结构渲染拍平截断——flatQuestion 渲染＋F49 同款
+ * 行界压平，恰一行正文防伪造邮件结构）经 stdin 交 command。缺配置静默跳过、外呼失败吞异常（尽力而为，
  * 不阻塞弹框）；本函数永不 reject。 */
 export async function mailQuestion(sid: string, tid: string | undefined, input: unknown): Promise<void> {
   try {
@@ -299,7 +317,7 @@ export async function mailQuestion(sid: string, tid: string | undefined, input: 
     ) as { to?: string; command?: string };
     if (!cfg.to || !cfg.command) return;
     // shortcut: command 按空白切分（shlex 引号形态不入支持面——opt-in 自配场景）
-    const flat = (JSON.stringify(input ?? {}) ?? "")
+    const flat = (flatQuestion(input) ?? "")
       .replace(/[\x00-\x1f\x7f-\x9f\u2028\u2029]/g, " ")
       .slice(0, MAIL_SUMMARY_MAX);
     await (mailRunner ?? defaultRunner)(
