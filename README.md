@@ -28,9 +28,11 @@ You:    "How's it going?"   →   board: ✅ merged
 
 The difference in one line: **the LLM holds the steering wheel; the machine holds the brakes.** Orchestration — what to run, in what order, when to replan — stays in your conversation, so mid-flight intent (*"now apply the same fix to repoB and repoC"*) becomes a new schedule on the spot. And agents don't grade their own homework here: the verify command runs under the service, not the worker — green means the tests actually passed on the exact commit being merged.
 
+> **Field numbers** — single-operator self-usage since 2026-11-29 (not a benchmark): **761 tasks** dispatched · **2,391 machine verify/review runs** · **66,393 append-only journal transactions**.
+
 ## Quick Start
 
-Prerequisites: [opencode](https://opencode.ai) v2 (`curl -fsSL https://opencode.ai/v2/install | bash`), `git`, `python3` ≥ 3.10 (stdlib only — zero pip dependencies). Dispatching dsh/pi harness tasks additionally needs docker plus the worker image (built from `dsh-shim/` / `pi-shim/`).
+Prerequisites: [opencode](https://opencode.ai) v2 (`curl -fsSL https://opencode.ai/v2/install | bash`), `git`, `python3` ≥ 3.10 (stdlib only — zero pip dependencies). Dispatching dsh/pi harness tasks additionally needs docker plus the worker image (built from `dsh-shim/` / `pi-shim/`). **Platform status:** Linux verified in daily use; macOS code paths ready (nohup fallback) but unverified on real hardware; Windows: WSL only.
 
 ```bash
 git clone https://github.com/guangbin79/agents-agora.git
@@ -56,6 +58,16 @@ Now just talk to your opencode session as usual:
 | *"Bump the dependency in repoA, then apply the same fix in repoB and repoC"* | `after:` dependency chain — B and C wait for A, unrelated repos run in parallel |
 
 Standalone dashboard: `agora-board` (vi-motion TUI). Update path: `git pull && ./install.sh`.
+
+## Install safety
+
+The parts security scanners flag, stated plainly:
+
+- `./install.sh` makes **no network calls and needs no sudo** — it copies local files only. It writes only to: `$AGORA_HOME` (default `~/.agents-agora-plaza`), `~/.local/bin/agora`, and the opencode config dir (plugin, skills, MCP registration).
+- The `rm -rf` lines in `install.sh` target three self-owned paths only: `$AGORA_HOME/.agora/agorad`, its `__pycache__`, and the previous `agora-plugin` directory being replaced. Never `$HOME`, never your repos.
+- `./uninstall.sh` deletes via an enumerated footprint list behind a type-the-home-path confirmation gate. By default it keeps `$AGORA_HOME` (root token / task data preserved) and never touches task worktrees or worker containers.
+- The only `curl | bash` in this README is opencode's own installer — this repo's path is `git clone && ./install.sh`, every line readable before you run it.
+- The service binds 127.0.0.1 only; the trust model is spelled out in [Safety Model](#safety-model).
 
 ## Where It Sits
 

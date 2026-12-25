@@ -28,9 +28,11 @@ agora：  └─ 在隔离的 git worktree 里派一个 worker
 
 一句话说清差异：**LLM 握方向盘，机器握刹车。** 编排权——跑什么、什么顺序、何时重排——留在对话里，运行中浮现的意图（*"把同样的修复再应用到 repoB 和 repoC"*）当场变成新调度。而这里 agent 不能给自己的作业打分：verify 命令在服务侧执行而非 worker 侧——绿＝测试真的在要合并的那个提交上跑过。
 
+> **真实使用数据** —— 单人自用（2026-11-29 起，非基准测试）：**761 个任务**派发 · **2,391 次机器 verify/review 运行** · **66,393 条 append-only journal 事务**。
+
 ## 快速开始
 
-前置：[opencode](https://opencode.ai) v2（`curl -fsSL https://opencode.ai/v2/install | bash`）、`git`、`python3` ≥ 3.10（仅标准库，零 pip 依赖）。派发 dsh/pi harness 任务另需 docker 与对应 worker 镜像（`dsh-shim/`／`pi-shim/` 自建）。
+前置：[opencode](https://opencode.ai) v2（`curl -fsSL https://opencode.ai/v2/install | bash`）、`git`、`python3` ≥ 3.10（仅标准库，零 pip 依赖）。派发 dsh/pi harness 任务另需 docker 与对应 worker 镜像（`dsh-shim/`／`pi-shim/` 自建）。**平台状态**：Linux 日常使用已验证；macOS 代码路径就绪（无 `setsid` 回落 `nohup`）但未真机验证；Windows 仅限 WSL。
 
 ```bash
 git clone https://github.com/guangbin79/agents-agora.git
@@ -56,6 +58,16 @@ agora-install
 | *"repoA 升级依赖，然后把同样的修复应用到 repoB 和 repoC"* | `after:` 依赖链——B、C 等 A；无关仓并行 |
 
 独立仪表盘：`agora-board`（vi 键位 TUI）。更新：`git pull && ./install.sh`。
+
+## 安装安全说明
+
+安全扫描器标记的点，摊开说清：
+
+- `./install.sh` **无网络请求、无需 sudo** —— 只做本地文件拷贝。仅写入：`$AGORA_HOME`（缺省 `~/.agents-agora-plaza`）、`~/.local/bin/agora`、opencode 配置目录（插件＋skills＋MCP 注册）。
+- `install.sh` 里的 `rm -rf` 仅命中三个自属路径：`$AGORA_HOME/.agora/agorad`、其 `__pycache__`、被替换的旧 `agora-plugin` 目录。永不触碰 `$HOME` 与你的仓库。
+- `./uninstall.sh` 按枚举足迹清单删除，前置「原样输入 home 路径」确认闸。缺省保留 `$AGORA_HOME`（root.token／任务数据不丢），且永不触碰任务 worktree 与 worker 容器。
+- 本 README 唯一的 `curl | bash` 属 opencode 自家安装器；本仓安装路是 `git clone && ./install.sh`，每一行都先可读后执行。
+- 服务只绑 127.0.0.1；信任模型见「安全模型」一节。
 
 ## 定位
 
