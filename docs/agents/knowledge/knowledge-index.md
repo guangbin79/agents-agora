@@ -1,7 +1,7 @@
 # opencode-agora 项目知识索引
 
 > 2026-10-27 首次归档（三天全弧：需求→设计→三计划→实装→狗粮）
-> Last updated: 2026-12-23（新增 modules/design-intent.md：外部 AI 评测暴露三类首读失败的收口页——信任模型防误读/分层地图/F 编号读法/节点化抽象对照）
+> Last updated: 2026-12-27（新增 modules/journal-ledger.md：账本形态＋设计内绕表三族＋对账工具纪律——F458 体检脚本判例沉淀）
 
 ## 架构决策
 
@@ -88,3 +88,4 @@
 | interface-surfaces | 接口面全貌与 2026-12-10/11/12 三次审计弧（Req: F273/F293/F310）：MCP 25 工具（21 服务端＋sleep＋3 旧名）／HTTP 三面／CLI 16 动词／TUI／插件与 shim／文件与配置面清单（会话牌 30 天回收 F298、unpublished 聚合封顶 3 次 F299）、三标尺＋审计取证四件、Bug 经验 27 条（F259–F272＋F274/F276–F279＋F285–F288＋F296/F298–F300）、派发方裁定 5 条、未收口清单（低优先 13 条部分已修＋遗留项处置弧收口：F295–F300 已修标号、余死代码 15 处等仍未处理＋部署推送事实派发方实测） | ./docs/agents/knowledge/modules/interface-surfaces.md | ./docs/agents/knowledge/modules/ |
 | dispatch-decomposition | 派发分解失衡收口全弧（2026-12-11/12，Req: F308）：单层扁平派发、orch 硬纪律＋regress 承接单（F307）、quick 退役（F306）、goal 写什么＋契约放权、验收命令左移（F294/F305）、verify 分层与只读收口；443 单账本证据表与教训五条 | ./docs/agents/knowledge/modules/dispatch-decomposition.md | ./docs/agents/knowledge/modules/ |
 | design-intent | 设计意图先读页（2026-12-23，外部 AI 评测收口）：心智模型三行、单机信任模型防误读、分层地图阅读顺序、F 编号读法、内核已预留的节点化抽象（journal 复制/三级凭据/awaiting_external 握手/交付锁） | ./docs/agents/knowledge/modules/design-intent.md | ./docs/agents/knowledge/modules/ |
+| journal-ledger | journal 账本形态与设计内绕表三族（2026-12-27，Req: F458）：快照路径/append-only/HEAD 即全史、merged 塌缩（两跳同事务零 merged 快照）/bump_fail_streak 直写/settle_cancel 直结取消、对账工具纪律（表单源推导/两层分离/退出码不可混/发现链三步） | ./docs/agents/knowledge/modules/journal-ledger.md | ./docs/agents/knowledge/modules/ |
