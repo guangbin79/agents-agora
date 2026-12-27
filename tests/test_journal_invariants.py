@@ -4,6 +4,7 @@ plaza）＋脚本路径正则与 gitstore._RE_TASK 同串互锁（F290 互锁哲
 脚本装载＝spec_from_file_location（tests/test_checkup.py:15-17 先例）。
 """
 import ast
+import hashlib
 import importlib.util
 import unittest
 from pathlib import Path
@@ -135,6 +136,111 @@ class TestRegexInterlock(unittest.TestCase):
     def test_auto_edge_whitelist_is_domain_object(self):  # Req: F458 单源引用
         # 放行集直接引用 domain.ACTIVE_TASK_STATES（禁字面量副本）
         self.assertIs(ji.domain.ACTIVE_TASK_STATES, domain.ACTIVE_TASK_STATES)
+
+
+# ---- Req: F462 凭据生命周期对账单测 ----
+
+
+class TestAuditCredentials(unittest.TestCase):
+    """Req: F462 — audit_credentials 纯函数四性质＋豁免链。合成链 fixture
+    （真账本禁作绿判据——真基态 rc=1 有已知发现，处置归派发方）。"""
+
+    def _live(self, token, spath, task_id=None):
+        """合成活牌 data（gitstore put_credential 记账 dict 同形）。"""
+        return {"token_sha256": hashlib.sha256(token.encode()).hexdigest(),
+                "secret_path": spath, "task_id": task_id,
+                "lineage": [], "created_ms": 0}
+
+    def _chain(self, sid, *datas):
+        """版本号 1..N 连续的单 sid 合成链。"""
+        return {sid: [(i, d) for i, d in enumerate(datas, 1)]}
+
+    def test_version_chain_continuous(self):  # Req: F462 性质① 连续/断裂
+        self.assertEqual(ji.audit_credentials(
+            self._chain("s1", self._live("a", "p1"), self._live("a", "p1")),
+            {}), [])
+        bad = ji.audit_credentials(
+            {"s1": [(1, self._live("a", "p1")), (3, self._live("a", "p1"))]},
+            {})
+        self.assertEqual(len(bad), 1)
+        self.assertIn("cred s1", bad[0])
+        self.assertIn("版本不连续", bad[0])
+
+    def test_live_shape_requires_keys(self):  # Req: F462 性质② 活牌缺键
+        bad = ji.audit_credentials({"s1": [(1, {"task_id": None})]}, {})
+        self.assertEqual(len(bad), 1)
+        self.assertIn("活牌缺键", bad[0])
+
+    def test_tombstone_exact_shape(self):  # Req: F462 性质② tombstone 恰形
+        # 不对已删版本要求 token 键（防 half-write 误判）；恰形反例带键即红
+        creds = self._chain("s1", self._live("a", "p1"), {"deleted": True})
+        self.assertEqual(ji.audit_credentials(creds, {}), [])
+        bad = ji.audit_credentials(
+            {"s1": [(1, {"deleted": True, "token_sha256": "x"})]}, {})
+        self.assertEqual(len(bad), 1)
+        self.assertIn("tombstone 形状非恰", bad[0])
+
+    def test_same_path_different_token_conflict(self):  # Req: F462 性质③
+        creds = {**self._chain("s1", self._live("a", "p1")),
+                 **self._chain("s2", self._live("b", "p1"))}
+        bad = ji.audit_credentials(creds, {})
+        self.assertEqual(len(bad), 1)
+        self.assertIn("s1/s2", bad[0])
+        self.assertIn("单射冲突", bad[0])
+
+    def test_rebind_same_token_same_path_legal(self):  # Req: F462 性质③ 豁免
+        # rebind 保 token 复用同路径：旧 sid 删（tombstone）、新 sid 活牌——
+        # 单射只对活牌，历史同路径不复查
+        creds = {**self._chain("old", self._live("t", "p1"),
+                               {"deleted": True}),
+                 **self._chain("new", self._live("t", "p1"))}
+        self.assertEqual(ji.audit_credentials(creds, {}), [])
+
+    def test_rotate_same_sid_reissue_legal(self):  # Req: F462 豁免：删后重签发
+        # rotate 同 sid 合法链：v1 活牌→v2 tombstone→v3 新 token 同路径
+        creds = self._chain("root", self._live("t1", "root.token"),
+                            {"deleted": True}, self._live("t2", "root.token"))
+        self.assertEqual(ji.audit_credentials(creds, {}), [])
+
+    def test_frozen_task_live_worker_flagged(self):  # Req: F462 性质④
+        frozen = min(domain.FROZEN_TASK_STATES)  # 单源取值禁字面量
+        creds = self._chain("w1", self._live("t", "p1", task_id="ag-x"))
+        bad = ji.audit_credentials(creds, {"ag-x": frozen})
+        self.assertEqual(len(bad), 1)
+        self.assertIn("w1", bad[0])
+        self.assertIn("ag-x", bad[0])
+
+    def test_frozen_task_live_root_exempt(self):  # Req: F462 性质④ 豁免
+        frozen = min(domain.FROZEN_TASK_STATES)
+        creds = {**self._chain("root", self._live("t", "root.token")),
+                 **self._chain("disp", self._live("t", "disp.token"))}
+        self.assertEqual(ji.audit_credentials(creds, {"ag-x": frozen}), [])
+
+    def test_frozen_task_deleted_cred_clean(self):  # Req: F462 性质④ 已撤
+        frozen = min(domain.FROZEN_TASK_STATES)
+        creds = self._chain("w1", self._live("t", "p1", task_id="ag-x"),
+                            {"deleted": True})
+        self.assertEqual(ji.audit_credentials(creds, {"ag-x": frozen}), [])
+
+    def test_unfrozen_task_worker_clean(self):  # Req: F462 性质④ 反例锚定
+        state = next(s for s in domain.TASK_LEGAL
+                     if s not in domain.FROZEN_TASK_STATES)
+        creds = self._chain("w1", self._live("t", "p1", task_id="ag-x"))
+        self.assertEqual(ji.audit_credentials(creds, {"ag-x": state}), [])
+
+    def test_cred_pattern_same_string(self):  # Req: F462 正则同串互锁
+        self.assertEqual(ji._RE_CRED_SNAPSHOT.pattern,
+                         gitstore._RE_CRED.pattern)
+
+    def test_frozen_states_single_source(self):  # Req: F462 AST 禁令共存自证
+        # 脚本扩后 TestScriptConsumesDeclaration 仍绿（全树重扫自动覆盖）；
+        # 此处再锚 audit_credentials 判据确引 domain.FROZEN_TASK_STATES 单源
+        fn = next(n for n in ast.walk(_SCRIPT_TREE)
+                  if isinstance(n, ast.FunctionDef)
+                  and n.name == "audit_credentials")
+        self.assertTrue(any(isinstance(n, ast.Attribute)
+                            and n.attr == "FROZEN_TASK_STATES"
+                            for n in ast.walk(fn)))
 
 
 # ---- Req: F459 声明面单测＋互锁锚 ----
