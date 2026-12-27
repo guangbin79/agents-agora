@@ -79,6 +79,37 @@ WAIT_DONE_STATES = frozenset({"merged", "closed", "cancelled", "blocked"})
 STALE_AFTER_MS = 20 * 60 * 1000
 FAIL_STREAK_BLOCK = 3  # 连败≥3 自动 blocked（自动边，非手工迁移）
 
+# ---- Req: F459 journal 审计绕表声明面 ----
+# 审计绕表声明面，非状态机边——不进 TASK_LEGAL/task_transition（运行
+# 时案由零变化，仅 journal 体检脚本与 tests 消费）。三族溯源＋7 写点
+# （互锁锚＝tests/test_journal_invariants.py AST 动态定位）：
+# ① 连败自动 blocked（连败≥3 非终态非 blocked replace 直写）——写点
+#    唯 1：bump_fail_streak（本文件下方）；
+# ② 合并门 merged 塌缩（两跳＋单次 upsert，merged 中间版本零落库）——
+#    写点 4：application/tasksvc_cases.deliver_ok_window、gateverify_
+#    cases.land_window、gatedelivery_cases.close_out_of_band_window、
+#    finish_delivered_window（调用点 gatedelivery.py:787）；放行纯表
+#    单源推导（frm→merged∈表 且 merged→to∈表）；
+# ③ 驻留 done 直结取消（F36 R2 有意无出边）——写点 2：application/
+#    tasksvc_cases.settle_cancel_window、gateverify_cases.tail_window
+#    （调用点 gateverify.py:1410）。
+JOURNAL_BYPASS_BLOCKED_SOURCES = frozenset({"bump_fail_streak"})
+JOURNAL_BYPASS_MERGED_SOURCES = frozenset({
+    "deliver_ok_window", "land_window",
+    "close_out_of_band_window", "finish_delivered_window"})
+JOURNAL_BYPASS_CANCEL_SOURCES = frozenset({"settle_cancel_window",
+                                           "tail_window"})
+
+
+def journal_bypass_ok(frm: str, to: str) -> bool:
+    """三族设计内绕表放行判定（journal 审计专用；溯源与写点见上方声明面）。"""
+    if to == "blocked" and frm in ACTIVE_TASK_STATES:  # ① 连败自动 blocked
+        return True
+    if ("merged" in TASK_LEGAL.get(frm, frozenset())  # ② merged 塌缩
+            and to in TASK_LEGAL.get("merged", frozenset())):
+        return True
+    return (frm, to) == ("done", "cancelled")  # ③ F36 R2 直结取消
+
 
 class InvalidTransition(Exception):
     """与 v2 core.state.InvalidTransition 同形（tid/frm/to/legal 供审计）。"""

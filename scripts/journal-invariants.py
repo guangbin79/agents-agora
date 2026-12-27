@@ -3,7 +3,7 @@
 
 对 HEAD 全史快照 objects/tasks/<bucket>/<tid>/<20位零补版本>.json 对账：
 ①任务版本号 1..N 连续；②相邻版本状态迁移 ∈ domain.TASK_LEGAL 或三族
-设计内绕表放行（清单锚见下）；③状态值全为已知态。另 delivery.commit
+设计内绕表放行（声明面见 agorad/domain.py）；③状态值全为已知态。另 delivery.commit
 存在且非 None 时须 40 位 hex 字符串（None＝未交付跳过；非 str 或 delivery 形状异常归
 违例）。同态相邻版本＝字段更新（心跳 touch_seen 节流持久高频产生）
 放行。新 plaza 空账本（journal.git 在但 HEAD 无提交）＝干净非不可读。
@@ -11,18 +11,9 @@
 用法：AGORA_HOME=<plaza> python3 scripts/journal-invariants.py
 退出码 0＝干净，1＝违例（逐行打印 tid＋版本＋性质名），2＝journal 不可读。
 
-设计内绕表清单（后人再加绕表直写时对账面须同步本清单——此注释即锚）：
-① bump_fail_streak 连败自动 blocked：非终态非 blocked 经
-  dataclasses.replace 直写绕表（domain.bump_fail_streak）——放行集＝
-  ACTIVE_TASK_STATES；done→blocked 旗标来源快照不可辨按表内边放行
-  （不校验 F98/F130）；
-② 合并门 merged 塌缩：deliver_ok_window/land_window/
-  close_out_of_band_window 三路径「merged→closed 两跳同事务」只落终态
-  任务版本（merged 跳留痕在 event 日志，任务版本快照全史零 merged，
-  v3 建账以来如此）——放行经表单源推导：frm→merged 与 merged→to
-  均在 TASK_LEGAL（天然只命中 done→closed）；
-③ settle_cancel 驻留 done 直结取消：F36 R2 矩阵有意无 done→cancelled
-  出边，dataclasses.replace 绕表（真账本实例 ag-6b2c96eb-a24398 v12）。
+设计内绕表三族（7 写点）＝domain 审计声明面单源（agorad/domain.py
+JOURNAL_BYPASS_* 常量＋journal_bypass_ok 谓词；三族溯源与写点指针见
+彼处）——本脚本不自持清单（Req: F459 收口，后人加绕表同步声明面）。
 
 shortcut: git archive 全量入内存（gc 后 ~61M 量级）超限再换流式。
 """
@@ -119,13 +110,7 @@ def _transition_ok(frm, to):
         return True
     if to in domain.TASK_LEGAL.get(frm, frozenset()):
         return True
-    # 设计内绕表三族放行（清单锚见模块 docstring）：
-    if to == "blocked" and frm in domain.ACTIVE_TASK_STATES:  # ① 连败自动
-        return True
-    if ("merged" in domain.TASK_LEGAL.get(frm, frozenset())  # ② merged 塌缩
-            and to in domain.TASK_LEGAL.get("merged", frozenset())):
-        return True
-    return (frm, to) == ("done", "cancelled")  # ③ F36 R2 直结取消（字面量一对）
+    return domain.journal_bypass_ok(frm, to)  # 三族绕表声明面单源（F459）
 
 
 def audit_task(tid, snapshots):
