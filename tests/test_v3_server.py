@@ -1669,7 +1669,11 @@ class TestV3StackOnGitServerPort(_ChainBase):  # Req: F155——Git 后端服务
         self.assertEqual(self.wait_state(tid, {"closed"}, timeout=30),
                          "closed")
         self.assertEqual(self.stack.storage.get_task(tid).state, "closed")
-        s, b = self.call("message_pull", {}, wtok)  # 消息拉取（outbox/cursor）
+        # Req: F463 closed 与撤牌同事务——worker 牌即时失效（401，
+        # 非 F463 前的崩窗期残效），账本可拉面改 dispatcher 验
+        s, b = self.call("message_pull", {}, wtok)
+        self.assertEqual(s, 401)
+        s, b = self.call("message_pull", {}, self.root)
         self.assertEqual(s, 200)
         self.assertTrue(b["messages"])  # 凭据/里程碑消息经 Git 账本可拉
         s, b = self.call("board", {}, self.root)

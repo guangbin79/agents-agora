@@ -369,6 +369,3 @@ def quality_fail_window(store, msg, tid, to, body, reason, now):
                 ts_ms=now, from_sid="gate", to_sid=task.worker_sid,
                 task_id=tid, kind="process", body=body)
     return out
-
-
-

@@ -273,6 +273,7 @@ class TaskRepo(typing.Protocol):
     def upsert_task(self, t: Task): ...
     def append_event(self, ev: Event): ...
     def insert_artifact(self, a: Artifact): ...
+    def get_credential(self, sid): ...  # Req: F152/F463 撤牌前留牌文本（双键清理）
     def delete_credential(self, sid) -> bool: ...
 
 
@@ -1394,7 +1395,7 @@ class GateVerifyService:
         merged+1ms（同事务原子保持）——merged 窗通知可落 [merged, closed)。"""
         now = self._now()
         task, msgs, revoke = land_window(self._store, self._msg,  # Req: F451 窗体上移（merged→closed 两跳同事务＋worker milestone）
-                                 self._autocancel_timers, tid, now)
+                                         self._autocancel_timers, tid, now)
         for m in msgs:
             self._msg.dispatch(m.id)
         self._revoke(tid, task, revoke)
@@ -1527,7 +1528,7 @@ class GateVerifyService:
             except Exception:
                 pass  # 审计面尽力而为（F54 同口径：观测面病不断门尾）
 
-    def _revoke(self, tid, task, revoke=None):
+    def _revoke(self, tid, task, revoke):
         """终局撤牌：DB 行已随终态写同事务撤（Req: F463 崩窗消除——窗体
         回传 revoke），此处只做 secret 文件清理＋env 回收（败留痕不断终局）。
         Req: F152——双键清理（本尊＋per-dispatch 既录键位），与

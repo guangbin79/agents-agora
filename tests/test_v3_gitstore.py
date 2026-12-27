@@ -2368,11 +2368,13 @@ class TestGateDeliveryOnGitPort(unittest.TestCase):
         settle = next(t for t in txs.values()
                       if {"upsert_task", "insert_message", "upsert_timer"}
                       <= {op["op"] for op in t["operations"]})
-        # task1＋timer1＋message3（含 receipt3＋posted 事件3）＋merged/
-        # closed/autocancel 事件——全部变更对象版本同一 tx 同一 commit
+        # task1＋timer1＋message3（含 receipt3）＋worker 撤牌（Req: F463
+        # 与终态写同事务）＋posted 事件3＋merged/closed/autocancel 事件
+        # ——全部变更对象版本同一 tx 同一 commit
         self.assertEqual(Counter(op["op"] for op in settle["operations"]),
                          {"upsert_task": 1, "upsert_timer": 1,
                           "insert_message": 3, "upsert_receipt": 3,
+                          "delete_credential": 1,
                           "append_event": 6})
         files = obs.paths()
         for op in settle["operations"]:  # 全部变更对象版本同 commit 树

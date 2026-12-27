@@ -365,8 +365,8 @@ class GateDeliveryService(GateVerifyService):
         (F63) 门尾结算后终态邮件双呼（merged＋closed——60s 窗吞门尾邻对）。"""
         now = self._now()
         task, msgs, revoke = close_out_of_band_window(self._store, self._msg,  # Req: F451 窗体上移（merged→closed 两跳同事务＋双通道通知落账）
-                                              self._autocancel_timers, tid,
-                                              now)
+                                                      self._autocancel_timers, tid,
+                                                      now)
         for m in msgs:
             self._msg.dispatch(m.id)
         if self._msg is not None:
@@ -785,8 +785,8 @@ class GateDeliveryService(GateVerifyService):
             except Exception:
                 pass  # 投影不可得降级省略键（F54 口径）——交付不因观测面败
         task, msgs, revoke = finish_delivered_window(self._store, self._msg,  # Req: F451 窗体上移（delivered/synced 投影＋merged→closed 全链）
-                                             self._autocancel_timers, tid,
-                                             sha, base, attempt, ahead, now)
+                                                     self._autocancel_timers, tid,
+                                                     sha, base, attempt, ahead, now)
         for m in msgs:
             self._msg.dispatch(m.id)
         if self._msg is not None:
