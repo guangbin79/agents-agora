@@ -6,9 +6,15 @@
 形态不可过，引号/非 ASCII/控制符不入路径）；_bucket ∀str key 输出恒配
 r"[0-9a-f]{2}/[0-9a-f]{2}" 且确定（同 key 同值）。
 """
+import re
 import unittest
 
 from agorad import gitstore
+
+# 独立判别集（字面量，与编译后 regex 同源不同实现——防白名单放宽变异存活）
+_ALNUM = set("0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+             "abcdefghijklmnopqrstuvwxyz")
+_CLASS = _ALNUM | set("._:@+-")
 
 
 def _accepts(s) -> bool:
@@ -31,24 +37,26 @@ class TestSafePathProperty(unittest.TestCase):
                   "ses_d4adc12f", "ag:1+2_3-4", "A9.z:q+w_x-y", "z" * 64]:
             self.assertTrue(_accepts(s), s)
         for s in ["", "..", "...", ".git", ".:", "a/b", "a b", "路径段",
-                  "\n", "\t", "\x00", "@a", "+a", "-a", "a'b", 'a"b',
-                  "a$b", "a;rm", "..;", "a\nb"]:
+                  "\n", "\r", "\t", "\x00", "\x1b", "\x7f", "@a", "+a",
+                  "-a", "a'b", 'a"b', "a$b", "a;rm", "..;", "a\nb"]:
             self.assertFalse(_accepts(s), s)
 
-    def test_exhaustive_edge_shapes(self):  # Req: F461 单字符边缘形态穷举
-        alphabet = [chr(c) for c in range(32, 127)] + ["\n", "\r", "\t",
-                                                       "\x00", "中", "’"]
+    def test_exhaustive_edge_shapes(self):  # Req: F461 单字符边缘形态穷举（判定入断言）
+        alphabet = [chr(c) for c in range(32, 127)] + [
+            "\n", "\r", "\t", "\x00", "\x0b", "\x0c", "\x1b", "\x7f",
+            "中", "’"]
         for c in alphabet:
-            _accepts(c)
-            _accepts("a" + c)
-            _accepts(c + "a")
+            self.assertEqual(_accepts(c), c in _ALNUM, repr(c))
+            self.assertEqual(_accepts("a" + c), c in _CLASS, repr(c))
+            self.assertEqual(_accepts(c + "a"), c in _ALNUM, repr(c))
 
     def test_bucket_property(self):  # Req: F461 _bucket 桶形＋确定性
         for key in ["", "ses-xxx", "ag-6b2b75d07f5937", "a/b", "中", "\n",
                     "x" * 1000]:
-            self.assertEqual(gitstore._bucket(key), gitstore._bucket(key))
-            self.assertRegex(gitstore._bucket(key),
-                             r"[0-9a-f]{2}/[0-9a-f]{2}")
+            b = gitstore._bucket(key)
+            self.assertEqual(b, gitstore._bucket(key))
+            self.assertIsNotNone(
+                re.fullmatch(r"[0-9a-f]{2}/[0-9a-f]{2}", b))
 
 
 if __name__ == "__main__":
