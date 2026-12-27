@@ -1176,6 +1176,23 @@ class TestReverifyDeliver(_Base):  # 断言9
         self.assertEqual(cm.exception.code, "conflict")  # 协议自相矛盾
         self.assertEqual(self.storage.get_task(tid2).state, "done")  # 零改写
 
+    def test_deliver_non_ff_gitx_error_fails_external_base(self):
+        # Req: F460 (F110) is_ancestor 面不可达（RuntimeError）→ external_base 终局
+        tid = self._ext("ag-x1")
+
+        def boom(*_a):
+            raise RuntimeError("git rev-list crashed")
+
+        self.gitx.is_ancestor = boom  # 注入缝＝:149 桩，替真 git 失联
+        res = self.svc.deliver(tid, DISPATCHER, "dispatcher", "non_ff",
+                               "c" * 40, base="d" * 40)
+        self.assertEqual((res["outcome"], res["error"]),
+                         ("failed", "external_base"))
+        t = self.storage.get_task(tid)
+        self.assertEqual((t.state, t.delivery.status, t.delivery.error),
+                         ("blocked", "failed", "external_base"))
+        self.assertIn("delivery_failed", self.events(tid))
+
     def test_deliver_stale_commit_and_mode_guards(self):
         tid = self._ext("ag-x1")
         with self.assertRaises(ContractError) as cm:
