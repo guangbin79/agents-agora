@@ -167,6 +167,17 @@ _ID_CHARSET = re.compile(r"[0-9A-Za-z][0-9A-Za-z._:@+-]*")
 
 
 def _safe(name) -> str:
+    """canonical 路径段白名单闸——拒绝型非清洗型（形式化合同，Req: F461）。
+
+    pre: True
+    raises: StorageError
+    post: __return__ == str(name)
+    post: _ID_CHARSET.fullmatch(__return__) is not None
+
+    形式化合同：∀str 输入，白字符集外整段拒绝抛 StorageError（非法
+    canonical 路径段），匹配则恒等返回——返回值恒等全match _ID_CHARSET
+    （白名单单段）。仅合同声明，零行为变化。
+    """
     name = str(name)
     if not _ID_CHARSET.fullmatch(name):
         raise StorageError(
