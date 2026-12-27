@@ -176,15 +176,18 @@ def audit_credentials(creds, task_states):
             bad.append(f"cred {sid} 版本不连续: {versions[:5]}"
                        f"{'...' if len(versions) > 5 else ''}")
         for v, data in sorted(snaps, key=lambda sv: sv[0]):  # 性质② 全版本
-            if data == {"deleted": True}:
+            if data.keys() == {"deleted"} and data["deleted"] is True:
+                # is True 防 1==True 布尔吞并（bool 子类 quirk，B 册注记）
                 continue
             if "deleted" in data:
                 bad.append(f"cred {sid} v{v} tombstone 形状非恰: "
                            f"{sorted(data)}")
-            elif (data.get("token_sha256") is None
-                  or data.get("secret_path") is None):
-                # 键缺席与键空值（null）同报——get None 双覆盖（ocr R1 修复锚）
-                bad.append(f"cred {sid} v{v} 活牌缺键或空值"
+            elif (not isinstance(data.get("token_sha256"), str)
+                  or not isinstance(data.get("secret_path"), str)):
+                # get None 双覆盖键缺席/空值；isinstance 闸非串值（list/dict
+                # 等）同报成行——坏类型进下游查表即 TypeError 崩 rc=1（与
+                # 「有违例」不可区分，fail-closed 契约；终闸 C 册修复锚）
+                bad.append(f"cred {sid} v{v} 活牌缺键/空值/非串"
                            "（token_sha256/secret_path）")
     latest = {sid: max(snaps, key=lambda sv: sv[0])
               for sid, snaps in creds.items()}
@@ -193,8 +196,8 @@ def audit_credentials(creds, task_states):
         if not _cred_live(data):
             continue
         sp, tok = data.get("secret_path"), data.get("token_sha256")
-        if sp is None or tok is None:
-            continue  # 缺键形状已另报，不参与单射
+        if not isinstance(sp, str) or not isinstance(tok, str):
+            continue  # 坏形状已由性质②另报成行，不参与单射（防不可哈希崩）
         prev = seen.setdefault(sp, (sid, tok))
         if prev[1] != tok:
             bad.append(f"cred {prev[0]}/{sid} v{v} secret_path 单射冲突: "
@@ -202,8 +205,9 @@ def audit_credentials(creds, task_states):
     frozen = domain.FROZEN_TASK_STATES  # 性质④ 判据单源（禁字面量副本）
     for sid, (v, data) in sorted(latest.items()):
         tid = data.get("task_id")
-        if not tid or not _cred_live(data):
-            continue  # task_id 非空即 worker 牌；root/dispatcher 牌豁免
+        if not isinstance(tid, str) or not tid or not _cred_live(data):
+            continue  # task_id 非空串即 worker 牌；root/dispatcher 豁免；
+            # 非 str tid＝账外坏形状，跳过不查表（防不可哈希崩，同③闸）
         st = task_states.get(tid)
         # isinstance 先行：坏态值（list/dict）进 frozenset 查表即崩
         if isinstance(st, str) and st in frozen:

@@ -166,23 +166,31 @@ class TestAuditCredentials(unittest.TestCase):
         self.assertIn("cred s1", bad[0])
         self.assertIn("版本不连续", bad[0])
 
-    def test_live_shape_requires_keys(self):  # Req: F462 性质② 活牌缺键/空值
-        # 键缺席与键空值（null）都报（ocr R1 修复锚——防半写漏网）
+    def test_live_shape_requires_keys(self):  # Req: F462 性质② 缺键/空值/非串
+        # 键缺席、键空值（null）、键非串（list 等）都报且不崩
+        # （ocr R1＋终闸 C 册修复锚——防半写漏网与 fail-closed 契约）
         for bad_data in ({"task_id": None},
                          {"task_id": None, "token_sha256": None,
-                          "secret_path": None}):
+                          "secret_path": None},
+                         {"task_id": None, "token_sha256": ["x"],
+                          "secret_path": "p"},
+                         {"task_id": "ag-x", "token_sha256": "t",
+                          "secret_path": ["p"]}):
             bad = ji.audit_credentials({"s1": [(1, bad_data)]}, {})
             self.assertEqual(len(bad), 1, bad_data)
             self.assertIn("活牌缺键", bad[0])
 
     def test_tombstone_exact_shape(self):  # Req: F462 性质② tombstone 恰形
-        # 不对已删版本要求 token 键（防 half-write 误判）；恰形反例带键即红
+        # 不对已删版本要求 token 键（防 half-write 误判）；恰形反例带键即红，
+        # deleted:1 经 is True 闸同报（1==True 布尔吞并防，B 册修复锚）
         creds = self._chain("s1", self._live("a", "p1"), {"deleted": True})
         self.assertEqual(ji.audit_credentials(creds, {}), [])
-        bad = ji.audit_credentials(
-            {"s1": [(1, {"deleted": True, "token_sha256": "x"})]}, {})
-        self.assertEqual(len(bad), 1)
-        self.assertIn("tombstone 形状非恰", bad[0])
+        for bad_data in ({"deleted": True, "token_sha256": "x"},
+                         {"deleted": 1}):
+            bad = ji.audit_credentials(
+                {"s1": [(1, bad_data)]}, {})
+            self.assertEqual(len(bad), 1, bad_data)
+            self.assertIn("tombstone 形状非恰", bad[0])
 
     def test_same_path_different_token_conflict(self):  # Req: F462 性质③
         creds = {**self._chain("s1", self._live("a", "p1")),
