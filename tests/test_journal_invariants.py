@@ -166,10 +166,14 @@ class TestAuditCredentials(unittest.TestCase):
         self.assertIn("cred s1", bad[0])
         self.assertIn("版本不连续", bad[0])
 
-    def test_live_shape_requires_keys(self):  # Req: F462 性质② 活牌缺键
-        bad = ji.audit_credentials({"s1": [(1, {"task_id": None})]}, {})
-        self.assertEqual(len(bad), 1)
-        self.assertIn("活牌缺键", bad[0])
+    def test_live_shape_requires_keys(self):  # Req: F462 性质② 活牌缺键/空值
+        # 键缺席与键空值（null）都报（ocr R1 修复锚——防半写漏网）
+        for bad_data in ({"task_id": None},
+                         {"task_id": None, "token_sha256": None,
+                          "secret_path": None}):
+            bad = ji.audit_credentials({"s1": [(1, bad_data)]}, {})
+            self.assertEqual(len(bad), 1, bad_data)
+            self.assertIn("活牌缺键", bad[0])
 
     def test_tombstone_exact_shape(self):  # Req: F462 性质② tombstone 恰形
         # 不对已删版本要求 token 键（防 half-write 误判）；恰形反例带键即红

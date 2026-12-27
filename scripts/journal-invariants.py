@@ -181,8 +181,10 @@ def audit_credentials(creds, task_states):
             if "deleted" in data:
                 bad.append(f"cred {sid} v{v} tombstone 形状非恰: "
                            f"{sorted(data)}")
-            elif "token_sha256" not in data or "secret_path" not in data:
-                bad.append(f"cred {sid} v{v} 活牌缺键"
+            elif (data.get("token_sha256") is None
+                  or data.get("secret_path") is None):
+                # 键缺席与键空值（null）同报——get None 双覆盖（ocr R1 修复锚）
+                bad.append(f"cred {sid} v{v} 活牌缺键或空值"
                            "（token_sha256/secret_path）")
     latest = {sid: max(snaps, key=lambda sv: sv[0])
               for sid, snaps in creds.items()}
