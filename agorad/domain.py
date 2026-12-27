@@ -347,15 +347,29 @@ class Message:
     replay_of: int | None = None  # 积压补交副本锚（F75）
 
 
+# ---- Req: F464 receipt 状态机表（status 裸 str 键——勿引入 Enum，防序列化漂移）----
+# pending→inflight＝_lease 抢租；inflight→inflight 自环＝重租（租约过期/失效后
+# 重盖，真实边进表）；pending/inflight→delivered＝投递/消费抑制终局；
+# inflight→pending＝OC 败或 lease 过期回退（非终局，attempts/last_error 记账
+# 后补拉）。delivered 终态零出边；无 cancelled/failed 态——失败记账走
+# last_error＋attempts 留 pending。email_status 死字段：schema 透传
+# （gitstore 记账列恒写）、全仓零写者、无迁移语义、恒 None——不立第二张表。
+RECEIPT_LEGAL = {
+    "pending": frozenset({"inflight", "delivered"}),
+    "inflight": frozenset({"inflight", "delivered", "pending"}),
+    "delivered": frozenset(),
+}
+
+
 @dataclasses.dataclass(frozen=True)
 class DeliveryReceipt:
     """外发投递状态（设计 §5：与 mail_cursors 分离）。"""
 
     message_id: int
-    status: str = "pending"  # pending|inflight|delivered
+    status: str = "pending"  # pending|inflight|delivered（表见 RECEIPT_LEGAL）
     attempts: int = 0
     last_error: str | None = None
-    email_status: str | None = None
+    email_status: str | None = None  # Req: F464 死字段：schema 透传恒 None（声明面见 RECEIPT_LEGAL 注）
     lease_until_ms: int | None = None  # inflight 30s lease 超时回 pending（设计 §5）
     updated_ms: int | None = None
 
@@ -473,6 +487,20 @@ def approval_transition(approval: Approval, to: ApprovalState, *,
                      else approval.resolved_ms),
         orphan_reason=(orphan_reason if to is ApprovalState.ORPHANED
                        else approval.orphan_reason))
+
+
+def receipt_transition(receipt: DeliveryReceipt, to: str, *,
+                       now_ms: int | None = None) -> DeliveryReceipt:
+    """Req: F464 表内迁移→新 DeliveryReceipt（task_transition 同款克隆）。
+    服务层静默守卫在先（status 不匹配跳过＝丢租竞态防护，语义不变），
+    此处 raise 属纵深防御——表外迁移实际不可达。记账列自持归写点
+    （attempts 仅 _lease 单点＋1；last_error 三态三规则：expire 保留／
+    deliver 败写新／delivered 边清 None；lease 盖/清在服务层），本函数只
+    盖章 status/updated_ms。"""
+    legal = RECEIPT_LEGAL.get(receipt.status, frozenset())
+    if to not in legal:
+        raise InvalidTransition(receipt.message_id, receipt.status, to, legal)
+    return dataclasses.replace(receipt, status=to, updated_ms=_now(now_ms))
 
 
 # ---- DeliveryPolicy（设计 §5：digest/wake/notify+email 封闭映射）----

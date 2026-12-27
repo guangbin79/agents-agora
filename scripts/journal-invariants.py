@@ -12,6 +12,11 @@
 性质清单、豁免链与真账本基态口径见 audit_credentials 与
 docs/reqs/entries/F462.md）。
 
+另回执全史两性质对账（objects/receipts/…/<20位版本>.json，Req: F464）：
+版本链 1..N 连续＋status ∈ domain.RECEIPT_LEGAL（表驱动收口后的账本侧
+对账腿；回执版本族高频同态更新——lease 重租/记账列，不立迁移对账，
+见 audit_receipts）。
+
 用法：AGORA_HOME=<plaza> python3 scripts/journal-invariants.py
 退出码 0＝干净，1＝违例（逐行打印 tid/sid＋版本＋性质名），2＝journal 不可读。
 
@@ -38,6 +43,9 @@ _RE_TASK = re.compile(
 # 与 gitstore._RE_CRED 同串（互锁同上；命名加 SNAPSHOT 后缀避 _RE_CRED 本名）
 _RE_CRED_SNAPSHOT = re.compile(
     r"^objects/credentials/([0-9a-f]{2}/[0-9a-f]{2})/(?P<id>.+)/(?P<v>[0-9]{20})\.json$")
+# 与 gitstore._RE_RECEIPT 同串（互锁同上；命名加 SNAPSHOT 后缀避 _RE_RECEIPT 本名）
+_RE_RECEIPT_SNAPSHOT = re.compile(
+    r"^objects/receipts/([0-9a-f]{2}/[0-9a-f]{2})/(?P<id>[0-9]{20})/(?P<v>[0-9]{20})\.json$")
 _COMMIT_RE = re.compile(r"[0-9a-f]{40}")
 
 
@@ -56,9 +64,9 @@ def sh(args, timeout=60):
 
 def load_snapshots(journal_git):
     """git archive HEAD 整树一次取全（HEAD 树即全史：版本文件
-    append-only，gc 只 pack 不删）；任务/凭据快照由路径正则滤出（tar 目录项
-    与 pax 头天然滤掉）。返回 (tasks, creds)＝{tid/sid: [(version, data)]}，
-    不可读返回 None。"""
+    append-only，gc 只 pack 不删）；任务/凭据/回执快照由路径正则滤出
+    （tar 目录项与 pax 头天然滤掉）。返回 (tasks, creds, receipts)＝
+    {tid/sid/mid: [(version, data)]}，不可读返回 None。"""
     # 整树 archive（不带 objects/tasks pathspec）：journal 同仓承载多对象族
     # （gitstore.py:24），首笔事务可能零 task 路径——pathspec miss 会把健康
     # 账误报不可读；任务快照由下方路径正则滤出
@@ -82,17 +90,18 @@ def load_snapshots(journal_git):
             return None
         if sh(["git", "--git-dir", journal_git, "rev-parse", "--verify",
                "HEAD"]).returncode != 0:
-            return {}, {}  # unborn HEAD＝新 plaza 健康空账本
+            return {}, {}, {}  # unborn HEAD＝新 plaza 健康空账本
         # 仓形完好但 archive 仍败（对象损坏/pruned 等）＝不可读（C 册 Finding 1）
         print(f"journal 不可读（rc={r.returncode}）："
               f"{r.stderr.decode(errors='replace').strip()}", file=sys.stderr)
         return None
-    tasks, creds = {}, {}
+    tasks, creds, receipts = {}, {}, {}
     with tarfile.open(fileobj=io.BytesIO(r.stdout)) as tar:
         for m in tar:
             mm = _RE_TASK.match(m.name)
             cm = _RE_CRED_SNAPSHOT.match(m.name)
-            if not mm and not cm:
+            rm = _RE_RECEIPT_SNAPSHOT.match(m.name)
+            if not mm and not cm and not rm:
                 continue
             member = tar.extractfile(m)
             if member is None:  # 非常规 tar 成员（目录/pax 头已滤，此处兜底）
@@ -109,10 +118,10 @@ def load_snapshots(journal_git):
                 # rc=2（gitstore 恒写 {schema_version…, data: dict} 信封）
                 print(f"journal 不可读：{m.name} 信封形状异常", file=sys.stderr)
                 return None
-            key, ver = (mm or cm)["id"], int((mm or cm)["v"])
-            (tasks if mm else creds).setdefault(key, []).append(
-                (ver, obj.get("data") or {}))
-    return tasks, creds
+            key, ver = (mm or cm or rm)["id"], int((mm or cm or rm)["v"])
+            (tasks if mm else creds if cm else receipts).setdefault(
+                key, []).append((ver, obj.get("data") or {}))
+    return tasks, creds, receipts
 
 
 def _transition_ok(frm, to):
@@ -216,6 +225,30 @@ def audit_credentials(creds, task_states):
     return bad
 
 
+def audit_receipts(receipts):
+    """纯函数：receipts＝{mid: [(version, data_dict)]}。两性质（Req: F464）：
+    ①版本链 1..N 连续；②status ∈ domain.RECEIPT_LEGAL 键集（表驱动收口
+    单源，禁字面量副本）。回执版本族高频同态更新（lease 重租/attempts
+    记账列），相邻版本不立迁移对账——status 已知即放行（自环
+    inflight→inflight 表内合法同此口径）。isinstance fail-closed 照抄
+    F462 两轮修先例：非 str 值归未知状态违例，不进查表防不可哈希崩。"""
+    bad = []
+    for mid in sorted(receipts):
+        snaps = receipts[mid]
+        versions = sorted(v for v, _ in snaps)
+        if versions != list(range(1, len(versions) + 1)):
+            bad.append(f"receipt {mid} 版本不连续: {versions[:5]}"
+                       f"{'...' if len(versions) > 5 else ''}")
+        for v, data in sorted(snaps, key=lambda sv: sv[0]):
+            status = data.get("status")
+            # isinstance 先行：list/dict 等不可哈希值进 dict 查表即 TypeError
+            # 崩 rc=1——非 str 归未知状态违例（F462 同款 fail-closed 契约）
+            if (not isinstance(status, str)
+                    or status not in domain.RECEIPT_LEGAL):
+                bad.append(f"receipt {mid} v{v} 未知状态: {status!r}")
+    return bad
+
+
 def _discover_home():
     """AGORA_HOME 发现链：env → $HOME/.agora-home 指针首行 → 缺省
     ~/.agents-agora-plaza（与 agorad/main.resolve_home／agora-checkup.
@@ -241,7 +274,7 @@ def main():
     snaps = load_snapshots(os.path.join(home, "state", "journal.git"))
     if snaps is None:
         return 2
-    tasks, creds = snaps
+    tasks, creds, receipts = snaps
     bad = []
     for tid in sorted(tasks):
         bad.extend(audit_task(tid, tasks[tid]))
@@ -249,13 +282,15 @@ def main():
     states = {tid: max(sv, key=lambda s: s[0])[1].get("state")
               for tid, sv in tasks.items()}
     bad.extend(audit_credentials(creds, states))
+    bad.extend(audit_receipts(receipts))
     if bad:
         print("\n".join(bad))
         print(f"共 {len(bad)} 条违例（已体检 {len(tasks)} 任务"
-              f"＋{len(creds)} sid 凭据）")
+              f"＋{len(creds)} sid 凭据＋{len(receipts)} 回执）")
         return 1
     print(f"ok：{len(tasks)} 任务全史三性质＋delivery.commit 对账干净；"
-          f"凭据全史 {len(creds)} sid 四性质对账干净")
+          f"凭据全史 {len(creds)} sid 四性质对账干净；"
+          f"回执全史 {len(receipts)} 条两性质对账干净")
     return 0
 
 

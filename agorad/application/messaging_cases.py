@@ -5,7 +5,12 @@ F450：窗分离禁合并；record 复合写自身不开窗、须身处调用方
 break 以信号/内部循环原样保留。"""
 import dataclasses
 
-from agorad.domain import Delivery, DeliveryDecision, DeliveryPolicy
+from agorad.domain import (
+    Delivery,
+    DeliveryDecision,
+    DeliveryPolicy,
+    receipt_transition,  # Req: F464 表驱动收口
+)
 
 
 def post_record(store, record, ts, from_sid, to_sid, task_id, kind, body,
@@ -59,9 +64,9 @@ def pull_window(store, clock, sid, lineage, cursor):
             for m in out:  # 抑制 Outbox 重复注入（pending→delivered）
                 r = store.get_receipt(m.id)
                 if r is not None and r.status == "pending":
-                    store.upsert_receipt(dataclasses.replace(
-                        r, status="delivered", last_error=None,
-                        updated_ms=clock()))
+                    store.upsert_receipt(receipt_transition(  # Req: F464 表驱动收口
+                        dataclasses.replace(r, last_error=None),
+                        "delivered", now_ms=clock()))
         return out
 
 
@@ -70,10 +75,11 @@ def deliver_window(store, clock, msg, ok, error):
     with store.uow():
         r = store.get_receipt(msg.id)
         if r is not None and r.status == "inflight":
-            store.upsert_receipt(dataclasses.replace(
-                r, status="delivered" if ok else "pending",
-                last_error=None if ok else error,
-                lease_until_ms=None, updated_ms=clock()))
+            # 败路径 last_error 写新、胜路径清 None；lease 双路径均清
+            store.upsert_receipt(receipt_transition(  # Req: F464 表驱动收口
+                dataclasses.replace(r, last_error=None if ok else error,
+                                    lease_until_ms=None),
+                "delivered" if ok else "pending", now_ms=clock()))
 
 
 def expire_leases_window(store, now, force):
@@ -82,8 +88,9 @@ def expire_leases_window(store, now, force):
         for r in store.receipts_by_status("inflight"):
             if (not force and r.lease_until_ms is not None and r.lease_until_ms > now):
                 continue
-            store.upsert_receipt(dataclasses.replace(
-                r, status="pending", lease_until_ms=None, updated_ms=now))
+            store.upsert_receipt(receipt_transition(  # Req: F464 表驱动收口
+                dataclasses.replace(r, lease_until_ms=None),
+                "pending", now_ms=now))  # last_error 保留不清（败因留账）
 
 
 def flush_pop(store, digest, to_sid, task_id):
@@ -103,6 +110,6 @@ def flush_delivered(store, mids, now):
         for mid in mids:
             r = store.get_receipt(mid)
             if r is not None and r.status == "pending":
-                store.upsert_receipt(dataclasses.replace(
-                    r, status="delivered", last_error=None,
-                    updated_ms=now))
+                store.upsert_receipt(receipt_transition(  # Req: F464 表驱动收口
+                    dataclasses.replace(r, last_error=None),
+                    "delivered", now_ms=now))

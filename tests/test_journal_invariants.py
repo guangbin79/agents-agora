@@ -255,6 +255,66 @@ class TestAuditCredentials(unittest.TestCase):
                             for n in ast.walk(fn)))
 
 
+# ---- Req: F464 回执生命周期对账单测 ----
+
+
+class TestAuditReceipts(unittest.TestCase):
+    """Req: F464 — audit_receipts 纯函数两性质＋fail-closed＋正则互锁。
+    合成链 fixture（真账本禁作绿判据——真基态处置归派发方）。"""
+
+    def _rc(self, status="pending"):
+        """合成回执 data（gitstore upsert_receipt 记账 dict 同形）。"""
+        return {"status": status, "attempts": 1, "last_error": None,
+                "email_status": None, "lease_until_ms": None,
+                "updated_ms": 0}
+
+    def _chain(self, *statuses):
+        """版本号 1..N 连续的合成回执序列。"""
+        return {1: [(i, self._rc(s)) for i, s in enumerate(statuses, 1)]}
+
+    def test_three_state_chain_clean(self):  # Req: F464 三态版本链干净
+        self.assertEqual(
+            ji.audit_receipts(self._chain("pending", "inflight",
+                                          "delivered")), [])
+
+    def test_self_loop_versions_legal(self):  # Req: F464 自环 inflight→inflight 合法
+        # _lease 重租＝同态相邻版本（表内真实边；回执不立迁移对账，
+        # status 已知即放行——高频 lease/记账更新同此口径）
+        self.assertEqual(
+            ji.audit_receipts(self._chain("inflight", "inflight",
+                                          "inflight")), [])
+
+    def test_version_gap_detected(self):  # Req: F464 版本断裂
+        bad = ji.audit_receipts(
+            {1: [(1, self._rc("pending")), (3, self._rc("pending"))]})
+        self.assertEqual(len(bad), 1)
+        self.assertIn("receipt 1", bad[0])
+        self.assertIn("版本不连续", bad[0])
+
+    def test_unknown_status_flagged(self):  # Req: F464 表外状态逐行报
+        bad = ji.audit_receipts(self._chain("pending", "failed"))
+        self.assertEqual([b for b in bad if "未知状态" in b],
+                         ["receipt 1 v2 未知状态: 'failed'"])
+
+    def test_unhashable_status_no_crash(self):  # Req: F464 fail-closed 不崩
+        # list/dict/非串 status 进 dict 查表即 TypeError 崩 rc=1（F462
+        # 两轮修先例）——非 str 一律归未知状态违例；键缺席同罪（get None）
+        for weird in (["pending"], {"s": 1}, 7):
+            bad = ji.audit_receipts({1: [(1, {"status": weird})]})
+            self.assertEqual(len(bad), 1, weird)
+            self.assertIn("未知状态", bad[0])
+        bad = ji.audit_receipts({1: [(1, {})]})
+        self.assertEqual(len(bad), 1)
+        self.assertIn("未知状态", bad[0])
+
+    def test_receipt_pattern_same_string(self):  # Req: F464 正则同串互锁
+        self.assertEqual(ji._RE_RECEIPT_SNAPSHOT.pattern,
+                         gitstore._RE_RECEIPT.pattern)
+
+    def test_receipt_table_single_source(self):  # Req: F464 表单源引用
+        self.assertIs(ji.domain.RECEIPT_LEGAL, domain.RECEIPT_LEGAL)
+
+
 # ---- Req: F459 声明面单测＋互锁锚 ----
 
 _STATE_NAMES = (set(domain.TASK_LEGAL)

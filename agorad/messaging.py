@@ -44,6 +44,7 @@ from agorad.application.messaging_cases import (acquire_lease, deliver_window,  
                                                 post_record, pull_window)
 from agorad.domain import (Delivery, DeliveryPolicy,
                            DeliveryReceipt, Event, Message, epoch_ms,
+                           receipt_transition,  # Req: F464 表驱动收口
                            TERMINAL_MAIL_STATES)
 from agorad.mail import human_mail
 
@@ -188,6 +189,7 @@ class MessagingService:
             to_sid=to_sid, body=body, dedup_key=dedup_key, timer_id=timer_id)
         fresh = self._store.get_receipt(msg.id) is None
         if fresh:  # 撞键回读行必有 receipt 在案→缺席即新消息
+            # Req: F464 创建点：初始态 pending（attempts=0）∈ RECEIPT_LEGAL
             self._store.upsert_receipt(DeliveryReceipt(message_id=msg.id))
             self._store.append_event(Event(
                 seq=0, ts_ms=ts_ms, actor=from_sid, event="message_posted",
@@ -269,9 +271,9 @@ class MessagingService:
         if (r.status == "inflight" and r.lease_until_ms is not None
                 and r.lease_until_ms > now):
             return False
-        self._store.upsert_receipt(dataclasses.replace(
-            r, status="inflight", attempts=r.attempts + 1,
-            lease_until_ms=now + LEASE_MS, updated_ms=now))
+        self._store.upsert_receipt(dataclasses.replace(  # Req: F464 表驱动收口（inflight 自环＝重租真实边）
+            receipt_transition(r, "inflight", now_ms=now),
+            attempts=r.attempts + 1, lease_until_ms=now + LEASE_MS))
         return True
 
     def _deliver(self, msg, decision, path) -> bool:
