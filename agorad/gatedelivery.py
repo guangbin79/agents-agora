@@ -364,7 +364,7 @@ class GateDeliveryService(GateVerifyService):
         ＋merged 窗双通道（result→disp＋milestone→worker，v2 同款）。Req: F207
         (F63) 门尾结算后终态邮件双呼（merged＋closed——60s 窗吞门尾邻对）。"""
         now = self._now()
-        task, msgs = close_out_of_band_window(self._store, self._msg,  # Req: F451 窗体上移（merged→closed 两跳同事务＋双通道通知落账）
+        task, msgs, revoke = close_out_of_band_window(self._store, self._msg,  # Req: F451 窗体上移（merged→closed 两跳同事务＋双通道通知落账）
                                               self._autocancel_timers, tid,
                                               now)
         for m in msgs:
@@ -377,7 +377,7 @@ class GateDeliveryService(GateVerifyService):
             self._msg.mail_transition(
                 tid, "closed",
                 f"任务 {tid} 已 closed；交付物引用见 done 审计", task)
-        self._revoke(tid, task)
+        self._revoke(tid, task, revoke)
         return "merged"
 
     # ---- quick 包络（断言8：F65/F67） ----
@@ -784,7 +784,7 @@ class GateDeliveryService(GateVerifyService):
                     ahead = pub["ahead"]  # bool 非 int（B/C 册 R1 同口径）
             except Exception:
                 pass  # 投影不可得降级省略键（F54 口径）——交付不因观测面败
-        task, msgs = finish_delivered_window(self._store, self._msg,  # Req: F451 窗体上移（delivered/synced 投影＋merged→closed 全链）
+        task, msgs, revoke = finish_delivered_window(self._store, self._msg,  # Req: F451 窗体上移（delivered/synced 投影＋merged→closed 全链）
                                              self._autocancel_timers, tid,
                                              sha, base, attempt, ahead, now)
         for m in msgs:
@@ -796,7 +796,7 @@ class GateDeliveryService(GateVerifyService):
                 "聚本任务 note/task page 走 knowledge ingest", task)
             self._msg.mail_transition(
                 tid, "closed", f"任务 {tid} 已 closed；commit={sha}", task)
-        self._revoke(tid, task)
+        self._revoke(tid, task, revoke)
         return "merged"
 
     # ---- 崩溃恢复面（断言11） ----

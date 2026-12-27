@@ -70,7 +70,6 @@ from agorad.application.gateverify_cases import (  # Req: F451 窗上移
     record_artifact_window,
     reopen_window,
     review_fail_window,
-    revoke_window,
     tail_window,
 )
 from agorad.application.use_cases import append_event_now
@@ -1394,11 +1393,11 @@ class GateVerifyService:
         （落账 commit 不在目标支的假成功）归 T9b。Req: F144 closed 跳 ts=
         merged+1ms（同事务原子保持）——merged 窗通知可落 [merged, closed)。"""
         now = self._now()
-        task, msgs = land_window(self._store, self._msg,  # Req: F451 窗体上移（merged→closed 两跳同事务＋worker milestone）
+        task, msgs, revoke = land_window(self._store, self._msg,  # Req: F451 窗体上移（merged→closed 两跳同事务＋worker milestone）
                                  self._autocancel_timers, tid, now)
         for m in msgs:
             self._msg.dispatch(m.id)
-        self._revoke(tid, task)
+        self._revoke(tid, task, revoke)
         return "merged"
 
     def _tail(self, tid):
@@ -1528,14 +1527,11 @@ class GateVerifyService:
             except Exception:
                 pass  # 审计面尽力而为（F54 同口径：观测面病不断门尾）
 
-    def _revoke(self, tid, task):
-        """终局撤牌（DB 行＋secret 文件）＋env 回收（败留痕不断终局）。
+    def _revoke(self, tid, task, revoke=None):
+        """终局撤牌：DB 行已随终态写同事务撤（Req: F463 崩窗消除——窗体
+        回传 revoke），此处只做 secret 文件清理＋env 回收（败留痕不断终局）。
         Req: F152——双键清理（本尊＋per-dispatch 既录键位），与
         tasksvc._settle_cancel 同款。"""
-        revoke = None
-        if task.worker_sid:
-            revoke = revoke_window(self._store,
-                                   task)  # Req: F451 窗体上移
         self._remove_credential_file(
             tid, revoke.token if revoke is not None else None)
         self._reclaim_env(tid, task.env_dir, "gateverify:revoke")  # Req: ag-0e6ca3

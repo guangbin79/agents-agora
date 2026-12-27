@@ -772,6 +772,24 @@ class TestCrashWindow(_Base):  # 断言9
         # （wait/acquire/release）新增，迁移/门体事件零重复
         self.assertEqual(len(self.events(tid)), n_events + 3)
 
+    def test_land_window_revoke_same_uow_as_closed(self):
+        # Req: F463 撤牌与终态写同事务（崩窗消除）：单 tx 同时含 upsert_task
+        # （closed 终态）与 delete_credential（worker）——base 两操作分属
+        # 两 tx（提交后才 _revoke）必红
+        tid = self.seed("ag-w6")
+        self.gitx.contained.add((C, BRANCH))  # 权威已含交付（崩溃残留形态）
+        self.home.write_credential(tid, "tok")
+        with self.storage.uow():
+            self.storage.put_credential(Credential(
+                sid=WORKER, token="tok", task_id=tid))
+        self.assertEqual(self.gate.run(tid), "merged")
+        self.assertIsNone(self.storage.get_credential(WORKER))
+        txs = harness.GitJournalObserver(self.home.state).txs()
+        self.assertTrue(any(
+            {("upsert_task", tid), ("delete_credential", WORKER)} <= {
+                (o["op"], o["id"]) for o in tx["operations"]}
+            for tx in txs.values()), "撤牌须与 closed 终态写同事务")
+
     def test_cancel_queued_in_gate_settles_at_tail(self):
         tid = self.seed("ag-w2")
         self.runner = RunnerStub(storage=self.storage, before=lambda r: (

@@ -39,7 +39,7 @@ def recovery_patch_window(store, tid, now):
 
 
 def close_out_of_band_window(store, msg, autocancel_timers, tid, now):
-    """review-only 直接收口窗体：merged（note=out_of_band 零合入留痕）→ closed 两跳同事务＋撤牌回收口径对齐 _land＋merged 窗双通道。回 (task, msgs)——dispatch/终态邮件双呼归调用方（提交后）。"""
+    """review-only 直接收口窗体：merged（note=out_of_band 零合入留痕）→ closed 两跳同事务＋worker 撤牌同事务（Req: F463 崩窗消除）＋merged 窗双通道。回 (task, msgs, revoke)——dispatch/终态邮件双呼归调用方（提交后）。"""
     with store.uow():
         fresh = store.get_task(tid)
         task = task_transition(fresh, "merged", now_ms=now)
@@ -68,7 +68,11 @@ def close_out_of_band_window(store, msg, autocancel_timers, tid, now):
                     task_id=tid, kind=kind, body=text,
                     dedup_key=f"transition:{tid}:{kind}:{ts_ms}"
                     if kind != "milestone" else None)[0])
-    return task, msgs
+        revoke = None  # Req: F463 撤牌与终态写同事务（崩窗消除）
+        if task.worker_sid:  # 先 get 留 token 文本（F152 双键清理用）
+            revoke = store.get_credential(task.worker_sid)
+            store.delete_credential(task.worker_sid)
+    return task, msgs, revoke
 
 
 def rebased_window(store, tid, r, e0, now):
@@ -160,7 +164,7 @@ def delivery_fail_window(store, msg, tid, attempt, error, note,
 
 def finish_delivered_window(store, msg, autocancel_timers, tid, sha, base,
                             attempt, ahead, now):
-    """managed 终局窗体：投影 delivered/synced＋merged→closed 全链同事务 ＋autocancel＋审计行＋三通道通知。回 (task, msgs)——dispatch/终态邮件 双呼/撤牌回收归调用方（提交后）。"""
+    """managed 终局窗体：投影 delivered/synced＋merged→closed 全链同事务 ＋autocancel＋审计行＋三通道通知＋worker 撤牌同事务（Req: F463 崩窗 消除）。回 (task, msgs, revoke)——dispatch/终态邮件双呼归调用方（提交后）。"""
     with store.uow():
         fresh = store.get_task(tid)
         nd = dataclasses.replace(
@@ -204,7 +208,11 @@ def finish_delivered_window(store, msg, autocancel_timers, tid, sha, base,
                     # Req: F144 键掺 kind＋时点：merged/closed 双 result 不
                     # 撞键（撞键回读原行＝closed 通知被吞——覆盖矩阵破口）
                     dedup_key=f"transition:{tid}:{kind}:{ts_ms}")[0])
-    return task, msgs
+        revoke = None  # Req: F463 撤牌与终态写同事务（崩窗消除）
+        if task.worker_sid:  # 先 get 留 token 文本（F152 双键清理用）
+            revoke = store.get_credential(task.worker_sid)
+            store.delete_credential(task.worker_sid)
+    return task, msgs, revoke
 
 
 def recover_failed_window(store, tid, now):

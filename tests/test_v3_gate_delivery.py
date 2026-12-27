@@ -412,6 +412,22 @@ class TestManagedGreen(_Base):  # 断言1/2/4
         self.assertFalse(stg.exists())  # staging 键位随撤牌同清
         self.assertFalse(self.home.credentials.joinpath(f"{tid}.token").exists())
 
+    def test_finish_delivered_revoke_same_uow_as_closed(self):
+        # Req: F463 撤牌与终态写同事务（崩窗消除）：单 tx 同时含 upsert_task
+        # （closed 终态）与 delete_credential（worker）——base 两操作分属
+        # 两 tx（提交后才 _revoke）必红
+        tid = self.seed("ag-m2c")
+        self.put_credential(tid)
+        self.green_script()
+        self.set_anchor(tid)
+        self.assertEqual(self.gate.run(tid), "merged")
+        self.assertIsNone(self.storage.get_credential(WORKER))
+        txs = harness.GitJournalObserver(self.home.state).txs()
+        self.assertTrue(any(
+            {("upsert_task", tid), ("delete_credential", WORKER)} <= {
+                (o["op"], o["id"]) for o in tx["operations"]}
+            for tx in txs.values()), "撤牌须与 closed 终态写同事务")
+
     def test_integration_red_keeps_quality_reopened(self):
         tid = self.seed("ag-m3")
         self.runner.script = [(1, ""), (0, ""), (1, "INT-FAIL")]
@@ -934,6 +950,24 @@ class TestOutOfBand(_Base):  # 断言7
         self.seed("ag-o5-kid", state="dispatched", dispatcher_sid=WORKER)
         self.assertEqual(self.gate.accept_done(tid, WORKER, "ref").code,
                          "children")
+
+    def test_out_of_band_close_revoke_same_uow_as_closed(self):
+        # Req: F463 撤牌与终态写同事务（崩窗消除）：单 tx 同时含 upsert_task
+        # （closed 终态）与 delete_credential（worker）——base 两操作分属
+        # 两 tx（提交后才 _revoke）必红
+        tid = self.seed_oob("ag-o6")
+        self.put_credential(tid)
+        self.set_anchor(tid, head=None)  # 无锚要求
+        self.assertEqual(self.gate.accept_done(tid, WORKER,
+                                               "docs/r.md"), "accepted")
+        self.runner.script = [(1, "base"), (0, "env")]
+        self.assertEqual(self.gate.run(tid), "merged")
+        self.assertIsNone(self.storage.get_credential(WORKER))
+        txs = harness.GitJournalObserver(self.home.state).txs()
+        self.assertTrue(any(
+            {("upsert_task", tid), ("delete_credential", WORKER)} <= {
+                (o["op"], o["id"]) for o in tx["operations"]}
+            for tx in txs.values()), "撤牌须与 closed 终态写同事务")
 
 
 class TestQuickEnvelope(_Base):  # 断言8

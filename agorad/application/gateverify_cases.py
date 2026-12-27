@@ -238,7 +238,7 @@ def conflict_window(store, msg, tid, before, now):
 
 
 def land_window(store, msg, autocancel_timers, tid, now):
-    """崩溃残留收口窗体（上篇唯一成功出口）：merged→closed 两跳同事务 （tasksvc._deliver_ok 同款）＋autocancel＋merged/closed 审计＋dispatcher 双通道＋worker milestone（F212 legacy 行窗内补齐）。回 (task, msgs)。"""
+    """崩溃残留收口窗体（上篇唯一成功出口）：merged→closed 两跳同事务 （tasksvc._deliver_ok 同款）＋autocancel＋merged/closed 审计＋dispatcher 双通道＋worker milestone（F212 legacy 行窗内补齐）＋worker 撤牌同事务 （Req: F463 崩窗消除）。回 (task, msgs, revoke)。"""
     with store.uow():
         fresh = store.get_task(tid)
         task = task_transition(fresh, "merged", now_ms=now)
@@ -273,7 +273,11 @@ def land_window(store, msg, autocancel_timers, tid, now):
                 task_id=tid, kind="milestone",
                 body=f"merged @{(task.commit or '')[:7]}"
                      "——环境已回收")[0])
-    return task, msgs
+        revoke = None  # Req: F463 撤牌与终态写同事务（崩窗消除）
+        if task.worker_sid:  # 先 get 留 token 文本（F152 双键清理用）
+            revoke = store.get_credential(task.worker_sid)
+            store.delete_credential(task.worker_sid)
+    return task, msgs, revoke
 
 
 def tail_window(store, msg, autocancel_timers, tid, now):
@@ -313,6 +317,7 @@ def tail_window(store, msg, autocancel_timers, tid, now):
                     body=f"task {tid} cancelled at gate tail",
                     dedup_key=f"transition:{tid}:cancelled:{now}")[0])
         elif task.state == "merged":
+            # Req: F463 注记：v4 不可达支（merged 不入门尾）——撤牌同事务化不涉及
             task = task_transition(task, "closed", now_ms=now)
             autocancel_timers(tid, "closed", now)  # Req: F145
             store.append_event(Event(
@@ -366,9 +371,4 @@ def quality_fail_window(store, msg, tid, to, body, reason, now):
     return out
 
 
-def revoke_window(store, task):
-    """撤牌窗体（tasksvc._settle_cancel 同款）：先取牌文本再删行（Req: F152 双键清理用）。回 revoke。"""
-    with store.uow():
-        revoke = store.get_credential(task.worker_sid)
-        store.delete_credential(task.worker_sid)
-    return revoke
+
