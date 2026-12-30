@@ -42,7 +42,7 @@ agora-task-create-example
 
 ## Roles & credentials
 
-- **Role-separated credentials.** root / dispatcher / worker session tokens; workers can cancel only the subtasks they created themselves, can never register verify, never manage parents or other tasks, and cannot read the board through the tool surface (direct `$AGORA_HOME/view/` reads are not gated — see the README's Safety Model).
+- **Role-separated credentials.** root / dispatcher / worker session tokens; workers can cancel only the subtasks they created themselves, can never register verify, never manage parents or other tasks; board: own-task detail only (task must equal the credential's task_id) — other board read faces remain denied for workers (direct `$AGORA_HOME/view/` reads are not gated — see the README's Safety Model).
 - **Root token is daemon-bound (F199).** Issuance targets the daemon identity (`sid="root"`), never a client session sid, and root calls carrying `X-Agora-Sid` never rebind the token: the header only serves as the per-call attribution identity (task attribution records the real caller sid, chain edges judge by the recorded value) and triggers renumber healing; there is no live-session binding surface and no startup migration.
 
 ## Trust model — a single-machine kernel

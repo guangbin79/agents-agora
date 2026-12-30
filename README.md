@@ -167,7 +167,7 @@ Deployment note: the plugin and service payloads are copies — after upgrading 
 - **Enforced isolation** — plugin-level gate blocks git-repo writes without task credentials; workers can't touch your main checkout
 - **Cross-repo and nested orchestration** — `after:` dependency chains; workers create and manage their own subtasks, with hard nesting/concurrency limits ([details](docs/delivery-semantics.md))
 - **Controlled waiting on running tasks** — `task_wait` registers a controlled wait on an already-running task, with health stall-judgment suspended while waiting ([details](docs/delivery-semantics.md))
-- **Role-separated credentials** — root / dispatcher / worker tokens; workers cancel only their own subtasks, never register verify, and can't read the board via tools (direct view reads are not gated — see Safety Model)
+- **Role-separated credentials** — root / dispatcher / worker tokens; workers cancel only their own subtasks, never register verify; board: own-task detail only (task must equal the credential's task_id), other board read faces remain denied for workers (direct view reads are not gated — see Safety Model)
 - **Root token is daemon-bound** — issuance targets the daemon identity, never a client session; root calls carrying `X-Agora-Sid` never rebind the token ([details](docs/verify-gate.md))
 - **Crash recovery** — `kill -9` the service at any moment; append-only state + worker re-injection with the same credentials on restart
 - **Real-time accountability** — escalation pings to the main session, append-only git-journal audit for every state change, health patrol for dead dispatchers

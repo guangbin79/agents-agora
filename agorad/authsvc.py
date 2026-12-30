@@ -169,6 +169,15 @@ class AuthService:
         """按 sid 查牌文本（只读面）；无牌 None。"""
         return next((c.token for c in self._creds if c.sid == sid), None)
 
+    def task_for(self, sid):
+        """按 sid 查牌面签发任务（只读面；worker 牌非空，其余 None）。
+
+        pre: isinstance(sid, str)
+        post: (__return__ is None) == (not any(c.sid == sid for c in self._creds))
+        post: __return__ is None or any(c.sid == sid and c.task_id == __return__ for c in self._creds)
+        """
+        return next((c.task_id for c in self._creds if c.sid == sid), None)
+
     def same_lineage(self, current_sid, historical_sid) -> bool:
         """F16：current_sid 现持牌的血统集含 historical_sid（换号链边连续）。"""
         return any(c.sid == current_sid and historical_sid in c.lineage

@@ -92,6 +92,10 @@ _RETIRED_TOOLS = {"reverify": "task_reverify", "post": "message_post",
 _TASK_TOOLS = frozenset(("task_dispatch", "task_cancel", "task_update",
                          "task_wait", "task_reverify", "task_deliver"))
 
+# ag-6b34605c worker 看板读面：403 指路共用集（本单明细特例仅 board——
+# 见 _dispatch；own 判据唯一真源＝牌面 task_id，authsvc.task_for）
+_BOARD_READ_FACES = frozenset(("board", "staff_board", "marks"))
+
 # Req: F219 wiki_write 前缀守卫拒因（词法快径＋resolve 后落点同判双位复用）
 _WIKI_PREFIX_DENY = ("wiki/ 前缀拒写（path 以 wiki 根为基，"
                      "勿带 wiki/ 前缀，带前缀会双层嵌套）")
@@ -287,7 +291,10 @@ class _V3Handler(BaseHTTPRequestHandler):
                                         {"task": tid})
             if name in _TASK_TOOLS:  # Req: F260 换号愈合公共前置（六任务工具）
                 row = self._heal_dispatcher(sid, role, row)
-            if not stack.auth.may(role, name, task_exists=row is not None):
+            if (role == "worker" and name == "board" and tid is not None
+                    and tid == stack.auth.task_for(sid)):
+                pass  # ag-6b34605c 本单明细放行（own＝牌面 task_id）
+            elif not stack.auth.may(role, name, task_exists=row is not None):
                 self._deny(sid, role, name, tid)
             stack.health.touch(sid)
             if (row is not None and row.worker_sid == sid
@@ -932,7 +939,12 @@ class _V3Handler(BaseHTTPRequestHandler):
         append_event_now(self.stack.repo, self.stack.clock, sid,
                          "auth_denied", tid,
                          {"tool": tool, "note": f"role={role}"})
-        raise ContractError("forbidden", f"{tool} 拒绝（role={role}）")
+        msg = f"{tool} 拒绝（role={role}）"
+        if role == "worker" and tool in _BOARD_READ_FACES:
+            # ag-6b34605c 指路：worker 被拒即知改道，不再连环换面重撞
+            msg += (f"——本单明细 board(task={self.stack.auth.task_for(sid)})"
+                    "；同仓在飞 repo_board；全量直读 $AGORA_HOME/view/tasks/")
+        raise ContractError("forbidden", msg)
 
     def _wiki_rel(self, rel):
         """规范化后的 (绝对落点, wiki 内相对路径)：越根（含绝对路径覆盖/
