@@ -170,7 +170,7 @@ mkdir -p .review-loop && printf '%s\n' "$sha" > .review-loop/.last-reviewed
 - **root 牌只属 daemon 身份**——签发目标恒为 daemon 身份，永不落到客户端会话；root 牌携 `X-Agora-Sid` 的调用零改绑（[细节](docs/verify-gate.md)）
 - **崩溃恢复**——任意时刻 `kill -9`；只追加状态＋worker 重启后凭原凭据重注入续跑
 - **实时问责**——失控实时拍主会话；每次状态变更落只追加 git journal 审计；健康巡检兜底 dispatcher 死亡
-- **同仓 peer 协同**——repo_board：同仓在飞任务摘要＋类型化留言（认领/此路不通/确认）＋认领撞车回执（[细节](docs/delivery-semantics.md)）
+- **同仓 peer 协同**——repo_board：同仓在飞任务摘要＋类型化留言（认领/此路不通/确认）＋认领撞车回执——作者任务已冻结终态的认领/确认留言读面隐藏（此路不通与 note 保留，F466）（[细节](docs/delivery-semantics.md)）
 - **兼容 PR 工作流**——`task_create(delivery.target_branch="feature/x")` 合并进特性分支而非 main
 - **req 编号服务端发放**——`task_create(execution.req_id="F34")` 登记发放并查重；生成索引由验证门服务端 regen（[细节](docs/delivery-semantics.md)）
 - **quick 微任务车道退役**——`task_create(execution.quick=true)` 建单即拒：同类小改合并成一张单走正规派发（[退役判据](docs/configuration.md)）

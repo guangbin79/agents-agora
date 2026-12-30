@@ -414,12 +414,25 @@ class PeerBoard:
                      or _repo_key(r.get("repo") or "") == repo)]
         shown = (pool if tag is None
                  else [m for m in pool if (m.get("tag") or "note") == tag])
+        # Req: F466 读面终局过滤单点（tag=None/claim/fact 各路径同口径）：
+        # 作者任务已冻结终态的 claim/fact 从 messages 隐藏（先滤后切——
+        # 防终局行占坑挤掉在飞留言）；fail（F173 durable 证伪知识）与
+        # note（F22 数据保留）保留；作者缺行照 _row is_stale 语义照显不藏。
+        shown = [m for m in shown if not self._hidden(tasks_map, m)]
         msgs = [self._row(tasks_map, m, now)
                 for m in reversed(shown[-_PEER_READ_N:])]
         fails = [self._row(tasks_map, m, now) for m in reversed(
             [m for m in pool if (m.get("tag") or "note") == "fail"]
             [-_PEER_FAIL_N:])]
         return {"repo": repo, "tasks": rows, "messages": msgs, "fails": fails}
+
+    def _hidden(self, tasks_map, m):
+        """Req: F466 终局读面隐藏判定：作者任务 ∈ _TERMINAL 且条目为
+        claim/fact（note/fail 保留）；作者不在 tasks_map＝照 _row 现行
+        is_stale 语义照显不藏（blocked ∉ _TERMINAL 同理可见）。"""
+        author = tasks_map.get(m.get("task"))
+        return (author is not None and author.state in self._TERMINAL
+                and (m.get("tag") or "note") in ("claim", "fact"))
 
     def _row(self, tasks_map, m, now):
         """留言投影（messages/fails 同构）：Req: F173 加 tag＋claim 的

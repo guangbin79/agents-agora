@@ -171,7 +171,7 @@ Deployment note: the plugin and service payloads are copies — after upgrading 
 - **Root token is daemon-bound** — issuance targets the daemon identity, never a client session; root calls carrying `X-Agora-Sid` never rebind the token ([details](docs/verify-gate.md))
 - **Crash recovery** — `kill -9` the service at any moment; append-only state + worker re-injection with the same credentials on restart
 - **Real-time accountability** — escalation pings to the main session, append-only git-journal audit for every state change, health patrol for dead dispatchers
-- **Same-repo peer coordination** — `repo_board` exposes in-flight tasks plus typed peer notes (claim / dead-end / confirm) with claim-collision receipts ([details](docs/delivery-semantics.md))
+- **Same-repo peer coordination** — `repo_board` exposes in-flight tasks plus typed peer notes (claim / dead-end / confirm) with claim-collision receipts — notes are hidden from the read face once their author task reaches a frozen terminal state (fail dead-end notes retained, F466) ([details](docs/delivery-semantics.md))
 - **PR-workflow friendly** — `task_create(delivery.target_branch="feature/x")` merges into a feature branch instead of main
 - **Server-side req numbering** — `task_create(execution.req_id="F34")` registers and de-duplicates feature numbers; the index is regenerated server-side by the verify gate ([details](docs/delivery-semantics.md))
 - **Quick micro-tasks retired** — `task_create(execution.quick=true)` is rejected at creation; merge same-kind small changes into one ordinary dispatched task instead ([rationale](docs/configuration.md))
