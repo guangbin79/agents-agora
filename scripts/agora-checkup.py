@@ -57,10 +57,50 @@ class Paths:
         self.log = os.path.join(agora_home, "checkup.log")
         self.view = os.path.join(agora_home, "view/tasks")
         self.defects = os.path.join(agora_home, "ops/defects.md")
+        self.journal = os.path.join(agora_home, "state/journal.git")
 
 
-def run_checks(p, now=None):
-    """五项只读体检（服务探活/在飞僵态/done 滞留/journal 体量/部署漂移），返回问题列表。"""
+DENY_EVENTS = ("auth_denied", "dispatch_rejected", "dispatch_rejected_verify_missing")
+
+
+def deny_stats(p, stats):
+    """journal 拒单分类统计（只读）：deny 总数/leaf 叶子撞限/overreach worker 越权按 tool 入 stats。
+    口径：auth_denied 含 enforce 403 等非派发拒，刻意排除 dispatch_rejected_verify_nondiscriminating（F305）；
+    叶子撞限只计 detail.note 以「叶子层」开头的事件（worker 建单面，tasksvc 建单闸；dispatch 面的
+    "chain_depth>=" 拒不计入，两类无「或」逻辑，每事件至多计一次）。git 失败/仓库缺失/解析异常一律
+    零值不崩（与 sh() 容错契约同形）。"""
+    if stats is None:
+        return
+    r = sh(["git", "-C", p.journal, "ls-tree", "-r", "HEAD:objects/events"])
+    if r.returncode != 0:
+        return
+    shas = [f.split()[2] for f in r.stdout.splitlines() if len(f.split()) >= 3]
+    if not shas:
+        return
+    r = sh(["git", "-C", p.journal, "cat-file", "--batch"], input="\n".join(shas) + "\n")
+    for line in r.stdout.splitlines():
+        if not line.startswith("{"):
+            continue
+        try:
+            d = json.loads(line).get("data") or {}
+        except ValueError:
+            continue
+        det = d.get("detail") if isinstance(d.get("detail"), dict) else {}
+        note = str(det.get("note", ""))
+        if d.get("event") in DENY_EVENTS:
+            stats["deny"] = stats.get("deny", 0) + 1
+        if note.startswith("role=worker"):
+            ov = stats.setdefault("overreach", {})
+            tool = str(det.get("tool") or "?")
+            ov[tool] = ov.get(tool, 0) + 1
+        if note.startswith("叶子层"):
+            stats["leaf"] = stats.get("leaf", 0) + 1
+    # shortcut: 每小时全量 cat-file，journal <1G 前可接受，超膨胀线重访
+
+
+def run_checks(p, now=None, *, stats=None):
+    """五项只读体检（服务探活/在飞僵态/done 滞留/journal 体量/部署漂移），返回问题列表；
+    stats 非空时顺带收集运营统计（chain_depth 分布＋journal 拒单分类）。"""
     now = time.time() if now is None else now
     problems = []
 
@@ -76,6 +116,12 @@ def run_checks(p, now=None):
                 d = json.load(fh)
         except (OSError, ValueError):
             continue
+        if stats is not None:  # 运营统计顺带收集：chain_depth 分布（None 计入 none 桶）
+            stats["tasks"] = stats.get("tasks", 0) + 1
+            depth = d.get("chain_depth")
+            dist = stats.setdefault("depth", {})
+            key = depth if isinstance(depth, int) else "none"
+            dist[key] = dist.get(key, 0) + 1
         tid, st = d.get("id", "?"), d.get("state")
         age = now - (d.get("updated_ms") or 0) / 1000  # 显式 null 与缺失同归 0（view 渲染可携 null）
         if st in ("running", "dispatched") and age > FLY_STALE_S:
@@ -92,6 +138,12 @@ def run_checks(p, now=None):
     if r.returncode == 0 and int(r.stdout.split()[0]) > JOURNAL_MAX_BYTES:
         problems.append(f"journal 膨胀：journal.git > 1G——手工 gc：git -C {p.home}/state/journal.git gc --quiet"
                         f"\n  当前 {int(r.stdout.split()[0]) >> 20}M")
+
+    # 拒单/叶子撞限统计（pkg 模式照常收集：部署漂移早退 return 之前）
+    deny_stats(p, stats)
+    if stats is not None and stats.get("leaf"):
+        problems.append("叶子禁派撞限：worker 子任务建单被拒（嵌套达上限）——拆单或上收编排"
+                        f"\n  累计 {stats['leaf']} 次（历史累计口径，触发后每小时持续在案，与 done 滞留恒红同语义）")
 
     # 5) 部署漂移（拷贝部署 ≠ 引用：git pull 不重跑 install.sh 不生效）
     if not os.path.isdir(p.src):  # pkg 模式/仓不在缺省位：无漂移源可比，整项跳过（评审环 OCR-2）
@@ -113,9 +165,20 @@ def run_checks(p, now=None):
     return problems
 
 
-def append_log(p, problems, now):
+def append_log(p, problems, now, *, stats=None):
     line = time.strftime("%m-%d %H:%M", time.localtime(now)) + (
         " ok" if not problems else f" 异常x{len(problems)}")
+    if stats is not None:  # 统计行列 0 起头（非空格前缀：collect_weekly 不当异常细节行汇总）
+        depth = stats.get("depth") or {}
+        keys = sorted(k for k in depth if isinstance(k, int))
+        if "none" in depth:
+            keys.append("none")
+        line += (f"\n统计 tasks={stats.get('tasks', 0)}"
+                 f" depth={'|'.join(f'{k}:{depth[k]}' for k in keys) or '-'}"
+                 f" 拒单={stats.get('deny', 0)} 叶子撞限={stats.get('leaf', 0)}")
+        over = stats.get("overreach") or {}
+        if over:  # 越权空省略该段
+            line += " worker越权=" + ",".join(f"{k}:{over[k]}" for k in sorted(over))
     try:  # 坏指针/盘满不崩（与 capture_defects 同容错契约）
         with open(p.log, "a", encoding="utf-8") as fh:
             fh.write(line + "\n")
@@ -168,8 +231,9 @@ def notify(p, subj, body):
 
 def run_hourly(p, now=None):
     now = time.time() if now is None else now
-    problems = run_checks(p, now)
-    append_log(p, problems, now)
+    stats = {"tasks": 0, "depth": {}, "deny": 0, "leaf": 0, "overreach": {}}
+    problems = run_checks(p, now, stats=stats)
+    append_log(p, problems, now, stats=stats)
     capture_defects(p, problems, now)
     if problems:
         subj = f"agora 体检异常 x{len(problems)}"

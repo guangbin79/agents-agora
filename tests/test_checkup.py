@@ -5,6 +5,7 @@
 """
 import importlib.util
 import os
+import subprocess
 import tempfile
 import unittest
 from datetime import datetime
@@ -267,6 +268,87 @@ class HourlySmokeTest(unittest.TestCase):
             rows = [ln for ln in (home / "ops" / "defects.md").read_text(encoding="utf-8").splitlines()
                     if ln.startswith("- ")]
             self.assertEqual(len(rows), 1, rows)
+
+
+class StatsTest(unittest.TestCase):
+    """交付①运营统计面（stub ck.sh，不触真机 plaza）：depth 分布回填＋journal 拒单分类＋统计行。"""
+
+    def test_depth_distribution_collected(self):
+        # ①view fixture chain_depth 1/2 各一：stats 回填 {1:1, 2:1}；无值入 none 桶
+        with tempfile.TemporaryDirectory(dir="/tmp/opencode") as tmp:
+            home = _fixture_home(tmp)
+            view = home / "view" / "tasks"
+            view.mkdir(parents=True)
+            rows = (f'{{"id":"ag-t1","state":"done","chain_depth":1,"updated_ms":{NOW}}}\n',
+                    f'{{"id":"ag-t2","state":"done","chain_depth":2,"updated_ms":{NOW}}}\n',
+                    f'{{"id":"ag-t3","state":"done","updated_ms":{NOW}}}\n')
+            for i, row in enumerate(rows):
+                (view / f"t{i}.json").write_text(row, encoding="utf-8")
+
+            class R:
+                returncode, stdout, stderr = 0, "0", ""
+            real_sh = ck.sh
+            ck.sh = lambda args, **kw: R()
+            try:
+                stats = {}
+                ck.run_checks(ck.Paths(str(home), user_home=tmp), now=NOW, stats=stats)
+            finally:
+                ck.sh = real_sh
+            self.assertEqual(stats["tasks"], 3)
+            self.assertEqual(stats["depth"], {1: 1, 2: 1, "none": 1})
+
+    def test_leaf_deny_event_hits_problem(self):
+        # ②journal 叶子层拒单事件（ls-tree/cat-file stub 注入）→problems 命中「叶子禁派撞限」
+        # 且首行不含数字（capture_defects 首行去重稳定，OCR-6 口径）
+        with tempfile.TemporaryDirectory(dir="/tmp/opencode") as tmp:
+            home = _fixture_home(tmp)
+            p = ck.Paths(str(home), user_home=tmp)
+            blob = ('93b82ac28b4915faf09cf7f3dadc87f729c41cf5 blob 168\n'
+                    '{"data": {"actor": "w", "detail": {"note": "叶子层无嵌套派发权——父任务链深 1",'
+                    ' "tool": "tasksvc"}, "event": "auth_denied", "task": null, "ts_ms": 1},'
+                    ' "epoch": 1}\n')
+
+            def fake_sh(args, **kw):
+                if "ls-tree" in args:
+                    return subprocess.CompletedProcess(
+                        args, 0, "100644 blob 93b82ac28b4915faf09cf7f3dadc87f729c41cf5\t00/01/e.json\n", "")
+                if "cat-file" in args:
+                    return subprocess.CompletedProcess(args, 0, blob, "")
+                return subprocess.CompletedProcess(args, 0, "0", "")
+
+            real_sh = ck.sh
+            ck.sh = fake_sh
+            try:
+                s1 = {}
+                ck.deny_stats(p, s1)  # helper 直触（断言清单④）
+                s2 = {}
+                problems = ck.run_checks(p, now=NOW, stats=s2)
+            finally:
+                ck.sh = real_sh
+            self.assertEqual(s1, {"deny": 1, "leaf": 1})
+            self.assertEqual(s2, {"deny": 1, "leaf": 1})
+            hit = [q for q in problems if q.splitlines()[0].startswith("叶子禁派撞限")]
+            self.assertEqual(len(hit), 1, problems)
+            self.assertFalse(any(ch.isdigit() for ch in hit[0].splitlines()[0]), hit[0])
+            self.assertIn("累计 1 次", hit[0])
+
+    def test_hourly_log_carries_stats_line(self):
+        # ③run_hourly 全绿 stub→log 出现「统计 」行；列 0 起头（非空格前缀）不入周报异常细节
+        with tempfile.TemporaryDirectory(dir="/tmp/opencode") as tmp:
+            home = _fixture_home(tmp)
+            p = ck.Paths(str(home), user_home=tmp)
+
+            class R:
+                returncode, stdout, stderr = 0, "0", ""
+            real_sh = ck.sh
+            ck.sh = lambda args, **kw: R()
+            try:
+                ck.run_hourly(p, now=NOW)
+            finally:
+                ck.sh = real_sh
+            log = (home / "checkup.log").read_text(encoding="utf-8")
+            self.assertIn("\n统计 tasks=0 depth=- 拒单=0 叶子撞限=0\n", log)
+            self.assertEqual(ck.collect_weekly(p, now=NOW)[0], [])  # 统计行不算异常
 
 
 if __name__ == "__main__":
