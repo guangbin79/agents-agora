@@ -85,6 +85,7 @@ class AuthRepo(typing.Protocol):
     def get_credential(self, sid) -> Credential | None: ...
     def put_credential(self, cred: Credential): ...
     def delete_credential(self, sid) -> bool: ...
+    def credentials_dangling(self) -> dict: ...  # Req: F465 缺席牌行投影
     def get_task(self, tid) -> Task | None: ...
     def tasks_all(self) -> list[Task]: ...
     def upsert_task(self, t: Task): ...
@@ -272,6 +273,7 @@ class AuthService:
                 p.unlink(missing_ok=True)
                 n += 1
         n += self._sweep_session_creds()  # Req: F298 超龄会话牌回收
+        n += self._sweep_dangling_creds()  # Req: F465 缺席牌回收
         return n
 
     def _sweep_session_creds(self) -> int:
@@ -304,6 +306,36 @@ class AuthService:
         except Exception as e:
             # Req: F300 审计写入失败不中止启动（删除已提交生效）；stderr 留痕
             print(f"agorad-v3 sweep session_cred_revoked audit write failed: {e}",
+                  file=sys.stderr, flush=True)
+        self._reload()
+        return dead
+
+    def _sweep_dangling_creds(self) -> int:
+        """Req: F465 缺席牌回收：registered row 的 secret 文件缺席（重放期
+        CredentialSecretAbsentError 隐形登记）——牌值随机不可重建，回收是
+        唯一可能结局；不回收＝启动水合与 sweep 互锁死锁（sweep 在 daemon
+        内，daemon 起不来 sweep 永不跑）。删账本行（tombstone）；文件本缺
+        席，unlink 幂等。审计同 F298 只记条数；单项失败留判下轮。"""
+        dead = 0
+        for sid in sorted(self._store.credentials_dangling()):
+            if sid == ROOT_SID:
+                continue  # root 身份锚不回收（重放已 fail-closed，护栏防同族误用）
+            try:
+                if sweep_revoke_window(  # Req: F451 窗体上移（unlink 窗内原位）
+                        self._store, sid,
+                        pathlib.Path(self._home) / "credentials"
+                        / f"{sid}.token"):
+                    dead += 1  # uow 已提交才计数（半吊子不进审计）
+            except Exception:
+                pass  # 删除失败不阻断清扫（该牌留判下轮）
+        if not dead:
+            return 0
+        try:
+            append_event_now(self._store, self._now, ROOT_SID,
+                             EV_SESSION_CRED_REVOKED, None,
+                             {"dangling": dead})
+        except Exception as e:
+            print(f"agorad-v3 sweep dangling_cred_revoked audit write failed: {e}",
                   file=sys.stderr, flush=True)
         self._reload()
         return dead

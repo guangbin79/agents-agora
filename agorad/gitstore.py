@@ -141,8 +141,14 @@ class JournalCorruptionError(StorageError):
 
 
 class CredentialSecretError(StorageError):
-    """活牌外部 secret 文件缺席/牌值不符（Req: F151）——fail-closed，
-    不静默空牌。"""
+    """活牌外部 secret 牌值不符/文件不可解析（Req: F151）——fail-closed，
+    不静默空牌（反篡改面；摘要不符仍走本类）。"""
+
+
+class CredentialSecretAbsentError(CredentialSecretError):
+    """secret 文件 ENOENT 缺席（Req: F465）——牌值随机不可重建，缺席的
+    唯一可能结局是回收；重放期隐形＋登记 dangling 供启动 sweep 回收，
+    不砖 daemon（摘要不符仍走父类 fail-closed，反篡改面不变）。"""
 
 
 def check_verb(verb):
@@ -392,7 +398,7 @@ def _empty_state():
     return {"head": None, "tasks": {}, "messages": {}, "receipts": {},
             "cursors": {}, "credentials": {}, "events": {}, "txs": {},
             "dedup": {}, "timers": {}, "timer_ents": {}, "cred_reg": {},
-            "artifacts": {}, "approvals": {}}
+            "dangling_creds": {}, "artifacts": {}, "approvals": {}}
 
 
 class GitStore:
@@ -800,17 +806,32 @@ class GitStore:
         # Req: F151——最新版本定 live/tombstone；活牌读外部 secret 文件水合
         # 并验摘要（缺/不符 CredentialSecretError fail-closed，不静默空牌）
         cred_reg = {}
+        dangling = {}
         for sid, (v, reg) in creds.items():
             if reg is None:
                 continue  # tombstone 最新版＝牌缺席（历史版本仍在树可审计）
-            creds[sid] = (v, self._hydrate(sid, reg))
-            cred_reg[sid] = reg
+            try:
+                creds[sid] = (v, self._hydrate(sid, reg))
+                cred_reg[sid] = reg
+            except CredentialSecretAbsentError:
+                if sid == "root":
+                    raise  # root＝daemon 身份锚：缺席维持 F151 fail-closed
+                    # （identity > availability；rotate_root 有恢复面；
+                    # cutover 完整性门赖此检出坏 home——非 root 才容忍）
+                # Req: F465——缺席≠篡改：file 丢了牌也回不来，fail-closed 只会
+                # 把 daemon 砖死（sweep 在 daemon 内＝互锁无修复口）；此处记
+                # (v, None)（视同 tombstone 版本：auth 天然拒＋delete_credential
+                # 经 _cred_view 可达）＋登记 dangling 供启动 sweep 回收；摘要
+                # 不符仍走父类 fail-closed 反篡改面
+                dangling[sid] = reg
+                creds[sid] = (v, None)
         # 原子切换快照（重载场景高水位只升不降——弃单不复用）
         self._snap = {"head": head, "tasks": tasks, "messages": messages,
                       "receipts": receipts, "cursors": cursors,
                       "credentials": creds, "events": events, "txs": txs,
                       "dedup": dedup, "timers": timers,
                       "timer_ents": timer_ents, "cred_reg": cred_reg,
+                      "dangling_creds": dangling,
                       "artifacts": artifacts, "approvals": approvals}
         for key, top in (("message", max(messages, default=0)),
                          ("event", max(events, default=0)),
@@ -837,7 +858,8 @@ class GitStore:
             self._ov = {"writes": [], "tasks": {}, "messages": {},
                         "receipts": {}, "cursors": {}, "credentials": {},
                         "events": {}, "dedup": {}, "timers": {},
-                        "timer_ents": {}, "cred_reg": {}, "artifacts": {},
+                        "timer_ents": {}, "cred_reg": {},
+                        "dangling_creds": {}, "artifacts": {},
                         "approvals": {}}
             self._owner = threading.get_ident()
             try:
@@ -1000,7 +1022,8 @@ class GitStore:
         ns = {"head": new, "txs": {**s["txs"], tx_seq: tx}}
         for key in ("tasks", "messages", "receipts", "cursors",
                     "credentials", "events", "dedup", "timers",
-                    "timer_ents", "cred_reg", "artifacts", "approvals"):
+                    "timer_ents", "cred_reg", "dangling_creds",
+                    "artifacts", "approvals"):
             ns[key] = {**s[key], **ov[key]} if ov[key] else s[key]
         self._snap = ns
 
@@ -1188,6 +1211,9 @@ class GitStore:
         full = os.path.join(self._home, path)  # 相对键位join；键位形态重放已拒
         try:  # O_NOFOLLOW 同 authsvc._write_secret 口径——不跟符号链接
             fd = os.open(full, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+        except FileNotFoundError:
+            raise CredentialSecretAbsentError(
+                f"{sid}: 外部 secret 文件缺席（{full}）") from None
         except OSError:
             token = None
         else:
@@ -1279,8 +1305,15 @@ class GitStore:
         self._require_uow()
         sid = _safe(sid)
         cur = self._cred_view(sid)
-        if cur is None or cur[1] is None:
+        if cur is None:
             return False
+        if cur[1] is None:
+            # None 牌两态分治（Req: F465）：缺席 dangling（注册行在账、secret
+            # 文件丢）＝可删——回收是唯一结局；真 tombstone（历史删除/本 uow
+            # 已删）＝重删 False
+            if not (sid in self._snap["dangling_creds"]
+                    and sid not in self._ov["cred_reg"]):
+                return False
         v = self._alloc_version("credential", sid, cur[0])
         self._ov["credentials"][sid] = (v, None)
         self._ov["cred_reg"][sid] = None
@@ -1305,6 +1338,11 @@ class GitStore:
             merged.update(self._ov["credentials"])
         return [merged[k][1] for k in sorted(merged)
                 if merged[k][1] is not None]
+
+    def credentials_dangling(self) -> dict:
+        """Req: F465——secret 文件缺席的注册行投影（{sid: reg}）；牌面已
+        隐形（credentials_all 不含），供启动 sweep tombstone 回收。"""
+        return dict(self._snap["dangling_creds"])
 
     # ---- timers（Req: F150——同 SQLite Storage 语义面）----
 

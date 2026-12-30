@@ -10,6 +10,9 @@ re-put 更晚版本/overlay 读己之写/重启外部文件水合/换号继用�
 TestCredentialSecretSafety（canonical 只含摘要＋secret_path、全 Git 对象
 零明文牌、put 先验文件缺/不符 fail-closed 零提交、重开缺/错文件专用错、
 存储不写不删外部文件、坏摘要/错型 fail-closed）。
+Req: F465——缺席≠篡改修订（TestCredentialAbsentRecovery）：secret 文件
+ENOENT 缺席不再砖 daemon（重放隐形＋登记 dangling，AuthService 启动
+sweep tombstone 回收＋审计）；摘要不符仍 fail-closed 反篡改面不变。
 Req: F153 — Phase 2 artifact/event 仓库面＋GateVerify 移植（spec
 gitstore-phase2-artifacts-gate-verify）：TestArtifactRepository（events_
 for_task 归一化/seq 序、insert/artifacts_for_task newest-first＋overlay、
@@ -52,7 +55,8 @@ from agorad.domain import (Artifact, Credential, DeliveryReceipt, DeliveryState,
                            dispatch_secret_key, timer_transition)
 from agorad.gatedelivery import GateDeliveryService
 from agorad.gateverify import DiskArtifactSink, DoneReject, GateVerifyService
-from agorad.gitstore import (ALLOWED_VERBS, CommitConflict, CredentialSecretError,
+from agorad.gitstore import (ALLOWED_VERBS, CommitConflict, CredentialSecretAbsentError,
+                             CredentialSecretError,
                              ForeignLedgerError, GitStore,
                              JournalCorruptionError, NoActiveUnitOfWork,
                              StorageError, UnitOfWorkViolation, check_verb)
@@ -1391,14 +1395,12 @@ class TestCredentialSecretSafety(_Base):  # Req: F151——secret 外置安全�
         self.assertIsNotNone(st.head)
 
     def test_missing_or_mismatched_secret_fails_closed_on_restart(self):
+        # Req: F465 修订——缺席（ENOENT）移交 TestCredentialAbsentRecovery 容忍
+        # 面；本测试保留「文件在而牌值不符」＝篡改，重启仍 fail-closed
         st = self.store()
         self._write(self.SID, self.TOK)
         with st.uow():
             st.put_credential(Credential(sid=self.SID, token=self.TOK))
-        path = self.home.credentials / f"{self.SID}.token"
-        path.unlink()  # 文件丢失：不静默空牌/不凭据消失
-        with self.assertRaises(CredentialSecretError):
-            self.store()
         self._write(self.SID, "tampered")  # 牌值被换：摘要不符
         with self.assertRaises(CredentialSecretError):
             self.store()
@@ -1407,9 +1409,72 @@ class TestCredentialSecretSafety(_Base):  # Req: F151——secret 外置安全�
         st2 = self.store()
         with st2.uow():  # tombstone 后不再依赖文件
             st2.delete_credential(self.SID)
-        path.unlink()
+        self.home.credentials / f"{self.SID}.token"  # 文件路径面不变
         st3 = self.store()  # 最新版＝tombstone：缺席而非炸启动
         self.assertIsNone(st3.get_credential(self.SID))
+
+class TestCredentialAbsentRecovery(_Base):  # Req: F465——缺席≠篡改，启动 sweep 回收
+    SID, TOK = "ses-dd87", "tok-dd87"
+
+    def _write(self, key, token):
+        self.home.write_credential(key, token)
+
+    def _put(self):
+        st = self.store()
+        self._write(self.SID, self.TOK)
+        with st.uow():
+            st.put_credential(Credential(sid=self.SID, token=self.TOK))
+        return st
+
+    def test_absent_file_boots_invisible_and_registers_dangling(self):
+        st = self._put()
+        (self.home.credentials / f"{self.SID}.token").unlink()
+        st2 = self.store()  # 不砖：重放容忍缺席（F151 修订面）
+        self.assertIsNone(st2.get_credential(self.SID))  # 牌面隐形
+        self.assertNotIn(self.SID, [c.sid for c in st2.credentials_all()])
+        self.assertIn(self.SID, st2.credentials_dangling())  # 登记回收面
+
+    def test_tampered_still_fails_closed(self):
+        self._put()
+        self._write(self.SID, "tampered")  # 文件在而牌值不符＝篡改面（F151 保留）
+        with self.assertRaises(CredentialSecretError):
+            self.store()
+
+    def test_put_with_absent_file_still_fail_closed_zero_commit(self):
+        st = self.store()
+        with self.assertRaises(CredentialSecretError):  # Absent 是子类，消费面兼容
+            with st.uow():
+                st.put_credential(Credential(sid=self.SID, token=self.TOK))
+        self.assertIsNone(st.head)
+
+    def test_root_absent_still_fails_closed(self):
+        # root＝daemon 身份锚：缺席不进容忍面（cutover 完整性门反向锚的单元面）
+        st = self.store()
+        rootdir = self.home.state.parent / ".agora"
+        rootdir.mkdir(parents=True, exist_ok=True)
+        (rootdir / "root.token").write_text(
+            json.dumps({"token": "tok-root"}), encoding="utf-8")
+        with st.uow():
+            st.put_credential(Credential(sid="root", token="tok-root"))
+        (rootdir / "root.token").unlink()
+        with self.assertRaises(CredentialSecretAbsentError):
+            self.store()
+
+    def test_auth_sweep_tombstones_dangling_and_next_boot_clean(self):
+        from agorad.authsvc import AuthService
+        st = self._put()
+        (self.home.credentials / f"{self.SID}.token").unlink()
+        st2 = self.store()  # 重启构造（生产时序：daemon 启动期文件已丢）——缺席登记
+        self.assertIn(self.SID, st2.credentials_dangling())
+        auth = AuthService(st2, home=str(self.home))
+        swept = auth.sweep()
+        self.assertGreaterEqual(swept, 1)
+        st3 = self.store()  # tombstone 已提交：重放零 dangling、零残留
+        self.assertEqual(st3.credentials_dangling(), {})
+        self.assertIsNone(st3.get_credential(self.SID))
+        rows = [e for e in st3.events_all()  # 审计：缺席回收计数进事件
+                if e.event == "session_cred_revoked"]
+        self.assertTrue(any(r.detail.get("dangling") for r in rows))
 
     def test_storage_never_writes_or_deletes_secret_files(self):
         st = self.store()
