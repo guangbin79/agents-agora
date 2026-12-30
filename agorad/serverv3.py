@@ -942,7 +942,9 @@ class _V3Handler(BaseHTTPRequestHandler):
         msg = f"{tool} 拒绝（role={role}）"
         if role == "worker" and tool in _BOARD_READ_FACES:
             # ag-6b34605c 指路：worker 被拒即知改道，不再连环换面重撞
-            msg += (f"——本单明细 board(task={self.stack.auth.task_for(sid)})"
+            # （并发撤牌窗 task_for 可返 None——占位符形态兜底，评审环 B 册）
+            own = self.stack.auth.task_for(sid) or "<本单id>"
+            msg += (f"——本单明细 board(task={own})"
                     "；同仓在飞 repo_board；全量直读 $AGORA_HOME/view/tasks/")
         raise ContractError("forbidden", msg)
 

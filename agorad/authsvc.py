@@ -173,7 +173,7 @@ class AuthService:
         """按 sid 查牌面签发任务（只读面；worker 牌非空，其余 None）。
 
         pre: isinstance(sid, str)
-        post: (__return__ is None) == (not any(c.sid == sid for c in self._creds))
+        post: __return__ is None or any(c.sid == sid for c in self._creds)
         post: __return__ is None or any(c.sid == sid and c.task_id == __return__ for c in self._creds)
         """
         return next((c.task_id for c in self._creds if c.sid == sid), None)
