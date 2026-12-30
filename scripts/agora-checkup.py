@@ -77,14 +77,16 @@ def deny_stats(p, stats):
     shas = [f.split()[2] for f in r.stdout.splitlines() if len(f.split()) >= 3]
     if not shas:
         return
-    r = sh(["git", "-C", p.journal, "cat-file", "--batch"], input="\n".join(shas) + "\n")
+    r = sh(["git", "-C", p.journal, "cat-file", "--batch"], input="\n".join(shas) + "\n",
+           encoding="utf-8", errors="replace")  # OCR-3 同口径：blob 裸 UTF-8，非 UTF-8 locale 下须显式
     for line in r.stdout.splitlines():
         if not line.startswith("{"):
             continue
         try:
-            d = json.loads(line).get("data") or {}
+            raw = json.loads(line).get("data")
         except ValueError:
             continue
+        d = raw if isinstance(raw, dict) else {}  # truthy 非 dict data 同折空（与 detail 守卫对称）
         det = d.get("detail") if isinstance(d.get("detail"), dict) else {}
         note = str(det.get("note", ""))
         if d.get("event") in DENY_EVENTS:
@@ -269,6 +271,8 @@ def collect_weekly(p, now):
     except OSError:
         lines = []
     for raw in lines:
+        if raw.startswith("统计 "):  # 运营统计行透明跳过：不重置 in_anomaly（细节行仍归属本条目）
+            continue
         if raw[:1] in (" ", "\t"):  # 细节行归属上一个头行
             if in_anomaly:
                 anomalies.append(raw)

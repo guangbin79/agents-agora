@@ -349,6 +349,9 @@ class StatsTest(unittest.TestCase):
             log = (home / "checkup.log").read_text(encoding="utf-8")
             self.assertIn("\n统计 tasks=0 depth=- 拒单=0 叶子撞限=0\n", log)
             self.assertEqual(ck.collect_weekly(p, now=NOW)[0], [])  # 统计行不算异常
+            # 评审环 R1：异常条目里统计行不截断细节行的周报归属（in_anomaly 链不重置）
+            ck.append_log(p, ["服务探活：agorad 进程不在\n  updated 31min 前"], now=NOW + 3600, stats={})
+            self.assertTrue(any("服务探活" in a for a in ck.collect_weekly(p, now=NOW)[0]))
 
 
 if __name__ == "__main__":
