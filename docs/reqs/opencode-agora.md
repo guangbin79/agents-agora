@@ -370,6 +370,7 @@ v2 全新开发，无数据迁移：任务状态从零开始。`~/plaza` wiki �
 - F464 DeliveryReceipt 生命周期表驱动＋journal 回执对账腿（2026-12-27） → entries/F464.md
 - F465 缺席≠篡改——secret 文件 ENOENT 重放容忍＋启动 sweep 回收（2026-12-30） → entries/F465.md
 - F466 repo_board 读面终局过滤——终局作者 claim/fact 隐藏、fail/note 保留（2026-12-30） → entries/F466.md
+- F467 schedule prose/brief 归档驳回＋rationale 收窄 orch 计划页一列（2026-12-31） → entries/F467.md
 - ag-1488c5 审批 outcome 回流闭环——派发方代执行写回 pending→executed＋登记方回流（2026-12-08，HXNativeApp 三案三现） → entries/ag-1488c5.md
 - ag-419ad3 board_tui 桶归属口径对齐服务端——失败桶漂移修复（2026-11-30） → entries/ag-419ad3.md
 - ag-49312d 合并门基线语义——本地严格落后取 origin 基线＋push 直通（收编，2026-11-03，主树累计评审 H-5，8e41a21） → entries/ag-49312d.md
