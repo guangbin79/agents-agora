@@ -43,3 +43,23 @@
 ## Wiki 页写语义——CAS、原子追加与路径规则
 
 （自 README「工作原理」节收编的调用面语义，供下游消费方对照。）`$AGORA_HOME/wiki/` 下的 wiki 页（`tasks/` 服务独占前缀之外）经 `wiki_write`/`wiki_read` 开放。缺省写＝整页覆写；`mode:"append"`＝服务端原子追加（存储写锁内读-拼-写，原文无尾换行先补 `\n`）；`wiki_read` 返回页文本与 `hash`（sha256）——作 `expected_hash` 回传即得 CAS 防覆写：不匹配 409 拒写并回实况哈希，页面零改动（F180）。客户端「整页读→拼→写回」竞态（F106 事故形态）由服务端收口。wiki_write 的 path 以 wiki 根为基——勿带 `wiki/` 前缀（此类写被服务端拒收；带前缀会双层嵌套落 `wiki/wiki/`，F219）。
+
+## opencode 插件适配面——agora 为 coding agent 提供的正向盘点
+
+反向盘点 2026-12-31（只读扫描）。真源＝本仓 `agora-plugin/` @ 4a665be67e4f7b6b3b30c9daa27913e7513f3e70（2026-12-30）；部署拷贝 `~/.config/opencode/plugins/agora/` 由 `install.sh` 自仓内拷贝（install.sh:33 发现目录，install.sh:19 pkg 分发拷贝源；两面对照非测试文件逐字节一致，`*.test.ts` 不入部署面）。插件为 TS 专属适配层，钉扎 opencode 运行时：入口形态 v2.1.4 实证（plain-object `{id, setup(ctx)}`，async-Hooks 形态静默失效），shell 钩子 v2.2.0+（可选挂载，旧运行时缺席静默跳过）。
+
+| 适配面 | 接线点（agora-plugin） | 职责 | 运行时基线 |
+|---|---|---|---|
+| 会话钩子 prompt | `index.ts:106` `session.hook("prompt")` | 注入消息解析（`core/inject.ts`）：BOOT 环境位登记＋credential 牌提取入进程内缓存（牌只驻内存，重启由服务侧 reinject 兜底） | v2.1.4+ |
+| shell 钩子 create.before | `index.ts:111` `shell.hook("create.before")` | worker PATH 补全（`core/envPath.ts`，F18）：payload.env 按引用直改，前插 `~/.bun/bin`、`~/.local/bin` | v2.2.0+ |
+| 工具钩子 execute.before | `index.ts:112` `tool.hook("execute.before")` | 主判定链（下文） | v2.1.4+ |
+| 工具面 | 无工具注册 | agora MCP 工具面由 `agora_mcp.py` 供给；插件仅作 `agora_*` 前缀工具中间件：附牌 `input._token/_sid` 直改 ev.input（T5 实证）＋`agora_task_create` 模型回填（F423/F425） | — |
+| 降级路（HTTP 直连） | agorad `POST /v3/<工具名>`＋`X-Agora-Token` 头 | worker 无插件/插件卸载时的正式回落通道（端口 `<home>/.agora/service.json`，牌 `credentials/<task>.token`）——2026-11-29 实测判例「agora worker 在 Code Mode 的工具通道回落（HTTP 直连）」，无插件也成立；附牌面缺席不自愈，须手工携牌 | 独立于插件 |
+
+无 `execute.after`/chat 钩子；审批代执行回执以 fire-and-forget 顶位（`core/danger.ts:208` 明示待 execute.after 面补）。
+
+execute.before 主判定链（index.ts:112-285）：question 工具三分支（worker 拒并引导 post(question)／dispatcher 放行＋邮件外呼／无凭据零行为，ag-4f03df）→ 休眠仓名册短路（`scope.ts`，F12，零 HTTP）→ enforce 旗按需拉取＋凭据拉取自愈（30s 节流，半条缓存自愈 F32）→ 写闸逐目标判定（batch_edit 多目标 `targetsOf`，越界尾文件不漏）→ 危险工具门（无引用即拒；携引用 `/approval_check` 权威核验 hash 绑定，放行后 `/approval_execute` 回执闭环）→ 拒因结构化回流＋审计上报。服务不可达一律安全向默认拒。
+
+插件消费 agorad HTTP 端点（重建适配的另一半契约）：`/cred_for_sid`（会话牌拉取，cred.ts:93,141）、`/health`（enforce 旗，index.ts:89，不可达默认拒）、`/approval_check`（批准核验，danger.ts:177）、`/approval_execute`（代执行回执，danger.ts:218）、`/gate_deny`（拒绝审计，audit.ts:62）、根探针 `GET /`（lift 端口探测，lift.ts:50）。
+
+节末标注：插件层属 agent 专属适配（TS，钉扎 opencode 运行时钩子形态）；可移植真源＝agora 协议/CLI/账本格式（本文件既有口径），适配重建以钩子面表＋服务依赖端点为准。
