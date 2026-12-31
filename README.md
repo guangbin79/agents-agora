@@ -5,30 +5,7 @@
 
 [English](README.md) | [简体中文](README.zh-CN.md)
 
-Multi-agent delegation for coding agents. Installing it upgrades your main session into an **orchestration agent** — **the LLM plans, the machine verifies**. Each task runs in its own git worktree; only verified work gets merged. Workers are ordinary coding-agent sessions, so repo conventions like AGENTS.md ride along inside each worker.
-
-One control plane, three harnesses:
-
-| Harness | Role | Worker form |
-|---|---|---|
-| [opencode](https://opencode.ai) v2 | native dispatch surface | local sessions |
-| dsh | containerized worker | docker, full chain: BOOT → credentials → gated work → in-container commit → done |
-| pi | containerized worker | docker, same full chain |
-
-> **Super Agent pillars**: this repo is the dispatch pillar (Router). The other two: [silicon-memory](https://github.com/guangbin79/silicon-memory) (memory/state separation) and [coding-gates](https://github.com/guangbin79/coding-gates) (quality supervision gates). Together they form the super agent implementation.
-
-![Super Agent pillars architecture](docs/img/super-agent-pillars.png)
-
-```text
-You:    "Fix the login bug in repoB. Run pytest -q, merge when green."
-agora:   └─ spawns a worker in an isolated git worktree
-             worker fixes → service runs pytest itself → review green → ff-only merge
-You:    "How's it going?"   →   board: ✅ merged
-```
-
-The difference in one line: **the LLM holds the steering wheel; the machine holds the brakes.** Orchestration — what to run, in what order, when to replan — stays in your conversation, so mid-flight intent (*"now apply the same fix to repoB and repoC"*) becomes a new schedule on the spot. And agents don't grade their own homework here: the verify command runs under the service, not the worker — green means the tests actually passed on the exact commit being merged.
-
-> **Field numbers** — single-operator self-usage since 2026-11-29 (not a benchmark): **761 tasks** dispatched · **2,391 machine verify/review runs** · **66,393 append-only journal transactions**.
+> TL;DR: Multi-agent delegation for coding agents — the LLM plans, the machine verifies, and only verified code gets merged.
 
 ## Quick Start
 
@@ -58,6 +35,33 @@ Now just talk to your opencode session as usual:
 | *"Bump the dependency in repoA, then apply the same fix in repoB and repoC"* | `after:` dependency chain — B and C wait for A, unrelated repos run in parallel |
 
 Standalone dashboard: `agora-board` (vi-motion TUI). Update path: `git pull && ./install.sh`.
+
+## Credibility: what the machine verified
+
+No hand-waving about quality. The three spots most prone to error carry machine-checked assertions — re-run them yourself right after cloning:
+
+- **Tasks can't get stuck forever, and they can't rise from the dead.**
+  `pytest tests/test_state_machine_graph.py`
+- **The history ledger balances at any time.**
+  `python3 scripts/journal-invariants.py` (output 0 = all clean)
+- **Path injection can't get in.**
+  The path gatekeeper is proven with a formal-verification tool: a malicious input is either rejected or passed through untouched — there is no third outcome.
+  `pytest tests/test_gitstore_safe.py`
+
+Everything else is covered by pytest (1000+ cases) and 9 end-to-end scenarios.
+Evidence and details: `docs/reqs/entries/`.
+
+## What it is
+
+A multi-agent delegation layer for coding agents: installing it upgrades your main session into an **orchestration agent** — **the LLM holds the steering wheel; the machine holds the brakes.** Each task runs in its own git worktree and only machine-verified code gets merged; workers are ordinary coding-agent sessions, so repo conventions like AGENTS.md ride along. Orchestration — what to run, in what order, when to replan — stays in your conversation; intent surfacing mid-flight becomes a new schedule on the spot.
+
+One control plane, three harnesses: [opencode](https://opencode.ai) v2 (native dispatch surface, local sessions); dsh / pi (containerized workers on docker, full chain: BOOT → credentials → gated work → in-container commit → done).
+
+![Super Agent pillars architecture](docs/img/super-agent-pillars.png)
+
+> **Super Agent pillars**: this repo is the dispatch pillar (Router). The other two: [silicon-memory](https://github.com/guangbin79/silicon-memory) (memory/state separation) and [coding-gates](https://github.com/guangbin79/coding-gates) (quality supervision gates). Together they form the super agent implementation.
+
+> **Field numbers** — single-operator self-usage since 2026-11-29 (not a benchmark): **761 tasks** dispatched · **2,391 machine verify/review runs** · **66,393 append-only journal transactions**.
 
 ## Install safety
 
@@ -127,26 +131,7 @@ State authority is a git-only ledger — an append-only git journal plus a deriv
 
 ## Two Quality Gates
 
-Two gates guard every merge, and both run where the agent can't fake them:
-
-- **Verify gate** — the command registered at task creation is executed by the service itself: once in the task worktree, again in an integration worktree before the target branch may advance. The worker cannot skip it, fake it, or report results itself; red = retry with the output, three consecutive failures block.
-- **Review gate** — an open standard, bring your own reviewer: the contract is one anchor file (`.review-loop/`); anchor green + verify green = automatic ff-only merge. No anchor directory? `done` is rejected with instructions — autonomy is earned, not assumed.
-
-A minimal reviewer is ~10 lines:
-
-```bash
-#!/usr/bin/env bash
-# review-loop.sh <worktree> <target_branch> — run after each commit; exit non-zero if not green
-set -euo pipefail
-cd "$1"
-base=$(git merge-base HEAD "${2:?}"); sha=$(git rev-parse HEAD)
-findings=$(your_reviewer "$(git diff "$base"..HEAD)")   # OCR / CodeRabbit / human list
-printf '%s\n' "$findings" | grep -qiE 'blocker|high' && { printf '%s\n' "$findings"; exit 1; }
-mkdir -p .review-loop && printf '%s\n' "$sha" > .review-loop/.last-reviewed
-[ -s .review-loop/.review-base ] || printf '%s\n' "$base" > .review-loop/.review-base  # chain root (first-round start base; later rounds keep it)
-```
-
-Full pipeline — verify execution and the base-red probe, registration prechecks, artifacts & failure classification, the review-anchor contract, and a complete `task_create` JSON example: [docs/verify-gate.md](docs/verify-gate.md). Review-loop contract details, worker protocol, threat model: [docs/review-loop.md](docs/review-loop.md) (Chinese).
+Two gates guard every merge, and both run where the agent can't fake them. The **verify gate**: the command registered at task creation is executed by the service itself — once in the task worktree, again in an integration worktree before the target branch may advance; the worker cannot skip it, fake it, or report results itself. The **review gate**: an open standard, bring your own reviewer — the contract is one anchor file (`.review-loop/`); anchor green + verify green = automatic ff-only merge, and `done` without an anchor is rejected with instructions. A minimal reviewer is ~10 lines; full pipeline and a complete `task_create` example: [docs/verify-gate.md](docs/verify-gate.md); review-loop contract and threat model: [docs/review-loop.md](docs/review-loop.md) (Chinese).
 
 ## Delivery Semantics
 
@@ -216,20 +201,7 @@ Full semantics — fail-fast rules, verify profiles with calibration flow, insta
 
 ## Safety Model
 
-Honest by design — what's machine-checked vs what's trusted:
-
-**Enforced** (cannot be bypassed):
-- Git-repo writes only within task worktrees (plugin gate + session tokens)
-- Verify must actually run and pass, executed by the service
-- Role matrix: workers can't register verify or toggle enforce, and can cancel only their own subtasks
-- Every state change lands in the append-only audit ledger
-
-**Accepted risks** (single-machine trust model):
-- A worker using raw `bash` can bypass the write gate (audit is the backstop)
-- A worker can read `$AGORA_HOME/view/` (tasks, messages) and the whole wiki directly — read access stays open by design (`wiki_read` is all-role); only the worker's wiki write face is confined to `handoff/`
-- Token theft within the same user account
-- Legacy root routes expose four unauthenticated loopback endpoints (`cred_for_sid`, `gate_deny`, `approval_check`, `approval_execute`) — any process on the same machine that knows an in-flight worker's session id can fetch that worker's credentials; agorad listens on 127.0.0.1 only, and this stays within the single-machine single-user trust model above
-- The review anchor is a process protocol, not an anti-cheat: the worker writes it, the service reads it. The verify gate is the real quality bar; review adds discipline, not security
+Honest by design — what's machine-checked vs what's trusted. **Enforced** (cannot be bypassed): git-repo writes only within task worktrees (plugin gate + session tokens); verify must actually run and pass, executed by the service; the role matrix keeps workers from registering verify, toggling enforce, or cancelling others' subtasks; every state change lands in the append-only audit ledger. **Accepted risks** (single-machine trust model): a raw-`bash` worker can bypass the write gate (audit is the backstop); view/wiki read access stays open by design (only the wiki write face is confined to `handoff/`); token theft within the same user account; four legacy unauthenticated loopback endpoints (`cred_for_sid`, `gate_deny`, `approval_check`, `approval_execute`) — a same-machine process that knows an in-flight worker's session id can fetch its credentials, and agorad listens on 127.0.0.1 only; the review anchor is a process protocol, not an anti-cheat — the verify gate is the real quality bar. Full trust model and accepted risks: [docs/verify-gate.md](docs/verify-gate.md).
 
 ## FAQ
 

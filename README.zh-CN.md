@@ -5,30 +5,7 @@
 
 [English](README.md) | [简体中文](README.zh-CN.md)
 
-面向 coding agents 的多 agent 委托协作层。装上即把你的主会话升级为**编排 agent**——**LLM 规划，机器验证**。每任务独立 git worktree，只有验证过的代码才会被合并。worker 就是普通的 coding-agent 会话——AGENTS.md 等仓内约定在 worker 里照常生效。
-
-一个控制面，三种 harness：
-
-| Harness | 角色 | worker 形态 |
-|---|---|---|
-| [opencode](https://opencode.ai) v2 | 原生调度面 | 本机会话 |
-| dsh | 容器化 worker | docker，全链：BOOT → 凭据 → 受闸作业 → 容器内提交 → done |
-| pi | 容器化 worker | docker，同款全链 |
-
-> **Super Agent 三支柱**：本仓为「调度」支柱（Router）。另两根：[silicon-memory](https://github.com/guangbin79/silicon-memory)（存算分离：记忆/状态层）· [coding-gates](https://github.com/guangbin79/coding-gates)（质量监督门）。三仓协同构成 super agent 实现。
-
-![Super Agent 三支柱架构](docs/img/super-agent-pillars.png)
-
-```text
-你：  "修一下 repoB 的登录 bug，跑 pytest -q，绿了就合并"
-agora：  └─ 在隔离的 git worktree 里派一个 worker
-           worker 修复 → 服务亲自跑 pytest → 评审绿 → ff-only 合并
-你：  "进展如何？"   →   看板：✅ 已合并
-```
-
-一句话说清差异：**LLM 握方向盘，机器握刹车。** 编排权——跑什么、什么顺序、何时重排——留在对话里，运行中浮现的意图（*"把同样的修复再应用到 repoB 和 repoC"*）当场变成新调度。而这里 agent 不能给自己的作业打分：verify 命令在服务侧执行而非 worker 侧——绿＝测试真的在要合并的那个提交上跑过。
-
-> **真实使用数据** —— 单人自用（2026-11-29 起，非基准测试）：**761 个任务**派发 · **2,391 次机器 verify/review 运行** · **66,393 条 append-only journal 事务**。
+> 一句话：面向 coding agents 的多 agent 委托协作层——LLM 负责规划，机器负责验证，验证过的代码才会被合并。
 
 ## 快速开始
 
@@ -58,6 +35,33 @@ agora-install
 | *"repoA 升级依赖，然后把同样的修复应用到 repoB 和 repoC"* | `after:` 依赖链——B、C 等 A；无关仓并行 |
 
 独立仪表盘：`agora-board`（vi 键位 TUI）。更新：`git pull && ./install.sh`。
+
+## 可信度：机器验证了什么
+
+不空口说质量。三处最容易出错的地方，写了机器自动检查的断言，clone 后随手可验：
+
+- **任务不会卡死，也不会复活。**
+  `pytest tests/test_state_machine_graph.py`
+- **历史账本随时能对账。**
+  `python3 scripts/journal-invariants.py`（输出 0 = 全部干净）
+- **路径注入进不来。**
+  路径门卫经形式化工具证明：恶意输入要么被拒、要么原样放行，没有第三种结果。
+  `pytest tests/test_gitstore_safe.py`
+
+其余部分由 pytest（1000+ 用例）和 9 个端到端场景覆盖。
+证据与细节：`docs/reqs/entries/`。
+
+## 它是什么
+
+面向 coding agents 的多 agent 委托协作层：装上即把你的主会话升级为**编排 agent**——**LLM 握方向盘，机器握刹车。** 每任务独立 git worktree，只有机器验证过的代码才会被合并；worker 就是普通的 coding-agent 会话，AGENTS.md 等仓内约定照常生效。编排权——跑什么、什么顺序、何时重排——留在对话里，运行中浮现的意图当场变成新调度。
+
+一个控制面，三种 harness：[opencode](https://opencode.ai) v2（原生调度面，本机会话）；dsh／pi（容器化 worker，docker 全链：BOOT → 凭据 → 受闸作业 → 容器内提交 → done）。
+
+![Super Agent 三支柱架构](docs/img/super-agent-pillars.png)
+
+> **Super Agent 三支柱**：本仓为「调度」支柱（Router）。另两根：[silicon-memory](https://github.com/guangbin79/silicon-memory)（存算分离：记忆/状态层）· [coding-gates](https://github.com/guangbin79/coding-gates)（质量监督门）。三仓协同构成 super agent 实现。
+
+> **真实使用数据** —— 单人自用（2026-11-29 起，非基准测试）：**761 个任务**派发 · **2,391 次机器 verify/review 运行** · **66,393 条 append-only journal 事务**。
 
 ## 安装安全说明
 
@@ -126,26 +130,7 @@ agora-install
 
 ## 两道质量闸
 
-两道闸把守每次合并，都跑在 agent 伪造不了的地方：
-
-- **verify 门**——建单登记的验收命令由服务亲自执行：任务 worktree 真跑一次，集成 worktree 试合并再复跑一次，两次全绿才推进目标支。worker 无法跳过、伪造或自报结果；红＝带输出重试，三连败转 blocked。
-- **评审门**——开放标准、评审器自带：契约只有一个锚文件（`.review-loop/`）；锚绿＋verify 绿＝自动 ff-only 合并。没有锚目录？`done` 拒收并附补建指引——自治是挣来的，不是默认送的。
-
-最小评审器约 10 行：
-
-```bash
-#!/usr/bin/env bash
-# review-loop.sh <worktree> <target_branch> —— 每次提交后运行；未绿退出非 0
-set -euo pipefail
-cd "$1"
-base=$(git merge-base HEAD "${2:?}"); sha=$(git rev-parse HEAD)
-findings=$(your_reviewer "$(git diff "$base"..HEAD)")   # OCR / CodeRabbit / 人工清单
-printf '%s\n' "$findings" | grep -qiE 'blocker|high' && { printf '%s\n' "$findings"; exit 1; }
-mkdir -p .review-loop && printf '%s\n' "$sha" > .review-loop/.last-reviewed
-[ -s .review-loop/.review-base ] || printf '%s\n' "$base" > .review-loop/.review-base  # 链根（首轮起点，续轮沿旧）
-```
-
-完整管线——verify 执行与 base-red 探针、登记期预检、产物与失败分型、评审锚契约、完整 `task_create` JSON 示例：[docs/verify-gate.md](docs/verify-gate.md)。评审环契约细节、worker 协议、威胁模型：[docs/review-loop.md](docs/review-loop.md)。
+两道闸把守每次合并，都跑在 agent 伪造不了的地方。**verify 门**：建单登记的验收命令由服务亲自执行——任务 worktree 真跑一次、集成 worktree 试合并再复跑一次，两次全绿才推进目标支，worker 无法跳过、伪造或自报结果。**评审门**：开放标准、评审器自带，契约只是一个锚文件（`.review-loop/`）——锚绿＋verify 绿＝自动 ff-only 合并，没有锚目录 `done` 拒收并附补建指引。最小评审器约 10 行；完整管线与 `task_create` 示例：[docs/verify-gate.md](docs/verify-gate.md)，评审环契约与威胁模型：[docs/review-loop.md](docs/review-loop.md)。
 
 ## 交付语义
 
@@ -215,20 +200,7 @@ mkdir -p .review-loop && printf '%s\n' "$sha" > .review-loop/.last-reviewed
 
 ## 安全模型
 
-如实披露——哪些是机器检查，哪些是信任：
-
-**强制**（无法绕过）：
-- git 仓写入仅限任务 worktree 内（插件闸＋会话牌）
-- verify 必须真跑且通过，由服务执行
-- 角色矩阵：worker 不能登记 verify、拨 enforce，只能取消自己建的子任务
-- 每次状态变更落只追加审计账本
-
-**接受面**（单机信任模型）：
-- worker 用裸 `bash` 可绕写闸（审计兜底）
-- worker 可直读 `$AGORA_HOME/view/`（tasks、messages）与整个 wiki——读面按设计开放（wiki_read 全角色）；仅 worker 的 wiki 写面收窄到 `handoff/`
-- 同用户下偷牌
-- legacy 根路由上有四个无鉴权回环端点（`cred_for_sid`、`gate_deny`、`approval_check`、`approval_execute`）——同机任意进程知道某个在飞 worker 的会话 id 即可取到它的牌；agorad 只监听 127.0.0.1，仍在上述单机单用户信任模型之内
-- 评审锚是流程协议不是反作弊：worker 写、服务读。真正的质量底线是 verify 门；评审加的是纪律，不是安全
+如实披露——哪些是机器检查，哪些是信任。**强制**（无法绕过）：git 仓写入仅限任务 worktree（插件闸＋会话牌）；verify 由服务真跑且通过；角色矩阵限权——worker 不能登记 verify、不能拨 enforce、只能取消自己建的子任务；每次状态变更落只追加审计账本。**接受面**（单机信任模型）：worker 用裸 `bash` 可绕写闸（审计兜底）；view/wiki 读面按设计开放（仅 wiki 写面收窄到 `handoff/`）；同用户下偷牌；legacy 根路由有四个无鉴权回环端点（`cred_for_sid`、`gate_deny`、`approval_check`、`approval_execute`）——同机进程知道在飞 worker 的会话 id 即可取牌，agorad 只监听 127.0.0.1；评审锚是流程协议不是反作弊——真正的质量底线是 verify 门。完整信任模型与接受风险：[docs/verify-gate.md](docs/verify-gate.md)。
 
 ## FAQ
 
