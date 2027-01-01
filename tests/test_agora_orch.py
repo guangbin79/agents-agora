@@ -652,9 +652,10 @@ class TestApplyModel(unittest.TestCase):
         s = agora.parse_sheet(page(rows4(), dia, goals4()))
         o = agora.topo_order(s, ["d", "c", "b", "a"])
         self.assertLess(o.index("a"), o.index("b")); self.assertLess(o.index("b"), o.index("d")); self.assertLess(o.index("c"), o.index("d"))
-        self.assertEqual((agora.intended_after(s, "b"), agora.intended_after(s, "d"), agora.intended_after(s, "a")), ("a", None, None))
+        self.assertEqual((agora.intended_after(s, "b"), agora.intended_after(s, "d"), agora.intended_after(s, "a")),
+                         (("a",), ("b", "c"), None))  # ag-6b37bf25：依赖前驱全集 sorted tuple（多前驱 join）
         sd = agora.parse_sheet(page(rows4(), dia + ("| a | b | 依赖 | ? |",), goals4()))
-        self.assertEqual(agora.intended_after(sd, "b"), "a")  # R1 B3：同种依赖重复行去重，after 不丢
+        self.assertEqual(agora.intended_after(sd, "b"), ("a",))  # R1 B3：同种依赖重复行去重，after 不丢
         tmp = Path(tempfile.mkdtemp()); (tmp / "R1").mkdir(); cwd = os.getcwd(); os.chdir(tmp)
         self.addCleanup(shutil.rmtree, tmp, True)
         try:

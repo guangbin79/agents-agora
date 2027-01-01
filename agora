@@ -1295,18 +1295,14 @@ def _impact_rows(m, sheet, label, states):
     rels = {}
     for r in sheet["relations"]:
         rels[frozenset((r["a"], r["b"]))] = r
-    dep_preds = {}
-    for r in sheet["relations"]:
-        if r["kind"] == "依赖":
-            dep_preds.setdefault(r["b"], []).append(r["a"])
     ts = {t["label"]: t for t in sheet["tasks"]}
     rows = []
     for lb in descendants(sheet, label):
         t = ts[lb]
         kind = rels.get(frozenset((label, lb)), {}).get("kind", "间接")
         if kind == "依赖":
-            meaning = ("前驱失败时它会被服务自动取消，需你显式处置" if len(dep_preds.get(lb, ())) == 1
-                       else "多前驱依赖，未下发 after，不会自动级联")
+            # fan-in 后多前驱 join after 已下发，级联语义与单前驱同（ag-6b37bf25）
+            meaning = "前驱失败时它会被服务自动取消，需你显式处置"
         elif kind == "串行":
             meaning = "前驱放行后它才可派"
         else:
@@ -1592,12 +1588,13 @@ def topo_order(sheet, labels):
 
 
 def intended_after(sheet, label):
-    """恰有一个「依赖」前驱时返回该前驱 label（after 只在单前驱时下发，
-    设计 §5.6：多前驱不下发，由简报「可派」标记保障）；前驱按去重集合计
-    ——同种关系重复行 lint 判无害，不得令 after 静默丢失。"""
+    """「依赖」前驱 label 全集（sorted tuple；无前驱 None）——多前驱 join
+    已实装（服务端 ag-6b37b0eb）：after_of 单前驱发 str、多前驱发 sorted
+    数组。前驱按去重集合计——同种关系重复行 lint 判无害，不得令 after
+    静默丢失。"""
     preds = {r["a"] for r in sheet["relations"]
              if r["kind"] == "依赖" and r["b"] == label}
-    return preds.pop() if len(preds) == 1 else None
+    return tuple(sorted(preds)) or None
 
 
 def resolve_repo(repo, known_dirs=None):
@@ -1723,12 +1720,16 @@ def run_apply(a):
                            "（--only 须对未建依赖前驱封闭）")
     todo = [lb for lb in scope if not tids[lb]]
     multi = [lb for lb in todo if len(preds_of[lb]) > 1]
-    if multi:  # 多前驱不下发 after（设计 §5.6），dry-run 即明示
-        print(f"多前驱，派发前核对可派: {', '.join(multi)}", file=sys.stderr)
+    if multi:  # 多前驱 join：after 下发 sorted 数组（服务端 join 已实装）
+        print(f"多前驱 join（execution.after 下发 sorted 数组）: "
+              f"{', '.join(multi)}", file=sys.stderr)
 
     def after_of(lb, new):
-        p = intended_after(sheet, lb)
-        return (tids.get(p) or new.get(p)) if p else None
+        preds = intended_after(sheet, lb)
+        tids_ = [(tids.get(p) or new.get(p)) for p in preds] if preds else []
+        if not tids_:
+            return None
+        return tids_[0] if len(tids_) == 1 else sorted(tids_)
 
     order = topo_order(sheet, todo)
     _dirs = None
@@ -1782,10 +1783,11 @@ def run_apply(a):
             problem = f"{lb}: 建单后回读失败（{e}）"
             break
         new[lb] = tid
-        if want and got != [want]:
+        wants = [want] if isinstance(want, str) else list(want or [])
+        if wants and got != wants:
             # 幂等命中但单后来改过关系——服务端改不了 after：照样回填让单
             # 反映真实，提示改串行或取消重建（设计 §5.6）
-            print(f"{lb}: after 回读不符（期望 [\"{want}\"]，实际 {got}）——"
+            print(f"{lb}: after 回读不符（期望 {wants}，实际 {got}）——"
                   "服务端不能改 after：把这条关系改成串行，或取消该任务重建",
                   file=sys.stderr)
             problem = f"{lb}: after 回读不符"

@@ -109,13 +109,16 @@ def _schema_props(fields, field_over=None):
         p = dict(field_over.get(f, {})) if field_over else {}
         if fs.get("desc") and "description" not in p:
             p["description"] = fs["desc"]  # Req: F219 参数口径进 MCP schema
-        p.setdefault("type", ["string", "null"] if fs.get("nullable")
-                     else fs["type"])
+        t = fs["type"]
+        p.setdefault("type", (list(t) if isinstance(t, tuple) else
+                              (["string", "null"] if fs.get("nullable") else t)))
         if fs.get("enum") and "enum" not in p:
             p["enum"] = list(fs["enum"])
         for k in ("minimum", "maximum", "pattern"):
             if k in fs:
                 p[k] = fs[k]
+        if "items" in fs:  # array 元素类型广告（fan-in after）
+            p["items"] = {"type": fs["items"]}
         if "obj" in fs:
             p.update(fs["obj"])
         props[f] = p

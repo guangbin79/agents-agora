@@ -68,8 +68,10 @@ class ContractError(Exception):
 # ---- 字段规格与校验 ----
 
 def _f(type_, required=False, enum=None, nullable=False, desc=None,
-       minimum=None, maximum=None, pattern=None, obj=None):
+       minimum=None, maximum=None, pattern=None, obj=None, items=None):
     fs = {"type": type_, "required": required, "nullable": nullable}
+    if items is not None:  # array 字段元素类型（fan-in after 数组化）
+        fs["items"] = items
     if enum is not None:
         fs["enum"] = tuple(enum)
     if desc is not None:  # Req: F219 参数口径单源→MCP schema description
@@ -97,11 +99,22 @@ _TYPE_OK = {  # bool 是 int 子类，不冒充整数；str 不是 object
 def _checked(field, value, fs):
     if value is None and fs.get("nullable"):  # 仅 nullable 字段收显式 null
         return value
-    if not _TYPE_OK[fs["type"]](value):
+    tt = fs["type"]  # union＝元组（如 ("string","array")）——任一命中即过
+    ok = (_TYPE_OK[tt](value) if isinstance(tt, str)
+          else any(_TYPE_OK[t](value) for t in tt))
+    if not ok:
+        expect = tt if isinstance(tt, str) else "/".join(tt)
         raise ContractError(
             "invalid_argument",
-            f"field {field}: expect {fs['type']}, got {type(value).__name__}",
-            {"field": field, "expect": fs["type"]})
+            f"field {field}: expect {expect}, got {type(value).__name__}",
+            {"field": field, "expect": expect})
+    if isinstance(value, list) and "items" in fs and not all(
+            _TYPE_OK[fs["items"]](v) for v in value):  # 元素校验终审
+        raise ContractError(
+            "invalid_argument",
+            f"field {field}: expect array<{fs['items']}>, "
+            f"got non-{fs['items']} element",
+            {"field": field, "expect": f"array<{fs['items']}>"})
     if "enum" in fs and value not in fs["enum"]:
         raise ContractError(
             "invalid_argument",
@@ -163,7 +176,8 @@ CATALOG = {
         "goal": _f("string", True), "title": _f("string"),
         "group": _f("string"),  # Req: F258 任务组（trim 后 1..64 字符）
         # Req: F272 desc/约束自 nested 表投影（下方同源循环），此处零字面
-        "model": _f("string"), "after": _f("string"), "req_id": _f("string"),
+        "model": _f("string"), "after": _f(("string", "array"), items="string"),
+        "req_id": _f("string"),
         "project_dir": _f("string"), "target_branch": _f("string"),
         "verify_cmd": _f("string"), "review_cmd": _f("string"),
         "verify_pending": _f("boolean"), "verify_base_exempt": _f("boolean"),
@@ -394,8 +408,9 @@ TASK_CREATE_GROUPS = {
         "model": _f("string",
                     desc="worker 模型，providerID/modelID 形"
                          "（如 zai-coding-plan/glm-5.3-flash）"),
-        "after": _f("string",
-                    desc="前驱任务 id——其终态后本任务才可派发；须已存在"),
+        "after": _f(("string", "array"), items="string",
+                    desc="前驱 tid 或 sorted tid 列表——多前驱 join；"
+                         "其终态后本任务才可派发；须已存在"),
         "req_id": _f("string", desc="关联需求 id（入任务行，Req 追踪）"),
         "project_dir": _f("string", desc="项目仓库根——worker env 建在其旁"),
         "client_key": _f("string",
