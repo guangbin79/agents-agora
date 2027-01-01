@@ -2060,6 +2060,62 @@ def _delivery_ms(row):
     return _ms_of(row, "updated") if ms is None else ms
 
 
+_NOT_RELEASED = " 未放行（须 merged/closed/cancelled）"  # ready/blocked why 点名后缀
+
+
+def ready_model(board, links, sheets, cache):
+    """全板 todo 任务的可派/受阻判定（ready 续派脚手架）：判定单源复用
+    既有函数——页上机读绑定走 is_ready（依赖∪串行口径）；散单＋prose 绑定
+    走 after 判定（行取 _view_row：view 件全字段优先、缺文件回退明细；
+    None→[]/str→[str]/list 原样归一），逐前驱 _released（cancelled 须非
+    dependency_failed，cancel_reason 取该前驱 _view_row）。
+    返回 {"ready":[...],"blocked":[...]}；页绑定行附 label/page。"""
+    tasks = board.get("tasks") or {}
+    states = task_states(board)
+    ready, blocked = [], []
+    for tid in sorted(t for t, r in tasks.items() if r.get("state") == "todo"):
+        link = links.get(tid)
+        row = {"tid": tid}
+        if link is not None:  # 页绑定（机读或 prose）行带上下文
+            row.update(label=link.get("label"), page=link.get("page"))
+        if link is not None and link.get("machine"):
+            if is_ready(link, states, cache, sheets):
+                ready.append(row)
+                continue
+            s = sheets.get(link["page"])
+            if s is None:
+                whys = ["页缺失（sheet 不可读）"]
+            else:
+                whys = [p + " 前驱未绑定" if not pt else
+                        f"{pt} {states.get(pt)}{_NOT_RELEASED}"
+                        for p, pt in _preds_tids(s, link["label"])
+                        if not pt or not _released(states.get(pt), cache.get(pt))]
+            blocked.append(dict(row, why="；".join(whys)))
+            continue
+        after = (_view_row(tid, cache) or {}).get("after")
+        if after is None:
+            after = []
+        elif isinstance(after, str):
+            after = [after]
+        whys = [f"{pt} 不存在" if pt not in tasks else
+                f"{pt} {states.get(pt)}{_NOT_RELEASED}"
+                for pt in after
+                if pt not in tasks
+                or not _released(states.get(pt), _view_row(pt, cache))]
+        if whys:
+            blocked.append(dict(row, why="；".join(whys)))
+        else:
+            ready.append(row)
+    return {"ready": ready, "blocked": blocked}
+
+
+def _ready_ctx(r):
+    """人读行上下文段：（label @ page）；只有其一打其一，都无＝空。"""
+    if r.get("label") and r.get("page"):
+        return f" ({r['label']} @ {r['page']})"
+    return f" ({r.get('label') or r.get('page')})" if (r.get("label") or r.get("page")) else ""
+
+
 def briefing_model(sids, days, now):
     """简报数据模型（只读联网＋view/wiki 本地面；分区设计 §5.7）：处置
     （未应答＋顺序违背＋24h 升级）→ 在飞行 → 编排单进度 → 终态计数。"""
@@ -2229,6 +2285,38 @@ def run_briefing(a):
                                          if os.environ.get("OPENCODE_SESSION_ID") else None))
     m = briefing_model(sids, max(1, a.days), time.time())
     print(json.dumps(m, ensure_ascii=False) if a.json else render_briefing(m, full=a.full))
+    return 0
+
+
+def run_ready(a):
+    """agora ready [--json]：全板 todo 任务的可派/受阻判定（只读联网）。
+    cache 双路预热：todo 任务逐单取行（散单 after 面）＋机读绑定前驱
+    （放行面，cancel_reason 仅 view 件有）。"""
+    try:
+        board = fetch_full_board()
+    except (Fail, Transient) as e:
+        raise Fail(f"看板不可达: {e}") from None
+    pages = _orch_pages()
+    sheets = {p: parse_sheet(t) for p, _, t in pages}
+    links = sheet_links({p: t for p, _, t in pages})
+    cache = {}
+    for tid, t in (board.get("tasks") or {}).items():
+        if t.get("state") == "todo":
+            _view_row(tid, cache)
+    for l in links.values():
+        s = sheets.get(l["page"])
+        if s is not None and l["machine"]:
+            for _, pt in _preds_tids(s, l["label"]):
+                if pt:
+                    _view_row(pt, cache)
+    m = ready_model(board, links, sheets, cache)
+    if a.json:
+        print(json.dumps(m, ensure_ascii=False))
+        return 0
+    for r in m["ready"]:
+        print(f"ready   {r['tid']}{_ready_ctx(r)}")
+    for r in m["blocked"]:
+        print(f"blocked {r['tid']}{_ready_ctx(r)}: {r['why']}")
     return 0
 
 
@@ -2493,6 +2581,17 @@ def _parser():
     s.add_argument("--json", action="store_true", help="机器可读 JSON 形态")
     s.add_argument("--why", action="store_true", help="附最近门拒/升级证据（最多 5 条倒序，各截 160 字标距今；--json 加 evidence 键）")
     s.set_defaults(fn=run_status)
+    rd = sub.add_parser(
+        "ready", help="全板 todo 任务的可派/受阻判定（续派脚手架）",
+        description="派发方等待收口循环的续派脚手架面（只读）：全板 todo 任务"
+                    "逐个判定——页上机读绑定走编排单依赖∪串行判定（is_ready），"
+                    "散单/prose 绑定走 after 前驱放行判定；ready＝可派，"
+                    "blocked＝受阻并点名原因。",
+        epilog="退出码：0＝取数成功（判定读输出，不作退出码）\n"
+               "2＝服务不可达/认牌失败",
+        formatter_class=argparse.RawDescriptionHelpFormatter)
+    rd.add_argument("--json", action="store_true", help="机器可读 JSON 形态")
+    rd.set_defaults(fn=run_ready)
     c = sub.add_parser(
         "cancel", help="中止任务（级联下级；busy 须 --force 确认强杀，F104）",
         description="中止任务（F104 root 通道）：薄代理 agorad 既有 /task_cancel"
