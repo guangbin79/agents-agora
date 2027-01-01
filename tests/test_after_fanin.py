@@ -3,8 +3,8 @@
 wire 单值面不在本单——测试面直调域层取证）。
 
 断言清单：F1 join 前驱齐→派发放行；F2 未齐→拒派点名前驱；F3 create 环拒
-点名环路径；F4 depth＝1＋max(前驱链深)（3 钉死在 dispatch 面、4 create 过
-dispatch 拒）；F5 链停全图后继（分叉在内）；F6 同 actor 单链逐字节回归＋
+点名环路径；F4 depth＝1＋max(前驱链深)（cap5：3/4 放行、5 拒恒在
+dispatch 面）；F5 链停全图后继（分叉在内）；F6 同 actor 单链逐字节回归＋
 跨 actor worker 链按新公式升高（已知变化点名）；F7 多前驱 tuple 全元素在案。
 """
 from agorad.contracts import ContractError
@@ -48,21 +48,28 @@ class TestAfterFanIn(_Base):  # stub 形态照 test_v3_task_service 邻例
         self.assertIn("ag-x1", cm.exception.message)
         self.assertIn("ag-x2", cm.exception.message)  # 环路径点名
 
-    def test_depth_join_max_formula(self):  # F4
+    def test_depth_cap_five(self):  # F4（cap5：join 树可生长）
         self.seed("ag-d1", chain_depth=2)
         self.seed("ag-d2", chain_depth=1)
         d = self.mk(goal="D", execution={"after": ["ag-d1", "ag-d2"]},
                     verify={"cmd": "true"})
         self.assertEqual(self.storage.get_task(d).chain_depth, 3)  # (a) 1＋max(2,1)
-        with self.assertRaises(ContractError) as cm:  # (b) 上限校验只在 dispatch 面
-            self.svc.dispatch(d, DISPATCHER, "dispatcher")
-        self.assertEqual(cm.exception.code, "conflict")
-        self.assertIn("chain_depth>=3", cm.exception.message)
+        for x in ("ag-d1", "ag-d2"):  # (b) 前驱结清过 fan-in 门
+            self._to_merged(x)
+        self.svc.dispatch(d, DISPATCHER, "dispatcher")  # depth3 放行（cap5）
         e = self.mk(goal="E", execution={"after": [d]},  # (c) create 无 depth 拒
                     verify={"cmd": "true"})
-        self.assertEqual(self.storage.get_task(e).chain_depth, 4)
-        with self.assertRaises(ContractError):
-            self.svc.dispatch(e, DISPATCHER, "dispatcher")
+        self.assertEqual(self.storage.get_task(e).chain_depth, 4)  # 在飞 D 承债
+        for to in ("running", "done", "merged"):  # (d) 结清 D 过 fan-in 门
+            self.svc.transition(d, to)
+        self.svc.dispatch(e, DISPATCHER, "dispatcher")  # depth4 放行
+        f = self.mk(goal="F", execution={"after": [e]},  # (e) depth5 create 过
+                    verify={"cmd": "true"})
+        self.assertEqual(self.storage.get_task(f).chain_depth, 5)
+        with self.assertRaises(ContractError) as cm:  # 拒恒在 dispatch 面
+            self.svc.dispatch(f, DISPATCHER, "dispatcher")
+        self.assertEqual(cm.exception.code, "conflict")
+        self.assertIn("chain_depth>=5", cm.exception.message)
 
     def test_chainstop_full_graph(self):  # F5（验收锚）
         self.seed("ag-fa", state="done")

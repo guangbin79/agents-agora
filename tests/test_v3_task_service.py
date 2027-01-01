@@ -388,7 +388,7 @@ class TestWorkerMatrix(_Base):  # 断言2
 
     def test_leaf_depth_and_exploring_parent(self):
         self.seed("ag-p2", state="dispatched", worker_sid=WORKER,
-                  chain_depth=2, created_ms=5)
+                  chain_depth=4, created_ms=5)  # cap5：子将达 5 仍拒叶子层
         with self.assertRaises(ContractError) as cm:
             self.svc.create(WORKER, "worker", self.spec())
         self.assertIn("叶子层", cm.exception.message)

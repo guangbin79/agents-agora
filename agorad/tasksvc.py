@@ -73,7 +73,7 @@ def worker_generation(oc):
     except Exception:
         return None
 
-_MAX_DEPTH = 3
+_MAX_DEPTH = 5  # 设计原值（2026-10-26 spec 保险丝 chain_depth<5，join 树可生长）；F135 落地漂移 3，ag-6b37cdea 回归
 _QUOTA = 6  # F41/F45：池并发配额
 _ACTIVE = ACTIVE_TASK_STATES  # Req: F290 单源引用（在飞六态）
 _AFTER_OK = frozenset({"merged", "closed", "cancelled"})  # cancelled 须非 dependency_failed
