@@ -1663,17 +1663,13 @@ def create_params(sheet, page, label, after_tid, known_dirs=None):
 def task_after(tid):
     """建单回读：after 取 /board full 行全列表投影（明细面 task_row_detail
     是 v2 单值形态 t.after[0]——fan-in 下丢前驱全集，核对必假红，勿用于
-    取 after）；明细调用保留作 404 存在性闸。归一口径同 ready_model
-    （str→单元素、list 原样）。404 → Fail。"""
-    base, token = discover()
-    try:
-        _call(base, token, "/board", {"task": tid})["task"]
-    except Fail as e:
-        if getattr(e, "status", None) == 404:
-            raise Fail(f"建单回读失败，任务不存在: {tid}") from None
-        raise
-    tasks = _call(base, token, "/board", {"view": "full"}).get("tasks") or {}
-    a = (tasks.get(tid) or {}).get("after")
+    取 after）。行缺席＝任务不存在 → Fail（两面同源 tasks_all，单快照
+    无竞态）。归一口径同 ready_model（str→单元素、list 原样）。"""
+    tasks = fetch_full_board().get("tasks") or {}
+    row = tasks.get(tid)
+    if row is None:
+        raise Fail(f"建单回读失败，任务不存在: {tid}")
+    a = row.get("after")
     return [a] if isinstance(a, str) else list(a or [])
 
 

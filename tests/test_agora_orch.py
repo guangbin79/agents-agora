@@ -761,7 +761,7 @@ class TestApplyCli(unittest.TestCase):
         self.stub.pages["orch/p.md"] = page(("| a | R1 | - | m | v.sh | - |", "| b | R1 | - | m | v.sh | - |"), (), goals4()[:2])
         self.assertEqual((run_cli(["apply", "p", "--apply"], self.home, sid="s").returncode, self.creates()), (2, []))  # 关系不完备
     def test_readback_fail_never_exit2(self):  # Req: F245（R1 B1：建单后回读败照样回填退 3，不谎报未写入）
-        self.stub.board_fail_status = 500
+        self.stub.full_fail_status = 500  # 回读面＝full（task_after 单源取数面）
         r = run_cli(["apply", "p", "--apply"], self.home, sid="s")
         self.assertEqual((r.returncode, [t["tid"] for t in read_sheet(self.stub, "p")["tasks"]]), (3, ["ag-100001", ""]))
         self.assertIn("回读失败", r.stderr)
