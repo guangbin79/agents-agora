@@ -84,6 +84,33 @@ class TestApplyFanIn(unittest.TestCase):
         after = _body(json.loads(r.stdout), "orch:p:c")["execution"]["after"]
         self.assertEqual(after, ["ag-100001", "ag-100002"])
 
+    def test_apply_multi_parent_dryrun_unbuilt_preds(self):  # W5（ocr R1 F2 回归：
+        # dry-run 前驱未回填 tid → 不下发，不 sorted(None) 崩）
+        self._sheet(("| a | c | 依赖 | ?", "| b | c | 依赖 | ?",
+                     "| a | b | 独立 | -"))
+        rows = ("| a | R1 | - | m | v.sh | - |",
+                "| b | R1 | - | m | v.sh | - |",
+                "| c | R1 | - | m | v.sh | - |")
+        self.stub.pages["orch/p.md"] = page(rows, ("| a | c | 依赖 | ?",
+                                                   "| b | c | 依赖 | ?",
+                                                   "| a | b | 独立 | -"),
+                                            goals4()[:3])
+        r = run_cli(["apply", "p", "--json"], self.home)
+        self.assertEqual(r.returncode, 0)
+        self.assertNotIn("after", _body(json.loads(r.stdout), "orch:p:c")["execution"])
+
+    def test_apply_multi_parent_readback_join(self):  # W6（ocr R1 F1 回归：
+        # --apply 多父回读走 full 面全列表核对——明细面 after[0] 单值形态必假红）
+        self._sheet(("| a | c | 依赖 | ?", "| b | c | 依赖 | ?",
+                     "| a | b | 独立 | 改动面不相交"))
+        r = run_cli(["apply", "p", "--apply"], self.home, sid="s")
+        self.assertEqual((r.returncode, "回读不符" in r.stderr), (0, False))
+        afters = [q["body"]["execution"]["after"]
+                  for q in self.stub.reqs
+                  if q["path"] == "task_create"
+                  and q["body"]["execution"].get("client_key") == "orch:p:c"]
+        self.assertEqual(afters, [["ag-100001", "ag-100002"]])
+
     def test_apply_single_parent_wire_str(self):  # W4
         self._sheet(("| a | c | 依赖 | ?", "| a | b | 独立 | -",
                      "| b | c | 独立 | -"))

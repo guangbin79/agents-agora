@@ -176,7 +176,7 @@ CATALOG = {
         "goal": _f("string", True), "title": _f("string"),
         "group": _f("string"),  # Req: F258 任务组（trim 后 1..64 字符）
         # Req: F272 desc/约束自 nested 表投影（下方同源循环），此处零字面
-        "model": _f("string"), "after": _f(("string", "array"), items="string"),
+        "model": _f("string"), "after": _f(("string", "array")),
         "req_id": _f("string"),
         "project_dir": _f("string"), "target_branch": _f("string"),
         "verify_cmd": _f("string"), "review_cmd": _f("string"),
@@ -497,5 +497,6 @@ for _k in ("goal", "title", "group"):
 for _k, (_g, _sub) in V2_TASK_CREATE_MAP.items():
     _src = TASK_CREATE_GROUPS[_g][_sub]
     _flat_tc[_k].update(
-        {k: _src[k] for k in ("desc", "minimum", "maximum", "pattern", "obj")
+        {k: _src[k] for k in ("desc", "items", "minimum", "maximum",
+                              "pattern", "obj")
          if k in _src})

@@ -360,7 +360,9 @@ class WikiStub:
                 return self.fail_status, {"error": {"code": "denied", "message": "stub 拒绝"}}
             tid = f"ag-10000{self.create_attempts}"
             after = (body.get("execution") or {}).get("after")
-            self.tasks[tid] = {"state": "todo", "after": [after] if after else []}
+            rows_after = ([after] if isinstance(after, str) and after
+                          else list(after or []))  # 域形态同 tasksvc：str 包一元素/list 原样
+            self.tasks[tid] = {"state": "todo", "after": rows_after}
             return 200, {"task": tid}
         if path == "wiki_write":
             cur = self.pages.get(body["path"], "")
@@ -378,13 +380,18 @@ class WikiStub:
             if body.get("view"):
                 if self.full_fail_status:
                     return self.full_fail_status, {"error": {"code": "internal", "message": "stub"}}
-                return 200, self.board_full
+                full = dict(self.board_full)  # buckets/events 键随行（briefing 消费）
+                full["tasks"] = {**(full.get("tasks") or {}), **self.tasks}
+                return 200, full
             if body.get("task"):
                 if self.board_fail_status:  # 建单回读失效注入（R1 B1 锚）
                     return self.board_fail_status, {"error": {"code": "internal", "message": "stub"}}
                 if body["task"] not in self.tasks:
                     return 404, {"error": "not found"}
-                return 200, {"task": self.tasks[body["task"]],
+                row = dict(self.tasks[body["task"]])   # 明细面＝v2 单值形态
+                a = row.get("after") or []             # （httpface.task_row_detail
+                row["after"] = a[0] if a else None     #   after[0]——照真投影）
+                return 200, {"task": row,
                              "events": self.events.get(body["task"], [])}
         if path == "doctor":
             return 200, self.doctor
