@@ -335,8 +335,8 @@ class V3StackShellTest(unittest.TestCase):
     def test_tools_list_catalog_and_schemas(self):  # Req: F213/F218
         tools = self.rpc("tools/list")["result"]["tools"]
         names = [t["name"] for t in tools]
-        want = set(contracts.CATALOG)
-        self.assertEqual(set(names), want)  # 服务端 contracts 单源（⑧ 旧名退役）
+        want = set(contracts.CATALOG) | {"ready"}  # ＋壳层本地 ready（ag-6b3783cb）
+        self.assertEqual(set(names), want)  # 服务端 contracts 单源＋壳 ready（⑧ 旧名退役）
         schema = {t["name"]: t for t in tools}
         self.assertEqual(schema["message_post"]["inputSchema"]["required"],
                          ["kind", "body"])
@@ -565,7 +565,7 @@ class ColdStartRaceTest(unittest.TestCase):
         self.urlopen.side_effect = [self._refused(), self._refused(),
                                     self._tools_resp()]
         resp = self._list()
-        self.assertEqual(resp["result"]["tools"], [{"name": "board"}])
+        self.assertEqual(resp["result"]["tools"], [{"name": "board"}, agora_mcp._READY_SPEC])
         self.assertEqual(self.urlopen.call_count, 3)  # 首试＋两次重试
         self.assertEqual(self.popen.call_count, 1)  # 首败恰一次自 lift
         args, kwargs = self.popen.call_args
@@ -576,7 +576,7 @@ class ColdStartRaceTest(unittest.TestCase):
     def test_immediate_success_zero_retry_unchanged(self):  # Req: F230
         self.urlopen.side_effect = [self._tools_resp()]
         resp = self._list()
-        self.assertEqual(resp["result"]["tools"], [{"name": "board"}])
+        self.assertEqual(resp["result"]["tools"], [{"name": "board"}, agora_mcp._READY_SPEC])
         self.assertEqual(self.urlopen.call_count, 1)
         self.popen.assert_not_called()
         self._list(rid=8)

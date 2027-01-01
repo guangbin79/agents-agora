@@ -23,6 +23,7 @@ Req: F447——壳层模型回填（传输无关；opencode 2.6.6 插件层结�
 """
 import json
 import os
+import shutil
 import subprocess
 import sys
 import time
@@ -37,6 +38,11 @@ _ERROR_CODES = {400: -32602, 401: -32001, 403: -32003, 404: -32004,
                 409: -32009, 500: -32603}
 # 测试锚（常量别名）；映射全档负数区且互异
 ERROR_CODES = _ERROR_CODES
+
+# 壳层本地 ready 面（ag-6b3783cb）：d91f8a6 动词进 MCP 广告——tools/list 服务端单源外追加（22→23 件），tools/call 本地跑 CLI（sleep 先例）
+_READY_SPEC = {"name": "ready",
+               "description": "全板 todo 任务可派/受阻判定（续派脚手架；本地面——壳层本地跑 agora ready --json，不经服务端）",
+               "inputSchema": {"type": "object", "properties": {}, "required": []}}
 
 
 def _err(rid, code, message):
@@ -336,7 +342,8 @@ def handle(msg):
             tools = _v3_tools()  # 冷启动容错（Req: F230）：内含自 lift＋退避重试
         except (OSError, ValueError) as e:  # 不可达/形状异常（rid 内报因）
             return _err(rid, -32000, f"服务不可达（tools）: {e}")
-        return {"jsonrpc": "2.0", "id": rid, "result": {"tools": tools}}
+        return {"jsonrpc": "2.0", "id": rid,
+                "result": {"tools": tools + [_READY_SPEC]}}
     if method == "tools/call":
         return _tools_call(rid, msg.get("params") or {})
     if rid is None:  # 其余通知：静默
@@ -360,6 +367,25 @@ def _tools_call(rid, params):
         return {"jsonrpc": "2.0", "id": rid,
                 "result": {"content": [{"type": "text",
                                         "text": json.dumps({"ok": True, "waited": secs})}]}}
+    if name == "ready":  # 壳层本地续派脚手架（ag-6b3783cb）：agora ready --json 全板可派/受阻
+        exe = shutil.which("agora")
+        if exe is None:
+            return _err(rid, -32603, "PATH 未见 agora CLI——ready 为壳层本地面，"
+                                     "需 agora 可执行在 PATH（或改用 CLI agora ready --json）")
+        try:
+            p = subprocess.run([exe, "ready", "--json"], capture_output=True,
+                               text=True, encoding="utf-8", timeout=60, check=False)
+            if p.returncode == 0:  # --json 恰一行（run_ready 单行 json.dumps）
+                line = (p.stdout or "").strip().splitlines()[-1]
+                return {"jsonrpc": "2.0", "id": rid,
+                        "result": {"content": [{"type": "text",
+                                                "text": json.dumps(json.loads(line), ensure_ascii=False)}]}}
+            return _err(rid, -32603, f"agora ready 失败（rc={p.returncode}）: "
+                                     f"{(p.stderr or '').strip()[-200:]}")
+        except subprocess.TimeoutExpired:
+            return _err(rid, -32603, "agora ready 超时（>60s）")
+        except (OSError, ValueError, IndexError) as e:  # 拉起失败/应答非 JSON/空 stdout
+            return _err(rid, -32603, f"agora ready 失败: {e}")
     if not args.get("_token"):
         return _err(rid, -32001, "缺 _token（插件未附牌）——本次调用未送达 agorad（非服务拒），稍候重试即自愈")
     try:

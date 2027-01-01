@@ -190,7 +190,7 @@ def phase_catalog(wheel_path, old_pid=None):
         mcp.close()
     if info["name"] != "agora": _fail(f"initialize serverInfo.name={info['name']!r} ≠ agora")
     catalog, judge, installed_ver = _installed_face()
-    expected = set(catalog) | {"sleep"}  # 21 服务端工具＋壳层 sleep（contracts 单源投影）
+    expected = set(catalog) | {"sleep", "ready"}  # 21 服务端＋壳层 sleep/ready（contracts 单源投影＋壳本地面）
     if tools != expected:
         _fail(f"tools/list 与 CATALOG 不等：仅 tools={sorted(tools - expected)[:5]} 仅 CATALOG={sorted(expected - tools)[:5]}")
     sj = _service_json()
