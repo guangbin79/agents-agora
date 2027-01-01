@@ -21,6 +21,7 @@ T8 边界：done 后 merged/closed 链与 verify 执行体归 T9（本服务 tra
 全文与 wiki 页渲染归装配/transport——dispatch 仅发最小开工信封。
 """
 import dataclasses
+import graphlib
 import json
 import os
 import pathlib
@@ -337,10 +338,20 @@ class TaskService:
             self._reject(tid, actor_sid, "invalid_argument",
                          f"client_key 须为非空字符串（≤200 字符、无控制字符；"
                          f"收到 {client_key!r}）")
-        after = ex["after"]
-        if after is not None and self._store.get_task(after) is None:
-            self._reject(tid, actor_sid, "not_found",
-                         f"after: 前任务 {after} 不存在")
+        after = ex["after"]  # fan-in：str→单元素（wire 兼容归一）；list→tuple 全元素原样存
+        if after is None:
+            after = ()
+        elif isinstance(after, str):
+            after = (after,) if after else ()
+        elif isinstance(after, (list, tuple)):
+            after = tuple(after)
+        else:
+            self._reject(tid, actor_sid, "invalid_argument",
+                         f"after: 须为字符串或列表（收到 {after!r}）")
+        for pred in after:  # 逐前驱存在性校验（单值语义保留）
+            if self._store.get_task(pred) is None:
+                self._reject(tid, actor_sid, "not_found",
+                             f"after: 前任务 {pred} 不存在")
         now = self._now()  # v2 优先级：显式命令 > worker 继承（Req: F306
         # quick 历史判定路随车道退役删除）
         if verify_cmd is not None:
@@ -421,8 +432,18 @@ class TaskService:
                 return x.id  # 幂等命中：零新行/零事件
         if ex["req_id"] is not None:  # F34 发放面查重（幂等命中后）
             self._req_check(tid, actor_sid, project_dir, ex["req_id"])
-        depth = 1 + max((t.chain_depth for t in self._store.tasks_all()
-                         if t.worker_sid == actor_sid), default=0)
+        rows = {x.id: x for x in self._store.tasks_all()}
+        graph = {x.id: set(x.after) for x in rows.values() if x.after}
+        graph[tid] = set(after)  # after 空＝无新边，环检仍覆盖全板现存边（fail-closed）
+        try:  # fan-in：create 全图环检（全板＋本单 after 边，graphlib）
+            graphlib.TopologicalSorter(graph).prepare()
+        except graphlib.CycleError as e:
+            self._reject(tid, actor_sid, "conflict",
+                         f"after: 链成环（{' → '.join(e.args[1])}）"
+                         "——修正任务依赖后重建")
+        depth = 1 + max((rows[p].chain_depth for p in after  # join：1＋max(未结前驱链深)
+                         if rows[p].state not in _FROZEN),  # 冻结前驱（已结/已取消）
+                        default=0)  # 不继承链深——skip-confirm 后继可派回归口径（test_after_stop.test_c）
         now = self._now()
         head = " ".join(str((title or (goal.splitlines()[0][:40]
                                        if goal else tid)) or tid).split())
@@ -432,7 +453,7 @@ class TaskService:
                     harness=harness or "opencode",  # Req: F184
                     root_sid=root_sid, dispatcher_sid=actor_sid,
                     created_ms=now, updated_ms=now,
-                    after=((after,) if after else ()), client_key=client_key,
+                    after=after, client_key=client_key,  # 已归一 tuple（create 头部）
                     group=group,  # Req: F258
                     project_dir=project_dir, target_branch=target_branch,
                     verify_pending=verify_pending,
@@ -566,14 +587,15 @@ class TaskService:
                 seen.add(cur)
                 nxt = self._store.get_task(cur)
                 cur = nxt.after[0] if nxt is not None and nxt.after else None
-            pred = self._get(dep)
-            failed_cancel = (pred.state == "cancelled"
-                             and str(pred.cancel_reason or "").startswith(
-                                 "dependency_failed"))
-            if pred.state not in _AFTER_OK or failed_cancel:
-                self._reject(tid, actor_sid, "conflict",
-                             f"after: 前任务 {dep} 未成功或由 dispatcher 有意"
-                             "跳过（B7）")
+            for pid in t.after:  # fan-in：全集放行门（口径＝CLI _released 同字面）
+                pred = self._get(pid)
+                failed_cancel = (pred.state == "cancelled"
+                                 and str(pred.cancel_reason or "").startswith(
+                                     "dependency_failed"))
+                if pred.state not in _AFTER_OK or failed_cancel:
+                    self._reject(tid, actor_sid, "conflict",
+                                 f"after: 前任务 {pid} 未成功或由 dispatcher 有意"
+                                 "跳过（B7）")
         delivery = t.delivery  # Req: F98 重派开新交付轮（身份字段不动）
         if delivery is not None and delivery.status == "failed":
             delivery = dataclasses.replace(  # Req: F105 残值必清（B1 同口径）
@@ -907,12 +929,14 @@ class TaskService:
         return True
 
     def stop_after_failed(self, tid):
-        """前驱终态失败：停止整条 after 后继链（dependency_failed 带指针）。"""
+        """前驱终态失败：全图后继 BFS 停止（逆向邻接——after 全集含失败
+        tid 即直接后继，逐层下钻；join 多前驱扩面）。
+        Req: F285（dependency_failed 带指针）。"""
         stopped, seen, pending = [], {tid}, [tid]  # W-2/F38：显式栈防深链递归
         while pending:
             parent = pending.pop()
             for x in self._store.tasks_all():
-                if not x.after or x.after[0] != parent or x.id in seen:
+                if not x.after or parent not in x.after or x.id in seen:
                     continue
                 seen.add(x.id)
                 if x.state not in _FROZEN:

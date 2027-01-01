@@ -358,8 +358,10 @@ class TestWorkerMatrix(_Base):  # 断言2
                          ("/repo", "v3-runtime", "prov/m"))
         self.assertEqual(t.verify,
                          self.storage.get_task("ag-p1").verify)  # 整体继承
+        # fan-in 公式（ag-6b37b0eb）：depth＝1＋max(未结前驱链深)——子单无
+        # after 前驱＝1（旧 actor 公式为 2；已知行为变化，验收以新公式为准）
         self.assertEqual((t.dispatcher_sid, t.root_sid, t.chain_depth),
-                         (WORKER, DISPATCHER, 2))
+                         (WORKER, DISPATCHER, 1))
 
     def test_explicit_other_repo_rejected(self):
         with self.assertRaises(ContractError) as cm:
@@ -433,7 +435,8 @@ class TestGroupField(_Base):  # Req: F258 断言：task_create group 面（A1）
         self.assertEqual({t.id for t in self.storage.tasks_all()}, {"ag-pg"})
         t = self.storage.get_task(self.svc.create(
             WORKER, "worker", self._spec_g(None)))  # 缺省强制继承
-        self.assertEqual((t.group, t.chain_depth), ("ag-build", 2))
+        # fan-in 公式（ag-6b37b0eb）：无 after 前驱＝1（旧 actor 公式为 2）
+        self.assertEqual((t.group, t.chain_depth), ("ag-build", 1))
 
     def test_absent_group_stays_none(self):
         self.assertIsNone(self.storage.get_task(self.mk()).group)
