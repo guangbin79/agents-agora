@@ -2063,12 +2063,12 @@ def _delivery_ms(row):
 _NOT_RELEASED = " 未放行（须 merged/closed/cancelled）"  # ready/blocked why 点名后缀
 
 
-def ready_model(board, links, sheets, cache):
+def ready_model(board, links, sheets):
     """全板 todo 任务的可派/受阻判定（ready 续派脚手架）：判定单源复用
-    既有函数——页上机读绑定走 is_ready（依赖∪串行口径）；散单＋prose 绑定
-    走 after 判定（行取 _view_row：view 件全字段优先、缺文件回退明细；
-    None→[]/str→[str]/list 原样归一），逐前驱 _released（cancelled 须非
-    dependency_failed，cancel_reason 取该前驱 _view_row）。
+    既有函数——页上机读绑定走 is_ready（依赖∪串行口径，vt 实参＝full 行
+    投影 {tid: 行}）；散单＋prose 绑定走 after 判定（行直读 /board full：
+    list 原样、None→[]、str→[str] 归一），逐前驱 _released（cancelled 须
+    非 dependency_failed，cancel_reason 直读 full 行）。
     返回 {"ready":[...],"blocked":[...]}；页绑定行附 label/page。"""
     tasks = board.get("tasks") or {}
     states = task_states(board)
@@ -2079,7 +2079,7 @@ def ready_model(board, links, sheets, cache):
         if link is not None:  # 页绑定（机读或 prose）行带上下文
             row.update(label=link.get("label"), page=link.get("page"))
         if link is not None and link.get("machine"):
-            if is_ready(link, states, cache, sheets):
+            if is_ready(link, states, tasks, sheets):
                 ready.append(row)
                 continue
             s = sheets.get(link["page"])
@@ -2089,10 +2089,10 @@ def ready_model(board, links, sheets, cache):
                 whys = [p + " 前驱未绑定" if not pt else
                         f"{pt} {states.get(pt)}{_NOT_RELEASED}"
                         for p, pt in _preds_tids(s, link["label"])
-                        if not pt or not _released(states.get(pt), cache.get(pt))]
+                        if not pt or not _released(states.get(pt), tasks.get(pt))]
             blocked.append(dict(row, why="；".join(whys)))
             continue
-        after = (_view_row(tid, cache) or {}).get("after")
+        after = (tasks.get(tid) or {}).get("after")
         if after is None:
             after = []
         elif isinstance(after, str):
@@ -2101,7 +2101,7 @@ def ready_model(board, links, sheets, cache):
                 f"{pt} {states.get(pt)}{_NOT_RELEASED}"
                 for pt in after
                 if pt not in tasks
-                or not _released(states.get(pt), _view_row(pt, cache))]
+                or not _released(states.get(pt), tasks.get(pt))]
         if whys:
             blocked.append(dict(row, why="；".join(whys)))
         else:
@@ -2290,8 +2290,9 @@ def run_briefing(a):
 
 def run_ready(a):
     """agora ready [--json]：全板 todo 任务的可派/受阻判定（只读联网）。
-    cache 双路预热：todo 任务逐单取行（散单 after 面）＋机读绑定前驱
-    （放行面，cancel_reason 仅 view 件有）。"""
+    数据源＝单次 /board full 直读（full 行自带 after/cancel_reason，零
+    view 件补读）。同版部署前提：旧 agorad 无此两键时 after→[]、
+    cancel_reason→None 静默失真（本仓 install.sh 同版部署消解）。"""
     try:
         board = fetch_full_board()
     except (Fail, Transient) as e:
@@ -2299,17 +2300,7 @@ def run_ready(a):
     pages = _orch_pages()
     sheets = {p: parse_sheet(t) for p, _, t in pages}
     links = sheet_links({p: t for p, _, t in pages})
-    cache = {}
-    for tid, t in (board.get("tasks") or {}).items():
-        if t.get("state") == "todo":
-            _view_row(tid, cache)
-    for l in links.values():
-        s = sheets.get(l["page"])
-        if s is not None and l["machine"]:
-            for _, pt in _preds_tids(s, l["label"]):
-                if pt:
-                    _view_row(pt, cache)
-    m = ready_model(board, links, sheets, cache)
+    m = ready_model(board, links, sheets)
     if a.json:
         print(json.dumps(m, ensure_ascii=False))
         return 0

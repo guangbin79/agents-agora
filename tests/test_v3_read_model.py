@@ -246,6 +246,21 @@ class TestGoldenDetailKeys(unittest.TestCase):
         self.assertIs(row["in_gate"], True)
 
 
+class TestFullRowAfterCancelReason(unittest.TestCase):
+    """full 板行 after/cancel_reason 两键投影（ready 单源取数面）：after＝
+    域全列表投影（与明细面 after[0] 单值形态分叉）；cancel_reason 恒在键，
+    None 表无（F266 明细面同口径）。"""
+
+    def test_after_list_projection_and_cancel_reason_key(self):
+        row = httpface.task_row(domain.Task(id="ag-7", after=("ag-1", "ag-2")))
+        self.assertEqual(row["after"], ["ag-1", "ag-2"])
+        self.assertIn("cancel_reason", row)
+        self.assertIsNone(row["cancel_reason"])
+        self.assertEqual(httpface.task_row(
+            domain.Task(id="ag-6", cancel_reason="manual"))["cancel_reason"],
+            "manual")
+
+
 class TestProjectionResolvingWindow(unittest.TestCase):
     """Req: F266 — reply 崩窗 RESOLVING 行两列表皆不入（pending＝未决、
     recent＝已决，中缀态不冒充任一；ocr 评审轮 finding 修复锚）。"""

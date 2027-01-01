@@ -115,7 +115,7 @@
   "wiki_write": ["path", "text", "mode", "expected_hash"]
  },
  "board_full_view": {
-  "task_fields": ["state", "title", "worker_sid", "dispatcher_sid", "last_seen", "created", "project_dir", "in_gate", "model", "usage", "delivery", "waiting_on", "review_fail_streak", "gate_resource", "gate_artifact"],
+  "task_fields": ["state", "title", "worker_sid", "dispatcher_sid", "last_seen", "created", "project_dir", "in_gate", "model", "usage", "delivery", "waiting_on", "after", "cancel_reason", "review_fail_streak", "gate_resource", "gate_artifact"],
   "verify_budget_key": "verify_budget",
   "top_keys": ["buckets", "events", "forest", "stats", "tasks"]
  },

@@ -117,10 +117,12 @@ def _delivery_row(d):
 
 
 def task_row(t):
-    """domain.Task→v2 board 行：白名单 16 键条件投影＋verify_budget（F126）。
+    """domain.Task→v2 board 行：白名单 18 键条件投影＋verify_budget（F126）。
 
     usage＝Req: F211 (F57) 经济投影：行内 dict 原样带、缺席行不投影（v2
     report.full_view 同口径——采集点见 gateverify._collect_usage）。
+    after＝域全列表投影（与明细面 after[0] 单值形态分叉，两面异形既定
+    事实）；cancel_reason＝恒在键，None 表无（F266 明细面同口径）。
     """
     gate = t.gate
     row = {
@@ -131,6 +133,7 @@ def task_row(t):
         "in_gate": gate.in_gate, "model": t.model,
         "delivery": None if t.delivery is None else _delivery_row(t.delivery),
         "waiting_on": t.waiting_on,
+        "after": list(t.after), "cancel_reason": t.cancel_reason,
         "review_fail_streak": gate.review_fail_streak}
     if t.usage is not None:
         row["usage"] = t.usage  # Req: F211 (F57) 行内 dict 原样带
