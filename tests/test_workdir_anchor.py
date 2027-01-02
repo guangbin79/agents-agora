@@ -1,4 +1,4 @@
-"""ag-6b38507f — workdir 锚定：D1 wire/D2 宿主/D3 派发 cwd＋boot/D4 缺失拒＋回收/D5 门 verify cwd/D6 无锚不变（并入 D3）/D7 reinject/D8 探针缓存键（桩沿 test_v3_task_service）。"""
+"""ag-6b38507f — workdir 锚定：D1 wire/D2 宿主/D3 派发 cwd＋boot/D4 缺失拒＋回收/D5 门 verify cwd/D6 无锚不变（并入 D3）/D7 reinject/D8 探针缓存键（桩沿 test_v3_task_service）；ag-6b385e08 I1 集成相 verify cwd 锚定。"""
 import shutil
 import unittest
 from pathlib import Path
@@ -27,6 +27,17 @@ def _seed(storage, tid, **over):
                registered_at_ms=1), **over}
     with storage.uow():
         storage.upsert_task(Task(**row))
+
+
+class _IntegrationGitx(GitxStub):  # I1 桩面：基桩缺集成相三法
+    def build_integration(self, target, integration, branch):
+        self.calls.append(("build_integration", integration, branch))
+
+    def merge_ff(self, env, integration):
+        return "ok"
+
+    def remove_integration(self, integration, target):
+        self.calls.append(("remove_integration", integration))
 
 
 class TestWorkdirAnchor(unittest.TestCase):
@@ -118,3 +129,23 @@ class TestWorkdirAnchor(unittest.TestCase):
         cwd, boot = self.oc.created[-1][1], self.oc.boots[-1]
         self.assertEqual(cwd, "/tmp/envs/t7/src/deep")  # 第二建会话点同锚
         self.assertIn("工作锚: src/deep", boot)
+
+    def test_integration_verify_workdir_cwd(self):  # I1（ag-6b385e08）
+        gitx = _IntegrationGitx()
+        _seed(self.storage, "ti", state="done", env_base="e" * 40,
+              workdir="src/sub", commit="c" * 40, verify_base_exempt=True)
+        rec = []
+
+        def run(env, cmd, **kw):  # env 相绿放行→集成相红短路落账链
+            rec.append(env)
+            return (0, "ok") if len(rec) == 1 else (1, "boom")
+
+        gate = GateVerifyService(self.storage, gitx, run,
+                                 messaging=MessagingService(self.storage, self.oc, home=str(self.home.path), clock=self.clock),
+                                 anchors=lambda env: {"head": "c" * 40, "base": "e" * 40, "clean": True},
+                                 home=str(self.home.path), clock=self.clock)
+        outcome = gate._run("ti", self.storage.get_task("ti"))
+        self.assertEqual(rec, ["/tmp/envs/ti/src/sub",  # env 相（D5 同面）
+                               "/tmp/envs/ti__gate/src/sub"])  # 集成相＝__gate 树/<workdir>
+        self.assertEqual(outcome, "reopened")  # 集成相红路由＝真到达集成段
+        self.assertIn(("remove_integration", "/tmp/envs/ti__gate"), gitx.calls)

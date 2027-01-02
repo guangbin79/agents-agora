@@ -1310,7 +1310,8 @@ class GateVerifyService:
         if report:
             self._audit(tid, "checkout_materialize", note=report)
         rc, out, art = self._exec(
-            tid, "integration_verify", "integration", integration,
+            tid, "integration_verify", "integration",
+            self._anchor_dir(t, integration),  # ag-6b385e08 集成 verify cwd 共面
             with_shell_exports(t.verify.cmd,
                                {"AGORA_INTEGRATION_BASE": before}),
             runner, extra={"integration_base": before})
