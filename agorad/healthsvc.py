@@ -262,6 +262,7 @@ class HealthService:
         # Req: F299 unpublished 退避：(仓,分支,根派发方) -> (次数, 末拍时刻,
         # 末拍 ahead)——纯内存态（重启重新计数），出账＝该键下已无未出版
         self._unpub_esc = {}
+        self._unpub_probe = {}  # (仓, 支) -> (探测时刻, fail 态)：分区退避防逐 tick 阻塞
         # Req: F160 僵死梯子布防账（内存态，v2 同款）：tid -> (nudge 时刻,
         # updated_ms 基线, 任务链末条消息 ts 基线, 退避窗 ms, nudge 时
         # worker_sid, nudge 时 state)——nudge 成功才布防，窗尽零产出即
@@ -1100,12 +1101,25 @@ class HealthService:
                 if unpublished:
                     unpub.setdefault(key, []).append((delivered_base, tid,
                                                       pub))
+        rechecked = {}  # (仓, 分支) -> 重核结论（按仓支去重）
         for key, rows in unpub.items():
-            # Req: F299 聚合拍：每键一条序列——同批欠账至多 3 拍；ahead
-            # 较末拍变化（又有新合并）不等退避立即重拍并重置计数
+            rb = key[:2]  # ag-6b38ac6e 升级前重核；仅 fail 态按 GAP0_MS 防逐 tick 阻塞
+            if rb not in rechecked:
+                c = self._unpub_probe.get(rb)
+                hit = c and c[1] and now - c[0] < GAP0_MS
+                v = "fail" if hit else self._unpub_recheck(*rb)
+                if not hit:
+                    self._unpub_probe[rb] = (now, v == "fail")
+                rechecked[rb] = v
+            verdict = rechecked[rb]
+            if verdict == "synced":  # 已同步：跳过＋该键退避账 resolved
+                self._unpub_esc.pop(key, None)  # 不再按旧 artifact 重放
+                continue
             n, last, ahead0 = self._unpub_esc.get(key, (0, 0, None))
-            ahead = rows[0][2].get("ahead")
-            if ahead0 is not None and ahead != ahead0:
+            ahead, unverifiable = (rows[0][2].get("ahead"), False) if verdict == "fail" else (
+                (verdict, False) if verdict is not None else ("unverifiable", True))
+            # Req: F299 聚合拍：同批至多 3 拍；实测 ahead 变化重置计数（unverifiable 不重置）
+            if ahead0 is not None and ahead != ahead0 and not unverifiable:
                 n = 0
             elif now - last < self._gap(n) or n >= 3:
                 continue
@@ -1115,7 +1129,11 @@ class HealthService:
                 raw=f"branch={rows[0][2].get('branch')} ahead={ahead} "
                     f"unpublished={len(rows)} "
                     f"tasks={' '.join(r[1] for r in rows[:10])}")
-            self._unpub_esc[key] = (n + 1, now, ahead)
+            self._unpub_esc[key] = (n + 1, now,
+                                    None if unverifiable else ahead)
+        live_rb = set(rechecked) | {(k[0], k[1]) for k in unpub_sick}
+        for rb in set(self._unpub_probe) - live_rb:
+            del self._unpub_probe[rb]
         for key in list(self._unpub_esc):  # 出账：该键下已无未出版任务
             if key not in unpub and key not in unpub_sick:
                 del self._unpub_esc[key]
@@ -1125,6 +1143,29 @@ class HealthService:
         for tid in list(self._settled_audit):
             if tid not in tasks:
                 del self._settled_audit[tid]
+
+    def _unpub_recheck(self, repo_dir, branch):
+        """unpublished 重核（ag-6b38ac6e；仅此路径允许 ls-remote，getattr 探测
+        缺席即 fail-open）："synced"＝已同步（含 ahead==0 远端严格领先）；
+        int>0＝ahead 实测；None＝远端对象不在本地；"fail"＝缺席/病/无支。"""
+        fn = getattr(self._gitx, "publication_remote_sha", None)
+        ahead_fn = getattr(self._gitx, "ahead_from", None)
+        if not (callable(fn) and callable(ahead_fn)):
+            return "fail"
+        try:
+            remote = fn(repo_dir, branch)
+            tip = self._gitx.local_branch_sha(repo_dir, branch)
+        except Exception:  # ls-remote 超时/病、本地支解析病：fail-open
+            return "fail"
+        if not remote:  # 空输出（远端无此支）→ fail-open 照常升级
+            return "fail"
+        if remote == tip:
+            return "synced"
+        try:
+            ahead = ahead_fn(repo_dir, remote, branch)
+        except Exception:  # 远端对象不在本地（他人先推）等
+            return None
+        return "synced" if ahead == 0 else ahead
 
     def _content_settled(self, tid, project_dir, commit, branch,
                          since=None) -> bool:

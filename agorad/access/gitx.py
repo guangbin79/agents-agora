@@ -22,6 +22,8 @@ _RAND = string.ascii_lowercase + string.digits
 # rmtree 撞写重试参数：worker 评审环进程合并后仍可能往 env/.review-loop/ 写文件
 _RMT_TRIES = 4
 _RMT_WAIT = 0.5
+# unpublished 升级重核 ls-remote 显式超时（ag-6b38ac6e：仅重核路径联网）
+_REMOTE_PROBE_TIMEOUT = 15
 # ag-9a680b（gt-fc6fb2 家族）：merge 拒绝「untracked working tree files
 # would be overwritten」＝脏面家族（dirty）——绝不报 failed（busy）更绝不
 # non-ff。advance 前置 porcelain 检查与 merge 之间的竞窗（构建进程并发写
@@ -553,6 +555,33 @@ class Gitx:
         out["ahead"] = int(c.stdout.strip()) if c is not None \
             and c.returncode == 0 else 0
         return out
+
+    def publication_remote_sha(self, repo_dir: str,
+                               branch: str) -> str | None:
+        """远端支 tip 实测（ag-6b38ac6e，unpublished 重核专用）：ls-remote
+        单次调用、显式 timeout（_git killpg 形态）、不改本地 ref；远端无
+        此支/无有效 SHA＝None；超时如实 RuntimeError。F109 仅此路径联网。"""
+        r = self._git(["ls-remote", "origin", f"refs/heads/{branch}"],
+                      cwd=repo_dir, check=False,
+                      timeout=_REMOTE_PROBE_TIMEOUT)
+        if r.returncode != 0:
+            raise RuntimeError(f"git ls-remote origin {branch}: {r.stderr.strip()}")
+        for ln in r.stdout.splitlines():
+            sha, _, ref = ln.partition("\t")
+            if ref.strip() == f"refs/heads/{branch}" and self._SHA40.fullmatch(sha):
+                return sha.lower()
+        return None
+
+    def ahead_from(self, repo_dir: str, base_sha: str, branch: str) -> int:
+        """本地支相对基 SHA 的 ahead 实测（零网络，rev-list --count）；
+        基对象不在本地如实 RuntimeError，交调用方折算 unverifiable。"""
+        base_sha = self._check_sha(base_sha)
+        r = self._git(["rev-list", "--count",
+                       f"{base_sha}..refs/heads/{branch}"],
+                      cwd=repo_dir, check=False)
+        if r.returncode != 0:
+            raise RuntimeError(f"git rev-list --count {base_sha[:12]}: {r.stderr.strip()}")
+        return int(r.stdout.strip())
 
     def published_on_origin(self, repo_dir: str, commit: str,
                             branch: str) -> bool:

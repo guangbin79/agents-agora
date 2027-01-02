@@ -1324,7 +1324,9 @@ class TestGateBaselineLocalOnly(unittest.TestCase):
 
     def test_no_network_spawned_anywhere(self):  # Req: F109
         """Popen 全记录：baseline/contains/build_env/build_integration/diff_stats
-        全链不 spawn fetch/push/ls-remote。"""
+        全链不 spawn fetch/push/ls-remote。F109 口径同步（ag-6b38ac6e）：
+        unpublished 重核路径允许 ls-remote（timeout+fail-open），其余调用链
+        维持零网络，新原语不入被守卫链。"""
         self._peer_whitespace_advance()  # 夹具先行：本地支严格落后 origin
         real_popen = subprocess.Popen
         with mock.patch.object(gitx_mod.subprocess, "Popen",
@@ -1340,6 +1342,18 @@ class TestGateBaselineLocalOnly(unittest.TestCase):
             for bad in ("fetch", "push", "ls-remote"):
                 self.assertNotIn(bad, args, f"network op spawned: {args}")
         self.assertTrue(argv)  # 确有 git 调用被记录（非空断言防空转绿）
+
+    def test_publication_remote_sha_and_ahead_from(self):  # Req: ag-6b38ac6e
+        h0 = self._head(self.repo)
+        self.assertEqual(self.gx.publication_remote_sha(str(self.repo), "master"), h0)
+        self._commit(self.repo, {"src.py": "v2"}, "ahead")
+        self.assertEqual(self.gx.ahead_from(str(self.repo), h0, "master"), 1)
+        self._peer_whitespace_advance()  # 他人先推：远端新对象不在本地
+        peer = self.gx.publication_remote_sha(str(self.repo), "master")
+        with self.assertRaises(RuntimeError):
+            self.gx.ahead_from(str(self.repo), peer, "master")
+        self.assertIsNone(self.gx.publication_remote_sha(str(self.repo), "no-such"))
+        self.assertEqual(self._git(["rev-parse", "refs/remotes/origin/master"], cwd=self.repo).stdout.strip(), h0)
 
     def test_network_primitives_removed(self):  # Req: F109
         """网络原语面整体移除：方法不复存在，调用即 AttributeError——生产码
