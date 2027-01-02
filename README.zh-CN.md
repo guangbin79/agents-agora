@@ -189,6 +189,7 @@ agora-install
 | `AGORA_QUICK_MAX_FILES` / `_LINES` | `3` / `30` | 历史 quick 行包络（车道已退役，仅存量行） |
 | `AGORA_GATE_ARTIFACT_KEEP` | `50` | 每任务保留的 gate 产物数 |
 | `AGORA_DISPATCH_PROBE_TIMEOUT` | `30` | 派发时 base-red 探针上限（秒） |
+| `AGORA_QUOTA` | `6` | 单池并发任务配额（[1,32]，坏值启动即拒） |
 | `AGORA_GATE_MAX_CONCURRENT` | `1` | 可同时过门的异仓数上限 |
 | `AGORA_VERIFY_INFRA_GRACE` | `1800` | signal 失败兜底重排前的宽限窗口 |
 | `$AGORA_HOME/.agora/agorad.env` | — | 旋钮缺省文件（`KEY=VALUE`），重启不丢 |

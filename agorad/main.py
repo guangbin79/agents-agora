@@ -25,6 +25,7 @@ from agorad.access.oc import Oc, discover
 from agorad.compose import V3Stack, load_verify_profiles as load_profiles_v3  # Req: F158 v3 部署装配（main＝唯一装配文件）
 from agorad.gitstore import StorageError  # Req: F218——GitStore 拒开族（外来账本/日志损毁）收口入口（旧家 agorad/storage.py 类平移）
 from agorad.serverv3 import lifecycle_log, serve_forever_v3  # Req: F158
+from agorad.tasksvc import _QUOTA  # F41/F45 池配额缺省单源（旋钮缺省与 TaskService 同源）
 
 _VERSION = "1.0.0"  # Req: F192——1.0 里程碑（pyproject 动态 version 唯一源）
 _LOCK_PATH = "agorad.lock"  # 与 v2 时代同锁位（跨版本互斥语义沿名保留）
@@ -188,6 +189,23 @@ def dispatch_probe_timeout_from_env():
     return v
 
 
+def quota_from_env():
+    """F41/F45 池并发配额旋钮（[1,32] 内正整数，缺省随 tasksvc._QUOTA）；
+    absent/空＝缺省，坏值/越界启动即拒，不静默钳制。"""
+    raw = os.environ.get("AGORA_QUOTA", "").strip()
+    if not raw:
+        return _QUOTA
+    try:
+        v = int(raw)
+    except ValueError:
+        raise ValueError(
+            f"AGORA_QUOTA 须为 [1,32] 内正整数（收到 {raw!r}）") from None
+    if not 1 <= v <= 32:
+        raise ValueError(
+            f"AGORA_QUOTA 须为 [1,32] 内正整数（收到 {raw!r}）")
+    return v
+
+
 def instance_identity(home):
     """F96 稳定实例身份：hostname + AGORA_HOME realpath 的 sha256 前 8 位——
     同机同 home 跨重启恒等、异机/异 home 互异；入 Gitx 属主化 env 命名。"""
@@ -252,6 +270,7 @@ def main():
         quick_files, quick_lines = quick_limits_from_env()
         artifact_keep = artifact_keep_from_env()  # Req: F291
         dispatch_probe_timeout = dispatch_probe_timeout_from_env()  # Req: F305
+        quota = quota_from_env()  # F41/F45 池配额旋钮
     except ValueError as e:
         print(str(e), file=sys.stderr)
         return 2
@@ -274,7 +293,8 @@ def main():
                         quick_max_files=quick_files,
                         quick_max_lines=quick_lines,
                         artifact_keep=artifact_keep,  # Req: F291
-                        dispatch_probe_timeout=dispatch_probe_timeout)  # Req: F305
+                        dispatch_probe_timeout=dispatch_probe_timeout,  # Req: F305
+                        quota=quota)  # F41/F45 池配额旋钮
     except (ValueError, StorageError, OSError) as e:
         # 画像坏/外来账本拒开（StorageError 族）/git 缺席·坏权限·盘满等环境面
         # （OSError 族）——一律干净 rc=2 报因，不泼 traceback（评审环 B-F1）

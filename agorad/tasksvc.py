@@ -22,6 +22,7 @@ T8 边界：done 后 merged/closed 链与 verify 执行体归 T9（本服务 tra
 """
 import dataclasses
 import graphlib
+import hashlib
 import json
 import os
 import pathlib
@@ -74,7 +75,9 @@ def worker_generation(oc):
         return None
 
 _MAX_DEPTH = 5  # 设计原值（2026-10-26 spec 保险丝 chain_depth<5，join 树可生长）；F135 落地漂移 3，ag-6b37cdea 回归
-_QUOTA = 6  # F41/F45：池并发配额
+_QUOTA = 6  # F41/F45：池并发配额（旋钮 AGORA_QUOTA 缺省单源，main.quota_from_env 读取）
+_PROBE_CACHE_TTL_MS = 600_000  # F305 探针进程内缓存 TTL：age<TTL 命中（＝TTL 过期，K5 锚口径）
+_PROBE_CACHE_MAX = 256  # F305 缓存容量触发的过期清扫阈（老键随 env_base 前移不再被访问，见 _probe_for）
 _ACTIVE = ACTIVE_TASK_STATES  # Req: F290 单源引用（在飞六态）
 _AFTER_OK = frozenset({"merged", "closed", "cancelled"})  # cancelled 须非 dependency_failed
 _FROZEN = FROZEN_TASK_STATES    # Req: F270 冻结集引用——cancel 不触碰（merged 不逆转）
@@ -252,6 +255,7 @@ class TaskService:
         self._seen_window_ms = seen_window_ms
         self._seen = {}       # tid -> candidate last_seen_ms（内存态）
         self._seen_flushed = {}  # tid -> 上次持久时点（批量窗节流锚）
+        self._probe_cache = {}  # F305 探针进程内缓存：键->(红行, 存入 ms)（_probe_for）
 
     # ---- F2/F94/F95 建任务（spec＝contracts.validate_task_create 规范形） ----
 
@@ -650,8 +654,7 @@ class TaskService:
             # 跳过面与门内探针一致（F107）＋env 已在盘（重派：树上可能
             # 带上一轮 worker 改动，不再是 base 树）——此处 env 刚建＝纯
             # base 树，正是试跑位（env 已建、牌未签、无在飞投影）
-            probe_row = self._dispatch_probe(tid, actor_sid, env, t,
-                                             env_base)
+            probe_row = self._probe_for(tid, actor_sid, env, t, env_base)
         # Req: F184/F191 harness 归一（F263 提前到 boot 构造前——工具名按宿主取用，
         # F312 起也供 BOOT_DANGER_TOOL 形参）
         hs = t.harness or "opencode"
@@ -746,6 +749,30 @@ class TaskService:
                 "credential": cred_path}
 
     # ---- Req: F305 派发时 base-red 探针（F107 前移：env 已建、牌未签） ----
+
+    def _probe_for(self, tid, actor_sid, env, t, env_base):
+        """F305 探针进程内缓存（实例级生命周期＝daemon 进程，无持久化）：
+        键 (project_dir, env_base, sha256(verify_cmd))，值 (probe_row, 存入
+        时刻 ms)；age<TTL 复用红行，miss/过期实跑回填（达 _PROBE_CACHE_MAX
+        顺带扫过期条目——老键随 env_base 前移不再被访问，仅按键逐出封不住
+        顶）。缓存值域天然只含红行：绿＝无判别力，_dispatch_probe 内
+        _reject 在任何缓存写入之前抛出（绿拒派语义零改动）；不确定（None）
+        无判别力不入缓存。仅新建 env 探针路径调用（env 在盘重派不探针）。"""
+        key = (t.project_dir, env_base,
+               hashlib.sha256((t.verify.cmd or "").encode("utf-8")).hexdigest())
+        hit = self._probe_cache.get(key)
+        if hit is not None and self._now() - hit[1] < _PROBE_CACHE_TTL_MS:
+            return hit[0]
+        if hit is not None:
+            del self._probe_cache[key]  # 过期即逐出（仅本键）
+        if len(self._probe_cache) >= _PROBE_CACHE_MAX:  # 老键不再被访问（env_base 前移）：顺带扫过期防滞留
+            now = self._now()
+            self._probe_cache = {k: v for k, v in self._probe_cache.items()
+                                 if now - v[1] < _PROBE_CACHE_TTL_MS}
+        row = self._dispatch_probe(tid, actor_sid, env, t, env_base)
+        if row is not None:  # 红＝判别行回填（绿已在上面拒派＝写入之前）
+            self._probe_cache[key] = (row, self._now())
+        return row
 
     def _dispatch_probe(self, tid, actor_sid, env, t, env_base):
         """Req: F305 派发时 base-red 探针（F107 前移，env 已建、牌未签）：

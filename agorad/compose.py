@@ -93,6 +93,7 @@ from agorad.tasksvc import (
     BOOT_DONE_FREEZE,
     BOOT_PROCESS_SCOPE,
     TaskService,
+    _QUOTA,
     worker_generation,
 )
 from agorad.timersvc import TimerService
@@ -873,7 +874,8 @@ class V3Stack:
                  verify_infra_grace=1800.0, artifact_keep=50,  # Req: F291
                  dsh=None, pi=None,  # Req: F184/F191 适配器（缺省真装；测试可注桩）
                  gate_deadline=None,  # Req: F206 P0-1 看门狗硬顶注入缝（v2 make_server 同位；None＝缺省 max(4×生效预算, 600s)）
-                 dispatch_probe_timeout=30):  # Req: F305 派发时 base 探针上限（秒）
+                 dispatch_probe_timeout=30,  # Req: F305 派发时 base 探针上限（秒）
+                 quota=_QUOTA):  # F41/F45 池并发配额旋钮（main 读 AGORA_QUOTA 后透传）
         self.home = str(home)
         # P0-1（ag-9c4cbb）：门运行期 spawn 登记簿——gate 服务/缺省 runner/
         # 真 Gitx 同一实例（v2 main.assemble 同位平移）；注入桩无 _tracker
@@ -957,7 +959,8 @@ class V3Stack:
                                  timers=self.timers,
                                  verify_hygiene=self.verify_hygiene,  # Req: F294 登记面同闸
                                  base_probe=dispatch_base_probe,  # Req: F305 派发时探针
-                                 probe_timeout=dispatch_probe_timeout)
+                                 probe_timeout=dispatch_probe_timeout,
+                                 quota=quota)  # F41/F45 旋钮透传（tasksvc 管线已有）
         self.verify_profiles = load_verify_profiles(self.home)
         self.gate = GateDeliveryService(
             repo, gitx, runner or subprocess_runner, messaging=self.messaging,

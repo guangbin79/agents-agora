@@ -190,6 +190,7 @@ Deployment note: the plugin and service payloads are copies — after upgrading 
 | `AGORA_QUICK_MAX_FILES` / `_LINES` | `3` / `30` | Legacy quick-lane envelopes (lane retired; historical rows only) |
 | `AGORA_GATE_ARTIFACT_KEEP` | `50` | Gate execution artifacts kept per task |
 | `AGORA_DISPATCH_PROBE_TIMEOUT` | `30` | Dispatch-time base-red probe cap (seconds) |
+| `AGORA_QUOTA` | `6` | Per-pool concurrent task quota (`[1,32]`, bad values fail fast) |
 | `AGORA_GATE_MAX_CONCURRENT` | `1` | Max repos whose gates may run simultaneously |
 | `AGORA_VERIFY_INFRA_GRACE` | `1800` | Grace window before the signal-failure backstop requeue |
 | `$AGORA_HOME/.agora/agorad.env` | — | Knob defaults file (`KEY=VALUE`), survives restarts |
