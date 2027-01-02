@@ -170,7 +170,7 @@ v2 全新开发，无数据迁移：任务状态从零开始。`~/plaza` wiki �
 - F106 已告知留痕——wiki/reported.md append-only 汇报账（2026-11-15，用户裁定；来源：Anthropic「Building always-on agents」对照——四类记忆第四类「已告知内容」无 durable 载体） → entries/F106.md
 - F107 verify 门 base-red 探针（2026-11-15，已实施；三裁决＝用户 2026-11-15 裁定；探针死分类经 ag-d68faf 修订为 base 阶段判别红） → entries/F107.md
 - F108 managed 一律本地权威——废除远端优先＋建单缺省父支取主检出当前分支（2026-11-16，用户裁定） → entries/F108.md
-- F109 零网络交付栈——baseline/contains 恒本地＋legacy origin 推送面与 F98 远端原语整体移除（2026-11-17；ag-6b38ac6e 注记：unpublished 看门狗升级前重核为唯一 ls-remote 例外通道——publication_remote_sha 单次网络调用、显式 timeout、不改本地 ref，其余调用链维持零网络） → entries/F109.md
+- F109 零网络交付栈——baseline/contains 恒本地＋legacy origin 推送面与 F98 远端原语整体移除（2026-11-17） → entries/F109.md
 - F110 交付终局三修——non_ff 确认点 diverged 预判＋origin 未出版对账＋awaiting_external 超龄升级（2026-11-17） → entries/F110.md
 - F111 评审锚绑定任务起点——`.review-base` 链根双件锚（2026-11-17） → entries/F111.md
 - F112 门按仓分池——同仓串行、跨仓并行（2026-11-18） → entries/F112.md
