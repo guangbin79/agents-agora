@@ -352,7 +352,8 @@ class GateDeliveryService(GateVerifyService):
         if probe is not None:
             return probe
         self._phase(tid, "verify")
-        outcome = self._env_verify(tid, env, t.verify.cmd, runner)
+        outcome = self._env_verify(tid, self._anchor_dir(t, env),  # ag-6b38507f verify cwd 共面
+                                   t.verify.cmd, runner)
         if outcome is not None:
             return outcome
         self._audit(tid, "verify_green")

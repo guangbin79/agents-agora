@@ -208,6 +208,9 @@ class Task:
     req_id: str | None = None
     model: str | None = None
     harness: str = "opencode"  # Req: F184 worker 宿主（opencode|dsh|pi，F191）
+    # workdir 工作锚（ag-6b38507f）：仓内相对路径，worker cwd/verify/探针/
+    # F111 锚读写共面锚到 env/<workdir>；None＝仓根（原语义）。仅 opencode 宿主。
+    workdir: str | None = None
     quick: bool = False
     deliverable: str | None = None
     chain_depth: int = 1

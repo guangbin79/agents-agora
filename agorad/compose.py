@@ -624,9 +624,14 @@ class Recover:
             title = " ".join(str(t.title or tid).splitlines())
             # Req: F312 hs 提前到 boot 构造前（BOOT_DANGER_TOOL 工具名按宿主取用）
             hs = t.harness or "opencode"
+            cwd = (t.env_dir if not t.workdir  # ag-6b38507f 锚面共面（第二建会话点）
+                   else str(pathlib.Path(t.env_dir) / t.workdir))
+            anchor_line = (f"工作锚: {t.workdir}（上下文随 {t.workdir}/AGENTS.md 与根 AGENTS.md 叠加）\n"
+                           if t.workdir else "")
             boot = (f"[agora] {tid}: {title} (reinject)\n"
                     f"page: {self._home}/wiki/tasks/{tid}.md\n"
                     f"env: {t.env_dir}\n"
+                    f"{anchor_line}"
                     "contract: 会话曾死亡已重建——先 check_mail 补拉断点上下文，"
                     # Req: F312 协作行＋危险工具行与首派 BOOT 同源（照
                     # F276/F292 常量防漂移——重建 worker 原拿不到审批协议
@@ -642,10 +647,10 @@ class Recover:
             # Req: F184/F191 harness 分流（非 opencode 重建走带 harness 面；
             # oc 形参零 churn）（F312：hs 已提前到 boot 构造前，此处复用）
             if hs != "opencode":
-                wsid = self._oc.create(t.env_dir, boot, model=t.model,
+                wsid = self._oc.create(cwd, boot, model=t.model,
                                        harness=hs)
             else:
-                wsid = self._oc.create(t.env_dir, boot, model=t.model)
+                wsid = self._oc.create(cwd, boot, model=t.model)
         except Exception:
             return False
         now = self._now()

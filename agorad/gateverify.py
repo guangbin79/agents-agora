@@ -543,7 +543,8 @@ class GateVerifyService:
                             f"{', '.join(sorted(open_children))}——等待 result "
                             "回传，或由你取消子任务；成功/有意跳过后再 post(done)")
         # F114 门审任务跳过锚申报面（合并权威＝门亲自跑 review_cmd）
-        a = None if (t.review_cmd or "").strip() else self._anchors(t.env_dir)
+        a = (None if (t.review_cmd or "").strip()
+             else self._anchors(self._anchor_dir(t, t.env_dir)))  # ag-6b38507f 锚读共面
         if a is None and not (t.review_cmd or "").strip():
             return self._deny_anchor(tid, "anchor", f"任务 {tid} 合并前置失败："
                                      "锚缺失/落后（.review-loop/.last-reviewed "
@@ -551,7 +552,7 @@ class GateVerifyService:
                                      ".review-base 链根"
                                      "缺失——F111 双件齐全才算在锚）——跑评审环"
                                      "重建锚（==HEAD 且评审环绿）后重新 "
-                                     f"post(done, commit){self._anchor_diag(t.env_dir)}")
+                                     f"post(done, commit){self._anchor_diag(self._anchor_dir(t, t.env_dir))}")
         if a is not None:
             if a.get("head") != c:
                 return self._deny_anchor(tid, "anchor", f"任务 {tid} 合并前置"
@@ -694,6 +695,13 @@ class GateVerifyService:
 
     _SHA_RE = re.compile(r"[0-9a-fA-F]{4,40}")  # anchors._SHA_RE 同口径（服务层禁 import access）
 
+    def _anchor_dir(self, t, env_dir):
+        """ag-6b38507f 锚面共面：workdir 任务锚读写均落 env/<workdir>/.review-loop
+        （worker cwd 在子目录、boot 相对路径写锚同面）；None＝env 根（F111 原语义）。
+        git 面自子目录向上发现仓根，HEAD/rev-parse 读数不变。"""
+        return env_dir if not t.workdir else str(
+            pathlib.Path(env_dir) / t.workdir)
+
     def _anchor_diag(self, env_dir):
         """锚拒收实测值快照（ag-f75f57 实证：缺失/落后/链根坏三失败因坍缩成
         一条通用文案，worker 无法分辨便原样盲试→连败 3 blocked）——best-effort
@@ -834,7 +842,8 @@ class GateVerifyService:
                 outcome = self._landed_probe(tid, t)
             if outcome is None:
                 outcome = (self._base_probe(tid, t, target, integration, runner)
-                           or self._env_verify(tid, env, t.verify.cmd, runner)
+                           or self._env_verify(tid, self._anchor_dir(t, env),  # ag-6b38507f verify cwd 共面
+                                               t.verify.cmd, runner)
                            or self._review_or_anchor(tid, t, env, runner)
                            or self._integration(tid, t, env, target, integration,
                                                 runner))
@@ -1054,7 +1063,8 @@ class GateVerifyService:
                           "env_base 对象在位后重排，或换验收命令／豁免"
                           "（非质量败，无需 worker 重试）")
             return "probe_failed"
-        rc, out, art = self._exec(tid, "base_probe", "probe", integration,
+        rc, out, art = self._exec(tid, "base_probe", "probe",
+                                  self._anchor_dir(t, integration),  # ag-6b38507f 探针共面
                                   t.verify.cmd, runner)
         if rc == 124:
             self._audit(tid, "base_probe_overrun")
@@ -1130,7 +1140,7 @@ class GateVerifyService:
     def _review_or_anchor(self, tid, t, env, runner):
         if (t.review_cmd or "").strip():
             return self._gate_review(tid, t, env, runner)
-        a = self._anchors(env)  # 合并前锚重验：堵 accept→run 窗口 TOCTOU
+        a = self._anchors(self._anchor_dir(t, env))  # 合并前锚重验：堵 accept→run 窗口 TOCTOU（锚读共面 ag-6b38507f）
         if (not a or a.get("head") != (t.rebased_from or t.commit)
                 or not a.get("clean")
                 or (t.env_base and a.get("base") != t.env_base)):
@@ -1141,7 +1151,7 @@ class GateVerifyService:
                 "未绿/链根漂移（F111：.review-loop/.review-base ≠ 任务起点）"
                 "——重建锚（.last-reviewed ==HEAD 且评审环绿且 "
                 ".review-loop/.review-base == 任务"
-                f"起点）后重新 post(done, commit){self._anchor_diag(env)}",
+                f"起点）后重新 post(done, commit){self._anchor_diag(self._anchor_dir(t, env))}",
                 reason="锚缺失/落后/未绿/链根漂移")
             return "reopened"
         return None

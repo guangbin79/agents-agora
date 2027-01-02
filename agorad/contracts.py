@@ -420,7 +420,11 @@ TASK_CREATE_GROUPS = {
                     desc="true＝按账本历史动态判定验收；与 verify.cmd/"
                          "verify.pending 互斥"),
         "harness": _f("string", enum=HARNESSES,  # Req: F184
-                      desc="worker 宿主：opencode（缺省）/dsh/pi 容器")},
+                      desc="worker 宿主：opencode（缺省）/dsh/pi 容器"),
+        "workdir": _f("string", nullable=True,  # ag-6b38507f 工作锚
+                      desc="仓内相对路径工作锚（worker cwd/verify/探针/F111 "
+                           "锚读写共面锚定 env/<workdir>）；空/None＝仓根；"
+                           "禁绝对路径、.. 段、反斜杠；仅 opencode 宿主")},
     "verify": {
         "cmd": _f("string", desc="验收命令（非空 shell 串）；与 quick/"
                                  "verify_pending 互斥"),
@@ -470,6 +474,20 @@ def validate_task_create(params):
         _reject_unknown(fields, raw, group)
         out[group] = {f: (_checked(f, raw[f], fs) if f in raw else None)
                       for f, fs in fields.items()}
+    wd = out["execution"]["workdir"]  # ag-6b38507f 工作锚校验（空/None→None；
+    # 非空须仓内相对路径——禁绝对、禁 .. 段、禁反斜杠、剥尾斜杠；./空段/
+    # symlink 穿透 v2 威胁模型内后置）
+    if isinstance(wd, str):
+        if not wd.strip():
+            out["execution"]["workdir"] = None
+        elif "\\" in wd or wd.startswith("/") or ".." in wd.split("/"):
+            raise ContractError(
+                "invalid_argument",
+                f"field execution.workdir: 须为仓内相对路径（禁绝对路径、"
+                f".. 段、反斜杠；收到 {wd!r}）",
+                {"field": "execution.workdir"})
+        else:
+            out["execution"]["workdir"] = wd.rstrip("/") or None
     return out
 
 

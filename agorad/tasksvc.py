@@ -265,6 +265,7 @@ class TaskService:
         tid = self._new_tid()
         parent = self._worker_parent(tid, actor_sid, role)
         project_dir = ex["project_dir"]
+        workdir = ex.get("workdir")  # ag-6b38507f（wire 已归一：空/None→None）
         if project_dir is not None:
             project_dir = self._repo_key(project_dir)
         if role == "worker":
@@ -281,6 +282,7 @@ class TaskService:
             verify_base_exempt, review_cmd = (parent.verify_base_exempt,
                                               parent.review_cmd)
             harness = parent.harness  # Req: F184 缺省继承父任务
+            workdir = parent.workdir  # ag-6b38507f 强制继承（显式传已在矩阵拒）
             group = parent.group  # Req: F258 任务组强制继承
         else:
             target_branch, model = dl["target_branch"], ex["model"]
@@ -295,6 +297,10 @@ class TaskService:
                                  f"group 须为 trim 后 1..64 字符（收到 "
                                  f"{spec.get('group')!r}）")
         quick = bool(ex["quick"])
+        if workdir is not None and (harness or "opencode") != "opencode":
+            self._reject(  # ag-6b38507f 宿主约束：容器宿主 v1 不做子目录锚定
+                tid, actor_sid, "invalid_argument",
+                f"workdir 仅 opencode 宿主支持（{harness} 容器宿主 v1 不做子目录锚定）")
         # Req: F306 quick 微任务车道退役（F65/F67）：443 单仅 1 次使用＋唯一
         # verify 判据（≥2 次历史）14/16 仓不可满足——建单即拒零副作用（不落
         # 任务行、不发 req_id；闸位不晚于既有 quick 互斥校验）；历史 quick
@@ -455,6 +461,7 @@ class TaskService:
                     req_id=ex["req_id"], model=model, quick=quick,
                     deliverable=deliverable, chain_depth=depth,
                     harness=harness or "opencode",  # Req: F184
+                    workdir=workdir,  # ag-6b38507f 工作锚（None＝仓根）
                     root_sid=root_sid, dispatcher_sid=actor_sid,
                     created_ms=now, updated_ms=now,
                     after=after, client_key=client_key,  # 已归一 tuple（create 头部）
@@ -646,6 +653,12 @@ class TaskService:
                     self._reclaim_env(tid, env, actor_sid, "tasksvc:dispatch_materialize")  # Req: ag-0e6ca3
                 self._reject(tid, actor_sid, "conflict",
                              f"checkout_materialize: {e}")
+            if t.workdir is not None and not (pathlib.Path(env) / t.workdir).is_dir():
+                self._reclaim_env(tid, env, actor_sid,  # ag-6b38507f 锚面检查
+                                  "tasksvc:dispatch_workdir")
+                self._reject(tid, actor_sid, "conflict",
+                             f"workdir: 子目录缺失（{t.workdir} 不在 env 起点 "
+                             "base 树内）——先由前驱建目录，或改锚仓内既有子目录")
         probe_row = None  # Req: F305 红＝探针缓存随派发同 UoW 落账
         if (new_env and self._base_probe is not None
                 and not t.verify_base_exempt and not t.quick
@@ -667,8 +680,11 @@ class TaskService:
             "交付: 结束前跑评审环出锚（.review-loop/.last-reviewed==分支HEAD 且 .review-base 在案），"
             "post(kind=done, body=完整40位commit sha 纯串，无前缀无附言——结论文本另发 kind=note)；"
             "零新增提交走 no-op 申报（question，body=no-op: 开头）")
+        anchor_line = (f"工作锚: {t.workdir}（上下文随 {t.workdir}/AGENTS.md 与根 AGENTS.md 叠加）\n"
+                       if t.workdir else "")  # ag-6b38507f 锚行（None＝无行）
         boot = (f"[agora] {tid}: {t.title}\nenv: {env}\n"
                 f"page: wiki/tasks/{tid}.md\n"
+                f"{anchor_line}"
                 # Req: F312 协作行与危险工具行同源化（BOOT_COLLAB／
                 # BOOT_DANGER_TOOL——reinject BOOT 引用同一来源，防双源漂移）
                 f"{BOOT_COLLAB}\n"
@@ -692,11 +708,13 @@ class TaskService:
             # （闸语义零变化——仅放行重派才收割）
             if t.worker_sid and hs != "opencode":
                 self._harvest_prev_container(tid, t, actor_sid)
+            cwd = env if t.workdir is None else str(  # ag-6b38507f 锚面共面
+                pathlib.Path(env) / t.workdir)
             if hs != "opencode":
-                wsid = self._oc.create(env, boot, title=f"{tid}: {t.title}",
+                wsid = self._oc.create(cwd, boot, title=f"{tid}: {t.title}",
                                        model=t.model, harness=hs)
             else:
-                wsid = self._oc.create(env, boot, title=f"{tid}: {t.title}",
+                wsid = self._oc.create(cwd, boot, title=f"{tid}: {t.title}",
                                        model=t.model)
         except Exception as e:  # can_spawn 熔断：本轮新建 env 归本轮回收
             if new_env:
@@ -752,13 +770,14 @@ class TaskService:
 
     def _probe_for(self, tid, actor_sid, env, t, env_base):
         """F305 探针进程内缓存（实例级生命周期＝daemon 进程，无持久化）：
-        键 (project_dir, env_base, sha256(verify_cmd))，值 (probe_row, 存入
+        键 (project_dir, workdir, env_base, sha256(verify_cmd))（workdir 面
+        ag-6b38507f：同仓同基不同锚不串缓存），值 (probe_row, 存入
         时刻 ms)；age<TTL 复用红行，miss/过期实跑回填（达 _PROBE_CACHE_MAX
         顺带扫过期条目——老键随 env_base 前移不再被访问，仅按键逐出封不住
         顶）。缓存值域天然只含红行：绿＝无判别力，_dispatch_probe 内
         _reject 在任何缓存写入之前抛出（绿拒派语义零改动）；不确定（None）
         无判别力不入缓存。仅新建 env 探针路径调用（env 在盘重派不探针）。"""
-        key = (t.project_dir, env_base,
+        key = (t.project_dir, t.workdir, env_base,  # ag-6b38507f 键扩 workdir
                hashlib.sha256((t.verify.cmd or "").encode("utf-8")).hexdigest())
         hit = self._probe_cache.get(key)
         if hit is not None and self._now() - hit[1] < _PROBE_CACHE_TTL_MS:
@@ -781,8 +800,10 @@ class TaskService:
         不建会话、任务留 todo）；不确定（超上限/执行面异常）＝只落审计行
         照常派发，门内探针兜底。执行面构造注入（分层锁禁 import 门体）。"""
         try:
-            status, tail = self._base_probe(env, t.verify.cmd,
-                                            self._probe_timeout)
+            status, tail = self._base_probe(
+                env if t.workdir is None
+                else str(pathlib.Path(env) / t.workdir),  # ag-6b38507f 同锚面
+                t.verify.cmd, self._probe_timeout)
         except Exception as e:  # 执行面异常＝不确定（观测面病不断派发）
             status, tail = "uncertain", f"probe runner: {e}"
         if status == "green":  # 无判别力：worker 干完活才被打回的前移拦截
@@ -1312,6 +1333,8 @@ class TaskService:
                  "继承父任务"),
                 ("harness", ex.get("harness"), "worker 不得改变 worker 宿主"
                  "（harness）——缺省继承父任务"),  # Req: F184
+                ("workdir", ex.get("workdir"),
+                 "worker 不得指定工作锚（workdir）——强制继承父任务"),  # ag-6b38507f
                 ("group", group, "worker 不得指定任务组（group）——强制继承"
                  "父任务"),  # Req: F258
                 ("deliverable", dl["deliverable"], "worker 不得指定 "

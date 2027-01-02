@@ -117,7 +117,7 @@ def _delivery_row(d):
 
 
 def task_row(t):
-    """domain.Task→v2 board 行：白名单 18 键条件投影＋verify_budget（F126）。
+    """domain.Task→v2 board 行：白名单 19 键条件投影＋verify_budget（F126）。
 
     usage＝Req: F211 (F57) 经济投影：行内 dict 原样带、缺席行不投影（v2
     report.full_view 同口径——采集点见 gateverify._collect_usage）。
@@ -130,6 +130,7 @@ def task_row(t):
         "dispatcher_sid": t.dispatcher_sid,
         "last_seen": _seconds(t.last_seen_ms),
         "created": _seconds(t.created_ms), "project_dir": t.project_dir,
+        "workdir": t.workdir,  # ag-6b38507f 工作锚（恒在键 None 表无，F266 口径）
         "in_gate": gate.in_gate, "model": t.model,
         "delivery": None if t.delivery is None else _delivery_row(t.delivery),
         "waiting_on": t.waiting_on,
@@ -183,6 +184,7 @@ def task_row_detail(t):
         "after": (t.after[0] if t.after else None),
         "delivery": None if t.delivery is None else _delivery_row(t.delivery),
         "env_dir": t.env_dir, "env_base": t.env_base,
+        "workdir": t.workdir,  # ag-6b38507f 工作锚（恒在键 None 表无——golden 同步）
         "verify": {"cmd": t.verify.cmd, "state": t.verify.state,
                    "registered_by": t.verify.registered_by,
                    "registered_at": _seconds(t.verify.registered_at_ms),

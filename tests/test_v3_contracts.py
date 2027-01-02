@@ -164,7 +164,8 @@ class TestTaskCreateNested(unittest.TestCase):
             "goal": "g", "title": None, "group": None,  # Req: F258
             "execution": {"model": None, "after": None, "req_id": None,
                           "project_dir": None, "client_key": None,
-                          "quick": None, "harness": None},  # Req: F184
+                          "quick": None, "harness": None,  # Req: F184
+                          "workdir": None},  # ag-6b38507f 工作锚
             "verify": {"cmd": None, "review_cmd": None,
                        "verify_pending": None, "verify_base_exempt": None,
                        "timeout": None},
