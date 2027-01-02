@@ -430,7 +430,8 @@ def run_status(a):
 
 _LABEL_RE = r"[a-z0-9][a-z0-9-]{0,39}"
 _TID_RE = r"ag-(?:[0-9a-f]{6}|[0-9a-f]{8}-?[0-9a-f]{6})"  # F455+F457 三代并认：旧代 6 hex＋二代 14 hex 连写＋三代 8hex-6hex 分段；占位符 ag-xxxxxx 不算任务号（F250）
-_TASK_COLS = ("label", "repo", "paths", "model", "verify", "tid")
+_TASK_COLS = ("label", "repo", "paths", "model", "verify", "workdir", "tid")
+_TASK_COLS_V1 = ("label", "repo", "paths", "model", "verify", "tid")  # ag-6b38684d 旧代 6 列（存量页照读，F455+F457 双代并认先例）
 _REL_COLS = ("a", "b", "关系", "理由")
 _REL_KINDS = ("依赖", "串行", "独立")
 _ORCH_BEGIN = "<!-- orch:begin -->"  # 机读块围栏（设计 §5.2）
@@ -474,22 +475,25 @@ def _row_cells(line):
     return [c.strip() for c in cells]
 
 
-def _table_rows(lines, cols, errors, what):
-    """管道表数据行：首 | 行作表头校验，跳过分隔行；列名不符/行宽不齐记 errors（lint 转 E1）。"""
+def _table_rows(lines, cols, errors, what, alt_cols=None):
+    """管道表数据行：首 | 行作表头校验，跳过分隔行；列名不符/行宽不齐记 errors（lint 转 E1）。
+    alt_cols＝旧代列宽（ag-6b38684d 任务表 6/7 列双代识别，F455+F457 先例）：表头任
+    认一代，行宽随表头代收——防跨代混行把 workdir 值 zip 进 tid。"""
     body = [l for l in lines if l.strip().startswith("|")]
     if not body:
         errors.append(f"{what}：无表格行")
         return []
     head = _row_cells(body[0])
-    if head != list(cols):
+    gen = alt_cols if alt_cols and head == list(alt_cols) else cols
+    if head != list(gen):
         errors.append(f"{what}表头列名不符: {'|'.join(head)}")
     rows = []
     for idx, l in enumerate(body[1:]):
         cells = _row_cells(l)
         if idx == 0 and cells and all(set(c) <= set("-: ") for c in cells):
             continue  # 分隔行只在表头紧后一位（GFM）；全 "-" 占位数据行照常 lint
-        if len(cells) != len(cols):
-            errors.append(f"{what}行列数不齐（{len(cells)}≠{len(cols)}）")
+        if len(cells) != len(gen):
+            errors.append(f"{what}行列数不齐（{len(cells)}≠{len(gen)}）")
             continue
         rows.append(cells)
     return rows
@@ -542,12 +546,17 @@ def parse_sheet(text: str) -> dict:
         if len(begins) > 1 or unpaired_begin or stray_end:
             errors.append(f"机读块重复/围栏不配对（begin {len(begins)} 个 / end {len(ends)} 个）")
         end = next((e for e in ends if e > begins[0]), len(lines))
-        sheet["tasks"] = [dict(zip(_TASK_COLS, cells))
-                          for cells in _table_rows(lines[begins[0] + 1:end], _TASK_COLS, errors, "任务表")]
+        sheet["tasks"] = []
+        for cells in _table_rows(lines[begins[0] + 1:end], _TASK_COLS, errors,
+                                 "任务表", alt_cols=_TASK_COLS_V1):
+            if len(cells) == len(_TASK_COLS):
+                sheet["tasks"].append(dict(zip(_TASK_COLS, cells)))
+            else:  # 旧代 6 列行：workdir 补空（双代并认，F455+F457 先例）
+                sheet["tasks"].append({**dict(zip(_TASK_COLS_V1, cells)), "workdir": ""})
         for t in sheet["tasks"]:
             t["paths"] = ([] if t["paths"] in ("", "-")
                           else [p.strip() for p in t["paths"].split(";") if p.strip()])
-            for k in ("model", "verify", "tid"):
+            for k in ("model", "verify", "tid", "workdir"):
                 t[k] = "" if t[k] == "-" else t[k]
         for i, l in enumerate(lines[begins[0] + 1:end]):  # F307：块内 regress 行（任务表前非表格行；跳围栏示例与 regression* 等前缀撞行，F249 同语义）
             s = l.strip()
@@ -630,6 +639,9 @@ def lint_sheet(sheet: dict) -> list:
         v = t["verify"]
         if v and (v.startswith(("cd ", "pushd")) or "$HOME" in v or "~" in v):
             add("W1", "warn", f"任务 {lb} verify 依赖工作目录/主目录（F99 近似）: {v}")
+        wd = t.get("workdir", "")
+        if wd and ("\\" in wd or wd.startswith("/") or ".." in wd.split("/")):
+            add("E16", "error", f"任务 {lb} workdir 格式非法（禁绝对路径/.. 段/反斜杠）: {wd}")
     for lb in goals:
         if lb not in counts:
             add("E2", "error", f"孤立 goal: {lb}（页内无同名任务行）")
@@ -803,8 +815,8 @@ def skeleton_page(title, sid, today):
             f"# 编排单：{title}\n\n"
             f"{_ORCH_BEGIN}\n"
             "regress: -\n"
-            "| label | repo | paths | model | verify | tid |\n"
-            "|---|---|---|---|---|---|\n"
+            f"| {' | '.join(_TASK_COLS)} |\n"  # ag-6b38684d 新页随列集走（7 列含 workdir）
+            f"|{'---|' * len(_TASK_COLS)}\n"
             f"{_ORCH_END}\n\n"
             "## goals\n\n## 留痕\n")
 
@@ -868,10 +880,10 @@ def set_tid(text, label, tid):
         raise ValueError(f"无机读块，不能回填: {label}")
     for i in range(beg + 1, end):
         cells = _row_cells(lines[i])
-        if cells == list(_TASK_COLS):
-            continue  # 表头行（任务恰名 label 时勿把 tid 写进页头）
-        if len(cells) == len(_TASK_COLS) and cells[0] == label:
-            cells[5] = tid
+        if cells in (list(_TASK_COLS), list(_TASK_COLS_V1)):
+            continue  # 表头行（任务恰名 label 时勿把 tid 写进页头；双代都认）
+        if len(cells) in (len(_TASK_COLS), len(_TASK_COLS_V1)) and cells[0] == label:
+            cells[-1] = tid  # tid 恒末列：列位按行宽动态取（ag-6b38684d 6/7 列双代）
             lines[i] = "|" + "|".join(f" {_esc_cell(c)} " for c in cells) + "|"
             return "\n".join(lines)
     raise ValueError(f"机读块内无此任务行: {label}")
@@ -1176,6 +1188,7 @@ def plan_model(sheet, capacity, active=None):
     pending = sum(1 for p in pairs if p["cls"] in _PENDING_CLASSES)
     return {"tasks": len(sheet["tasks"]),
             "declared": sum(1 for t in sheet["tasks"] if t["paths"]),
+            "workdirs": {t["label"]: t["workdir"] for t in sheet["tasks"] if t.get("workdir")},  # ag-6b38684d 工作锚随 plan/brief 渲染
             "pairs": pairs, "pending": pending,
             "models": sorted({t["model"] for t in sheet["tasks"] if t["model"]}),
             "wavemap": wavemap,
@@ -1218,6 +1231,8 @@ def render_plan(m, models=None):
            + (f"　全量回归承接: {reg}" if reg and reg != "-" else ""),
            f"## 任务对（{len(m['pairs'])}）　已判 {len(by.get('已判', ()))} · "
            f"机械独立 {len(by.get('机械独立', ()))} · 待处理 {m['pending']}"]
+    if m.get("workdirs"):
+        out.insert(1, "  工作锚: " + "、".join(f"{lb}→{wd}" for lb, wd in m["workdirs"].items()))
     for cls in _PENDING_CLASSES:
         for p in by.get(cls, ()):
             out.append(f"  {cls}　{p['a']} ↔ {p['b']}　{p['detail']}")
@@ -1249,7 +1264,8 @@ def render_brief(m, sheet, page):
     for t in sheet["tasks"]:
         g = sheet["goals"].get(t["label"], "")
         mark = "｜全量回归承接" if t["label"] == m.get("regress") else ""  # F307：标出承接单
-        out.append(f"- {t['label']}｜仓 {t['repo']}｜改动面 {'; '.join(t['paths']) or '未声明'}{mark}")
+        wd = f"｜工作锚 {t['workdir']}" if t.get("workdir") else ""  # ag-6b38684d 工作锚随 brief 渲染
+        out.append(f"- {t['label']}｜仓 {t['repo']}｜改动面 {'; '.join(t['paths']) or '未声明'}{wd}{mark}")
         if g:
             out.append(f"  goal 首段：{g.splitlines()[0]}")
             out.append("  goal 全文（截 800 字）：" + g[:800].replace("\n", " ⏎ "))
@@ -1649,6 +1665,8 @@ def create_params(sheet, page, label, after_tid, known_dirs=None):
     row = next(t for t in sheet["tasks"] if t["label"] == label)
     execution = {"model": row["model"], "project_dir": resolve_repo(row["repo"], known_dirs),
                  "client_key": f"orch:{page}:{label}"}
+    if row.get("workdir"):  # ag-6b38684d 工作锚透传（空＝仓根不下发；服务端 wire 校验复用）
+        execution["workdir"] = row["workdir"]
     if after_tid:
         execution["after"] = after_tid
     req = _goal_req_id(sheet["goals"][label])  # F307：需求号透传（服务端 F34 发放查重对 orch 路径生效）

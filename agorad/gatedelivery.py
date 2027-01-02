@@ -44,6 +44,7 @@ verify/review 执行体细节复用 T9a（基类单源）；legacy 无投影行�
 驻留 green（迁移行交付投影归 T11）。
 """
 import pathlib
+import posixpath
 import time
 
 from agorad.application.gatedelivery_cases import (  # Req: F451 窗上移
@@ -402,6 +403,36 @@ class GateDeliveryService(GateVerifyService):
 
     # ---- managed 本地权威交付（断言1/2/3/4/5/9） ----
 
+    def _scope_reject(self, tid, t, target, base, deliver):
+        """ag-6b38684d 交付越界强制（managed 推进前＋external handoff 前双链
+        同检）：workdir 任务交付 diff 变更路径须全落 workdir/ 之下（段边界
+        前缀——services/pay 不放行 services/payroll）；取数对齐 G2 同款
+        diff_paths(target, base, deliver)（rebase 后 deliver≠t.commit 勿用
+        base..commit 字面）；F193 索引为门端 regen 面（_reqs_finalize 门
+        -authored）豁免；取数病留痕降级零强制（dirty_detail 同口径——不因
+        观测面病假拒）。越界＝quality_fail reopened（拒因列越界路径清单，
+        worker 续修链）返回 True；None 锚任务恒 False。"""
+        if not t.workdir:
+            return False
+        wd = posixpath.normpath(t.workdir)  # 对齐 git 面路径形（./ 空段等）
+        if wd == ".":  # 根锚（"."＝仓根，contracts 同语义；v1 存量 "." 原样入库）：越界面恒空
+            return False
+        try:
+            esc = [p for p in self._gitx.diff_paths(target, base, deliver)
+                   if p != self._REQS_INDEX and not p.startswith(wd + "/")]
+        except Exception as e:
+            self._audit(tid, "delivery_scope_probe_failed", note=str(e)[:200])
+            return False
+        if not esc:
+            return False
+        self._quality_fail(
+            tid, "reopened",
+            f"交付越界：workdir 任务的交付 diff 含锚外路径（"
+            f"{', '.join(_capped(esc))}）——改动收敛到 {t.workdir}/ 内后"
+            "重新 post(done, commit)",
+            reason="交付越界（workdir 外路径）")
+        return True
+
     def _deliver_managed(self, tid, t, runner):
         """本地钉死支 tip 定基集成→ff/rebase→集成 verify（推进前复跑——
         复用基类执行面）→仓级锁内 CAS ff-only 推进。干净 non-ff（他写者
@@ -491,6 +522,8 @@ class GateDeliveryService(GateVerifyService):
                  "rebase 后集成" if r else "集成"))
             if outcome is not None:
                 return outcome
+            if self._scope_reject(tid, t, target, base, deliver):  # ag-6b38684d 越界强制：推进前拒（reopened 续修链）
+                return "reopened"
             outcome = self._publish(tid, target, branch, deliver, base,
                                     attempt)
             if outcome != "retry":  # retry＝attempt 预算内整链重走（换基重排重验）
@@ -724,6 +757,8 @@ class GateDeliveryService(GateVerifyService):
                                   ("集成 verify 失败", "集成"))
         if outcome is not None:
             return outcome
+        if self._scope_reject(tid, t, target, base, deliver):  # ag-6b38684d external 面同检——双链都查不留逃逸口
+            return "reopened"
         self._phase(tid, "publish", attempt=attempt)  # handoff 即外部交付发布
         return self._handoff_external(tid, branch, deliver, base, attempt)
 

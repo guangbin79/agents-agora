@@ -487,7 +487,10 @@ def validate_task_create(params):
                 f".. 段、反斜杠；收到 {wd!r}）",
                 {"field": "execution.workdir"})
         else:
-            out["execution"]["workdir"] = wd.rstrip("/") or None
+            while "//" in wd:  # ag-6b38684d 无害归一（a//b→a/b；单趟 replace 收不净 3+ 连斜杠）
+                wd = wd.replace("//", "/")
+            wd = wd.rstrip("/")  # 尾斜杠剥除沿用
+            out["execution"]["workdir"] = None if wd in ("", ".") else wd  # "." 语义等价仓根→None
     return out
 
 

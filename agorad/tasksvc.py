@@ -653,12 +653,21 @@ class TaskService:
                     self._reclaim_env(tid, env, actor_sid, "tasksvc:dispatch_materialize")  # Req: ag-0e6ca3
                 self._reject(tid, actor_sid, "conflict",
                              f"checkout_materialize: {e}")
-            if t.workdir is not None and not (pathlib.Path(env) / t.workdir).is_dir():
-                self._reclaim_env(tid, env, actor_sid,  # ag-6b38507f 锚面检查
-                                  "tasksvc:dispatch_workdir")
-                self._reject(tid, actor_sid, "conflict",
-                             f"workdir: 子目录缺失（{t.workdir} 不在 env 起点 "
-                             "base 树内）——先由前驱建目录，或改锚仓内既有子目录")
+            if t.workdir is not None:
+                root = pathlib.Path(env).resolve()  # ag-6b38684d containment：realpath(env/<workdir>) 须落 realpath(env) 内
+                wd = (root / t.workdir).resolve()  # symlink 穿透即越界（指向 env 外 → conflict 拒派）
+                if not wd.is_dir():
+                    self._reclaim_env(tid, env, actor_sid,  # ag-6b38507f 锚面检查
+                                      "tasksvc:dispatch_workdir")
+                    self._reject(tid, actor_sid, "conflict",
+                                 f"workdir: 子目录缺失（{t.workdir} 不在 env 起点 "
+                                 "base 树内）——先由前驱建目录，或改锚仓内既有子目录")
+                elif wd != root and root not in wd.parents:
+                    self._reclaim_env(tid, env, actor_sid,
+                                      "tasksvc:dispatch_workdir")
+                    self._reject(tid, actor_sid, "conflict",
+                                 f"workdir: 越界（{t.workdir} realpath 落在 env 之外）"
+                                 "——锚须解析到 env 内目录，禁止 symlink 出 env")
         probe_row = None  # Req: F305 红＝探针缓存随派发同 UoW 落账
         if (new_env and self._base_probe is not None
                 and not t.verify_base_exempt and not t.quick
