@@ -3,6 +3,7 @@ include install.sh
 include uninstall.sh
 include agora
 include scripts/agora-checkup.py
+include scripts/agents_audit.py
 recursive-include agora-plugin *.ts
 exclude agora-plugin/*.test.ts
 exclude agora-plugin/core/*.test.ts

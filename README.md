@@ -164,7 +164,7 @@ Deployment note: the plugin and service payloads are copies — after upgrading 
 
 ## Checkup toolkit
 
-`install.sh` ships a self-contained defect-checkup toolkit with **zero scheduling intrusion**: it installs only the script and seeds the ledger — it never touches your crontab, and when the checks run is entirely the host's call. Read-only health checks land in `$AGORA_HOME/bin/agora-checkup.py`; anomalies auto-capture into the defect ledger `$AGORA_HOME/ops/defects.md`. Cron examples and the weekly adjudication convention: [docs/operations.md](docs/operations.md).
+`install.sh` ships a self-contained defect-checkup toolkit with **zero scheduling intrusion**: it installs only the script and seeds the ledger — it never touches your crontab, and when the checks run is entirely the host's call. Read-only health checks land in `$AGORA_HOME/bin/agora-checkup.py`; anomalies auto-capture into the defect ledger `$AGORA_HOME/ops/defects.md`. Alongside it, `$AGORA_HOME/bin/agents_audit.py` is a read-only AGENTS.md spec-quality audit for monorepo subdirectories (broken refs, staleness vs directory activity, coverage gaps; `--json` for machines). Cron examples and the weekly adjudication convention: [docs/operations.md](docs/operations.md).
 
 ## Comparison
 

@@ -111,10 +111,11 @@ chk "注册后置源级锁：探针段先于 MCP/插件注册段（Req: F452③�
 
 chk "零调度面源级锁：install.sh 无 crontab/AGORA_CHECKUP 触点（ag-a0812b）" bash -c '! grep -qE "crontab|AGORA_CHECKUP" "$1"' _ "$REPO/install.sh"
 chk "体检脚本随装且与仓内一致、可执行（ag-a0812b）" bash -c 'cmp -s "$1/scripts/agora-checkup.py" "$2/bin/agora-checkup.py" && [ -x "$2/bin/agora-checkup.py" ]' _ "$REPO" "$A1"
+chk "审计脚本随装且与仓内一致、可执行（ag-6b387da2）" bash -c 'cmp -s "$1/scripts/agents_audit.py" "$2/bin/agents_audit.py" && [ -x "$2/bin/agents_audit.py" ]' _ "$REPO" "$A1"
 chk "缺陷账本种子在位：账目表＋自动捕获节（ag-a0812b）" bash -c 'grep -q "^## 账目" "$1" && grep -q "^## 自动捕获（体检脚本追加" "$1" && grep -q "^|------|" "$1"' _ "$A1/ops/defects.md"
 chk "零 crontab 触碰：本轮未调 crontab（shim 调用记录空，ag-a0812b 断言 b）" bash -c '[ ! -e "$1/.crontab-calls.log" ]' _ "$A1"
 mkdir -p "$FIX/snap1"  # 断言 a 快照：二装后 bin/种子/crontab store 逐字节比对
-cp "$A1/bin/agora-checkup.py" "$A1/ops/defects.md" "$FIX/snap1/"
+cp "$A1/bin/agora-checkup.py" "$A1/bin/agents_audit.py" "$A1/ops/defects.md" "$FIX/snap1/"
 cp "$A1/.crontab-store" "$FIX/snap1/crontab-store"
 
 # Req: F176 旧平铺插件件迁移收敛 seed（复用轮前投毒——重跑 install 后应被抹）
@@ -139,7 +140,7 @@ f="$1/.agora/install-agorad.log.1"
 [ -f "$f" ] && ! grep -q "^AGORA_ROOT_TOKEN: " "$f" && grep -q "留档行 keep me" "$f"' _ "$A1"
 chk "复用轮 .1.bak 消失（sed 换 inode 残壳扫净，task-bb4ad2）" bash -c '[ ! -e "$1/.agora/install-agorad.log.1.bak" ]' _ "$A1"
 chk "复用轮存活实例不受累（AD1 仍可连）" bash -c 'exec 3<>/dev/tcp/127.0.0.1/$1' _ "$adport"
-chk "二装幂等：bin 脚本/账本种子逐字节不变（ag-a0812b 断言 a）" bash -c 'cmp -s "$1/agora-checkup.py" "$2/bin/agora-checkup.py" && cmp -s "$1/defects.md" "$2/ops/defects.md"' _ "$FIX/snap1" "$A1"
+chk "二装幂等：bin 脚本/账本种子逐字节不变（ag-a0812b 断言 a）" bash -c 'cmp -s "$1/agora-checkup.py" "$2/bin/agora-checkup.py" && cmp -s "$1/agents_audit.py" "$2/bin/agents_audit.py" && cmp -s "$1/defects.md" "$2/ops/defects.md"' _ "$FIX/snap1" "$A1"
 chk "二装零 crontab 触碰且 store 逐字节不变（ag-a0812b 断言 b）" bash -c '[ ! -e "$2/.crontab-calls.log" ] && cmp -s "$1/crontab-store" "$2/.crontab-store"' _ "$FIX/snap1" "$A1"
 
 chk "骨架 state/messages (Req: F1)" [ -d "$A1/state/messages" ]
@@ -361,6 +362,7 @@ cp "$REPO/skills/agora-ops/SKILL.md" "$PKGROOT/skills/agora-ops/"
 cp "$REPO/install.sh" "$PKGROOT/install.sh"
 cp "$REPO/agora" "$PKGROOT/agora"
 mkdir -p "$PKGROOT/scripts"; cp "$REPO/scripts/agora-checkup.py" "$PKGROOT/scripts/"  # ag-a0812b：pkg 数据面 scripts/ 同清单
+cp "$REPO/scripts/agents_audit.py" "$PKGROOT/scripts/"  # ag-6b387da2：pkg 数据面 scripts/ 同清单
 
 out5=$(env -u AGORA_PORT -u AGORA_OC_URL -u AGORA_OC_PASSWORD HOME="$H5" AGORA_HOME="$A5" AGORA_PKG_ROOT="$PKGROOT" AGORA_AGORAD_SRC="$REPO/agorad" \
        PATH="$SHIM:$BIN5:$PATH" bash "$PKGROOT/install.sh" 2>&1)
@@ -379,6 +381,7 @@ assert cfg["mcp"]["agora"]["command"] == ["agora-mcp"], cfg["mcp"]["agora"]' "$H
 chk "pkg: agorad 载荷在位（lift 契约位）(Req: F31)" [ -f "$A5/.agora/agorad/main.py" ]
 chk "pkg: root.token 在位 (Req: F31)" [ -s "$A5/.agora/root.token" ]
 chk "pkg: 体检脚本落 bin（ag-a0812b）" bash -c 'cmp -s "$1/scripts/agora-checkup.py" "$2/bin/agora-checkup.py"' _ "$REPO" "$A5"
+chk "pkg: 审计脚本落 bin（ag-6b387da2）" bash -c 'cmp -s "$1/scripts/agents_audit.py" "$2/bin/agents_audit.py" && [ -x "$2/bin/agents_audit.py" ]' _ "$REPO" "$A5"
 chk "pkg: pipx 形态活链接不被误删（round-2 B 册回归锚）" bash -c '
 [ -L "$1/.local/bin/agora-board" ] && [ "$(readlink "$1/.local/bin/agora-board")" = "$2/fakevenv/agora-board" ]' _ "$H5" "$BIN5"
 ln -sf "$A5/.agora/board_tui.py" "$H5/.local/bin/agora-board"  # repo 残留形态：指向载荷位

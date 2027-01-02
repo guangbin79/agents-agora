@@ -163,7 +163,7 @@ agora-install
 
 ## 体检工具箱
 
-`install.sh` 自带一套缺陷体检工具，**零调度侵入**：只装脚本与种子，绝不触碰 crontab——何时跑完全归宿主裁定。只读体检落 `$AGORA_HOME/bin/agora-checkup.py`；异常自动捕获进缺陷账本 `$AGORA_HOME/ops/defects.md`。cron 示例与周裁约定：[docs/operations.md](docs/operations.md)。
+`install.sh` 自带一套缺陷体检工具，**零调度侵入**：只装脚本与种子，绝不触碰 crontab——何时跑完全归宿主裁定。只读体检落 `$AGORA_HOME/bin/agora-checkup.py`；异常自动捕获进缺陷账本 `$AGORA_HOME/ops/defects.md`。旁边还有 `$AGORA_HOME/bin/agents_audit.py`——monorepo 子目录 AGENTS.md 规范质量只读审计（引用存在性/时效对比/覆盖面缺口三检查，`--json` 供机读）。cron 示例与周裁约定：[docs/operations.md](docs/operations.md)。
 
 ## 对比
 

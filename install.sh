@@ -155,6 +155,8 @@ find "$AGORA_HOME/.agora/agorad" -name "__pycache__" -type d -exec rm -rf {} + 2
 mkdir -p "$AGORA_HOME/bin"
 cp -f "$SRC/scripts/agora-checkup.py" "$AGORA_HOME/bin/"
 chmod +x "$AGORA_HOME/bin/agora-checkup.py"
+cp -f "$SRC/scripts/agents_audit.py" "$AGORA_HOME/bin/"   # ag-6b387da2：AGENTS.md 审计脚本随装
+chmod +x "$AGORA_HOME/bin/agents_audit.py"
 
 # ---- 7) AGORA_OC_URL 发现结果落档（lift 运行时自发现同源；此处只留档不作为消费面）----
 cat > "$AGORA_HOME/.agora/env" <<EOF
